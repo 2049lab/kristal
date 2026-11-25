@@ -139,7 +139,10 @@ def test_two_instances_share_everything_and_survive_losing_one(cluster):
         return ms if len(ms) >= len(days) else None
 
     ms = _wait(all_days, 180)
-    assert ms, "B 没有把全部叙事写完"
+    if not ms:
+        got = httpx.post(b + "/v1/memories/life_timeline:list", headers=h,
+                         json={"levels": ["day"], "limit": 50}).json()["data"]["memories"]
+        raise AssertionError(f"B 没有把全部叙事写完：{sorted(m['data']['period'] for m in got)}")
     assert sorted(m["data"]["period"] for m in ms) == days                       # 每天一篇，不重复
     ctx = httpx.post(b + "/v1/context:query", headers=h, json={"query": "发布计划"}).json()["data"]
     assert ctx["sections"][0]["memories"]

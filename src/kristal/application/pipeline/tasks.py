@@ -50,13 +50,14 @@ FLOWS = {
 @dataclass(frozen=True)
 class TaskConfig:
     dedup_ttl: int = 600        # 【初值】
-    lock_ttl: int = 300
+    # 对象锁的过期时间：持有者每 renew_every 续一次；进程被杀、没来得及放锁时，别的实例最多等这么久就能接手【初值】
+    lock_ttl: int = 60
     lock_busy_delay: float = 5
     rate_limited_delay: float = 30
     max_failures: int = 5
     failure_ttl: int = 24 * 3600
     done_ttl: int = 7 * 24 * 3600   # 完成标记保留多久：这期间同一份输入的重复投递直接跳过【初值】
-    renew_every: float = 60     # 执行期间多久续一次锁（< lock_ttl / 3）
+    renew_every: float = 20     # 执行期间多久续一次锁（< lock_ttl / 3）
 
 
 class LockBusy(Exception):
