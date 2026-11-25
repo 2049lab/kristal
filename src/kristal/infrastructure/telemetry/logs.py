@@ -104,9 +104,19 @@ def dumps(obj: Any) -> str:
     return json.dumps(clean(obj), ensure_ascii=False, separators=(",", ":"), default=repr)
 
 
+def enabled(level: str = "INFO") -> bool:
+    """这个级别的日志会不会写到任何地方。不会写的就不去整理数据（脱敏、序列化大对象很费 CPU）。"""
+    try:
+        return logger.level(level).no >= logger._core.min_level  # loguru 没有公开接口，读不到时当作要写
+    except (AttributeError, ValueError):
+        return True
+
+
 def emit(head: str, action: str, data: dict[str, Any] | None, *, level: str = "INFO", exc: bool = False,
          depth: int = 1) -> None:
     """写一条（或拆成多行的一组）日志。depth 让日志里的文件和行号指向调用方。"""
+    if not enabled(level):
+        return
     body = dumps(data) if data else ""
     if len(body) <= LINE_MAX_CHARS:
         logger.opt(depth=depth, exception=exc).log(level, "{} {} | {}", head, action, body or "{}")

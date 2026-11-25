@@ -4,9 +4,10 @@
 执行前把仓储里的 MySQL 方言翻译成 SQLite（to_sqlite）——占位符、INSERT IGNORE、ON DUPLICATE KEY UPDATE、
 IF / GREATEST / LEAST / UNHEX、FOR UPDATE、SHOW COLUMNS / SHOW TABLES、JSON_TYPE。
 
-- 每个线程一条连接（sqlite3 的连接不能跨线程用），WAL 模式：读不挡写，写之间串行；忙时等 busy_timeout。
-- 单语句自动提交；transaction() 用 BEGIN IMMEDIATE 一开始就拿写锁：仓储在事务里先读后写（MySQL 的 SELECT … FOR UPDATE），
-  拿写锁晚了会在升级时死锁。
+- 整个进程共用一条连接，用一把可重入锁串行：每个线程一条连接时，多线程并发读会在文件锁上互相争抢（macOS 上 16 个线程
+  的读吞吐从单线程的四千多次每秒掉到两百），共用一条连接加锁则稳定在四千以上；SQLite 本来就只能一个写者。WAL 模式。
+- 单语句自动提交；transaction() 持锁到提交，用 BEGIN IMMEDIATE 一开始就拿写锁：仓储在事务里先读后写
+  （MySQL 的 SELECT … FOR UPDATE）。事务里只做数据库操作，不调模型，锁不会被长时间占住。
 - 只能一个进程写这个文件：多实例要换 MySQL（starter 用单实例租约保证这一点）。
 """
 
@@ -74,9 +75,8 @@ class SQLite:
         self.path = Path(path).expanduser()
         self.table_prefix = table_prefix
         self.busy_timeout_ms = busy_timeout_ms
-        self._local = threading.local()
-        self._all: list[sqlite3.Connection] = []
-        self._lock = threading.Lock()
+        self._conn: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
 
     def table(self, name: str) -> str:
         if not _NAME.match(name):
@@ -85,66 +85,68 @@ class SQLite:
 
     @property
     def conn(self) -> sqlite3.Connection:
-        c = getattr(self._local, "conn", None)
-        if c is None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            c = sqlite3.connect(self.path, timeout=self.busy_timeout_ms / 1000, isolation_level=None,
-                                check_same_thread=False, detect_types=sqlite3.PARSE_DECLTYPES)
-            c.row_factory = sqlite3.Row
-            c.execute("PRAGMA journal_mode=WAL")
-            c.execute("PRAGMA synchronous=NORMAL")
-            c.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
-            c.create_function("UNHEX", 1, _unhex, deterministic=True)
-            c.create_function("RIGHT", 2, _right, deterministic=True)
-            self._local.conn = c
+        if self._conn is None:
             with self._lock:
-                first = not self._all
-                self._all.append(c)
-            if first:
-                logger.info("SQLite 已打开 path={}", self.path)
-        return c
+                if self._conn is None:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    c = sqlite3.connect(self.path, timeout=self.busy_timeout_ms / 1000, isolation_level=None,
+                                        check_same_thread=False, detect_types=sqlite3.PARSE_DECLTYPES)
+                    c.row_factory = sqlite3.Row
+                    c.execute("PRAGMA journal_mode=WAL")
+                    c.execute("PRAGMA synchronous=NORMAL")
+                    c.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
+                    c.create_function("UNHEX", 1, _unhex, deterministic=True)
+                    c.create_function("RIGHT", 2, _right, deterministic=True)
+                    self._conn = c
+                    logger.info("SQLite 已打开 path={}", self.path)
+        return self._conn
 
     def fetch_one(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
-        row = self.conn.execute(to_sqlite(sql), tuple(params)).fetchone()
+        with self._lock:
+            row = self.conn.execute(to_sqlite(sql), tuple(params)).fetchone()
         return dict(row) if row else None
 
     def fetch_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
-        return [dict(r) for r in self.conn.execute(to_sqlite(sql), tuple(params)).fetchall()]
+        with self._lock:
+            rows = self.conn.execute(to_sqlite(sql), tuple(params)).fetchall()
+        return [dict(r) for r in rows]
 
     def execute(self, sql: str, params: tuple = ()) -> int:
         """单条写语句，自动提交，返回影响行数。"""
-        return self.conn.execute(to_sqlite(sql), tuple(params)).rowcount
+        with self._lock:
+            return self.conn.execute(to_sqlite(sql), tuple(params)).rowcount
 
     def executescript(self, script: str) -> None:
-        self.conn.executescript(script)
+        with self._lock:
+            self.conn.executescript(script)
 
     @contextmanager
     def transaction(self) -> Iterator["_Tx"]:
-        """多语句原子块：BEGIN IMMEDIATE 一开始就拿写锁；块内正常结束提交，抛异常回滚。"""
-        c = self.conn
-        if c.in_transaction:  # 嵌套：并进外层
-            yield _Tx(c)
-            return
-        c.execute("BEGIN IMMEDIATE")
-        try:
-            yield _Tx(c)
-        except BaseException:
-            c.execute("ROLLBACK")
-            raise
-        c.execute("COMMIT")
+        """多语句原子块：持锁到结束；BEGIN IMMEDIATE 一开始就拿写锁；块内正常结束提交，抛异常回滚。"""
+        with self._lock:
+            c = self.conn
+            if c.in_transaction:  # 嵌套（同一线程）：并进外层
+                yield _Tx(c)
+                return
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                yield _Tx(c)
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+            c.execute("COMMIT")
 
     def ping(self) -> None:
         self.fetch_one("SELECT 1 AS ok")
 
     def close(self) -> None:
         with self._lock:
-            for c in self._all:
+            if self._conn is not None:
                 try:
-                    c.close()
+                    self._conn.close()
                 except sqlite3.Error:
                     pass
-            self._all.clear()
-        self._local = threading.local()
+                self._conn = None
 
 
 class _Tx:

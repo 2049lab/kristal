@@ -6,7 +6,6 @@ import json
 from collections.abc import Callable
 
 from fastapi import Request, Response
-from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from kristal.infrastructure.telemetry import trace
@@ -24,13 +23,15 @@ class EnvelopeRoute(APIRoute):
             response = await original(request)
             if response.status_code >= 400:
                 return response
+            tid = json.dumps(trace_id_of(request))
             if response.status_code == 204 or not response.body:
-                data, status = None, 200 if response.status_code == 204 else response.status_code
+                status, data = 200 if response.status_code == 204 else response.status_code, b"null"
             elif response.media_type == "application/json":
-                data, status = json.loads(response.body), response.status_code
+                status, data = response.status_code, bytes(response.body)   # 已经是 JSON：直接拼，不再解析一遍、序列化一遍
             else:
                 return response
-            return JSONResponse({"code": 0, "msg": "ok", "data": data, trace.FIELD: trace_id_of(request)},
-                                status_code=status)
+            body = b'{"code":0,"msg":"ok","data":' + data + f',"{trace.FIELD}":{tid}}}'.encode()
+            headers = {k: v for k, v in response.headers.items() if k.lower() not in ("content-length", "content-type")}
+            return Response(body, status_code=status, media_type="application/json", headers=headers)
 
         return handler

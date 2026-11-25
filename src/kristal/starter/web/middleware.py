@@ -77,10 +77,11 @@ def install(app: FastAPI, base_path: str = "") -> None:
         group = langfuse.Group(flow, {"method": request.method, "path": request.url.path})
         with trace.bind(trace_id=tid, flow=flow, user="", task=None, group=group):
             raw = await request.body()
+            verbose = logs.enabled("INFO")   # 关掉 INFO 时不解析、不整理请求和响应体
             logs.step("收到请求", f"{request.method} {request.url.path}", method=request.method,
                       path=request.url.path, query=list(request.query_params.multi_items()),
                       headers=dict(request.headers), client=request.client.host if request.client else None,
-                      body=_body(raw, request.headers.get("content-type", "")))
+                      body=_body(raw, request.headers.get("content-type", "")) if verbose else None)
             try:
                 response = await call_next(request)
             except Exception:  # 兜底：不把内部错误细节返回给调用方
@@ -96,7 +97,8 @@ def install(app: FastAPI, base_path: str = "") -> None:
             cost = (time.perf_counter() - start) * 1000
             logs.step("返回响应", f"{request.method} {request.url.path} -> {response.status_code}，{cost:.1f}ms",
                       status=response.status_code, cost_ms=round(cost, 1), app_id=app_id, user_id=user,
-                      headers=dict(response.headers), body=_body(content, response.headers.get("content-type", "")))
+                      headers=dict(response.headers),
+                      body=_body(content, response.headers.get("content-type", "")) if verbose else None)
             group.end()
         response.headers[trace.HEADER] = tid
         return response
