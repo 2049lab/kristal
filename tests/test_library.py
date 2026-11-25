@@ -60,3 +60,17 @@ def test_apps_share_one_user_and_errors_are_domain_errors(tmp_path):
         with pytest.raises(KristalError) as e:     # 读取的参数不对：抛 KristalError，错误码和 HTTP 一致
             k.context("alice", recipe="nope")
         assert e.value.http_status == 400
+
+
+def test_milvus_vectors_when_configured(tmp_path):
+    """配了 Milvus（这里用 Milvus Lite 的本地文件）：记忆向量写进 Milvus，带问题读取走语义召回。"""
+    pytest.importorskip("milvus_lite")
+    from kristal.infrastructure.storage.milvus_index import MilvusVectorIndex
+    with _open(tmp_path, milvus_uri=str(tmp_path / "milvus.db")) as k:
+        assert isinstance(k.services.ctx.retrieval.vectors, MilvusVectorIndex)
+        k.add(MSGS, user_id="alice")
+        assert k.flush(120)
+        m = k.context("alice", "发布计划定了吗")["sections"][0]["memories"]
+        assert m and m[0].get("score") is not None
+        cols = k.infra.milvus.client.list_collections()
+        assert cols and any(k.infra.milvus.client.get_collection_stats(c)["row_count"] for c in cols)
