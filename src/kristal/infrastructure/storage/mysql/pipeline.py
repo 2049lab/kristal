@@ -1,5 +1,5 @@
 """生产链路仓储的 MySQL 实现：Observation、Segment（+ 来源、revision 日志、用户 revision）、配料表、游标、
-脏标记、记忆（+ 来源）。表结构见 db.sql；并发正确性靠事务、行锁和条件更新（internals/pipeline.md §3.2）。"""
+脏标记、记忆（+ 来源）。表结构见 mysql/schema.sql；并发正确性靠事务、行锁和条件更新（internals/pipeline.md §3.2）。"""
 
 from __future__ import annotations
 

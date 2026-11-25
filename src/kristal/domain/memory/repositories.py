@@ -89,7 +89,7 @@ class MemoryRepo(Protocol):
 
 
 class LifeEventRepo(Protocol):
-    """人生事件的五张表（db.sql「人生事件」；internals/life-events.md）。查询一律带 (账号域, 用户)。
+    """人生事件的五张表（mysql/schema.sql「人生事件」；internals/life-events.md）。查询一律带 (账号域, 用户)。
     写入方只有归事件和整理，两者持同一把用户锁串行；事件行另有 version 做条件更新。"""
 
     def get_many(self, account_domain: str, user_id: str, event_ids: Sequence[str]) -> dict[str, Any]:

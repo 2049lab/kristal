@@ -12,6 +12,8 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from conftest import sqlite_db
+
 import pytest
 
 from kristal.api.capture.items import ItemsBatchRequest, SetVisibilityRequest
@@ -116,7 +118,7 @@ def _mysql():
                  database=env["KRISTAL_MYSQL_DATABASE"], pool_size=2, max_overflow=2)
 
 
-REPOS = ["memory"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
+REPOS = ["memory", "sqlite"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
 
 
 @pytest.fixture(params=REPOS)
@@ -126,7 +128,7 @@ def repo(request):
         yield MemoryLifeEventRepo(), d, u
         return
     from kristal.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
-    db = _mysql()
+    db = _mysql() if request.param == "mysql" else sqlite_db()
     r = MySQLLifeEventRepo(db)
     try:
         yield r, d, u

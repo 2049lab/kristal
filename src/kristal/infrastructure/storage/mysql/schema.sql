@@ -1,5 +1,5 @@
--- mem0 plus 表结构（MySQL 5.6，RedHub）。表名统一 mem_ 前缀（MySQL.table()），经 DMS 建表。设计说明见 docs/internals/storage.md。
--- 这里始终是当前的完整表结构，和线上逐字一致（已建表直接取自 SHOW CREATE TABLE）；改已建表走 DMS 改表工单，改完同步这里。
+-- Kristal 表结构（MySQL 5.6+；SQLite 由 infrastructure/storage/schema.py 从这份翻译）。表名统一 kristal_ 前缀（MySQL.table()，前缀可配），启动时自动建表（CREATE TABLE IF NOT EXISTS）。设计说明见 docs/internals/storage.md。
+-- 这里始终是当前的完整表结构；改表结构时同步改这里，并写迁移说明。
 -- 约定：
 --   * TEXT / MEDIUMTEXT 列一律允许 NULL；没有 JSON 列，结构化内容存 JSON 字符串；每个字段都写注释；
 --   * 联合索引最多 3 列，多段业务键用哈希列（*_key，CHAR(40) SHA1）做唯一键。2026-11-10 之前建的 12 张表
@@ -11,7 +11,7 @@
 --     person_id 全局唯一，按人物的索引以它开头；查询仍一律带 (account_domain, user_id) 做用户隔离。
 
 -- ---------------- 平台 ----------------
-CREATE TABLE `mem_apps` (
+CREATE TABLE `kristal_apps` (
 	`app_id` varchar(64) NOT NULL COMMENT 'app 唯一标识',
 	`name` varchar(128) NOT NULL COMMENT '显示名',
 	`owner` varchar(255) NOT NULL COMMENT '负责人',
@@ -24,7 +24,7 @@ CREATE TABLE `mem_apps` (
 	KEY `idx_domain` (`account_domain`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT 'app 注册信息';
 
-CREATE TABLE `mem_app_keys` (
+CREATE TABLE `kristal_app_keys` (
 	`ak` varchar(64) NOT NULL COMMENT 'Access Key',
 	`sk` varchar(128) NOT NULL COMMENT 'Secret Key（验签要用原值）',
 	`app_id` varchar(64) NOT NULL COMMENT 'appid',
@@ -34,14 +34,14 @@ CREATE TABLE `mem_app_keys` (
 	KEY `idx_app` (`app_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT 'app 的 AK/SK';
 
-CREATE TABLE `mem_app_profiles` (
+CREATE TABLE `kristal_app_profiles` (
 	`app_id` varchar(64) NOT NULL COMMENT 'appid',
 	`profile` mediumtext COMMENT 'JSON：App Profile（含上下文包的组合规则）',
 	`updated_ms` bigint(20) NOT NULL COMMENT '更新时间',
 	PRIMARY KEY (`app_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT 'App Profile';
 
-CREATE TABLE `mem_definitions` (
+CREATE TABLE `kristal_definitions` (
 	`def_type` varchar(16) NOT NULL COMMENT 'type 数据类型 / origin 数据来源',
 	`def_key` varchar(191) NOT NULL COMMENT 'kind/subtype 或 origin',
 	`value` mediumtext COMMENT 'JSON：定义',
@@ -49,7 +49,7 @@ CREATE TABLE `mem_definitions` (
 	PRIMARY KEY (`def_type`, `def_key`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '标准类型、自定义类型、标准 origin';
 
-CREATE TABLE `mem_changes` (
+CREATE TABLE `kristal_changes` (
 	`seq` bigint(20) NOT NULL AUTO_INCREMENT COMMENT '变更序号，在每个 app 的流内递增',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`app_id` varchar(64) NOT NULL COMMENT '接收方 app（按接收方扇出）',
@@ -63,7 +63,7 @@ CREATE TABLE `mem_changes` (
 	KEY `idx_app_user_seq` (`account_domain`, `app_id`, `user_id`, `seq`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '变更流';
 
-CREATE TABLE `mem_audits` (
+CREATE TABLE `kristal_audits` (
 	`seq` bigint(20) NOT NULL AUTO_INCREMENT COMMENT '序号id',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT 'userid',
@@ -75,7 +75,7 @@ CREATE TABLE `mem_audits` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '审计';
 
 -- ---------------- 采集（ODS） ----------------
-CREATE TABLE `mem_items` (
+CREATE TABLE `kristal_items` (
 	`item_id` varchar(40) NOT NULL COMMENT 'item_id',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT 'userid',
@@ -109,7 +109,7 @@ CREATE TABLE `mem_items` (
 	KEY `idx_sweep` (`shard`, `segmenting_status`, `touched_ms`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '原文 Item';
 
-CREATE TABLE `mem_item_blobs` (
+CREATE TABLE `kristal_item_blobs` (
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户Id',
 	`blob_id` varchar(40) NOT NULL COMMENT '文件id',
@@ -118,7 +118,7 @@ CREATE TABLE `mem_item_blobs` (
 	KEY `idx_item` (`item_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT 'Item 引用了哪些文件';
 
-CREATE TABLE `mem_blobs` (
+CREATE TABLE `kristal_blobs` (
 	`blob_id` varchar(40) NOT NULL COMMENT 'blobid',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT 'user_id',
@@ -135,7 +135,7 @@ CREATE TABLE `mem_blobs` (
 	KEY `idx_external` (`account_domain`, `user_id`, `owner_app_id`, `external_key`(191))
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '文件元数据（内容在 OSS）';
 
-CREATE TABLE `mem_deletions` (
+CREATE TABLE `kristal_deletions` (
 	`deletion_id` varchar(40) NOT NULL COMMENT 'deletion_id',
 	`body` text COMMENT 'JSON：进度',
 	`created_ms` bigint(20) NOT NULL COMMENT '创建时间',
@@ -143,7 +143,7 @@ CREATE TABLE `mem_deletions` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '删除任务';
 
 -- ---------------- 权限 ----------------
-CREATE TABLE `mem_permissions` (
+CREATE TABLE `kristal_permissions` (
 	`permission_id` varchar(40) NOT NULL COMMENT 'permission_id',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT 'user_id',
@@ -160,7 +160,7 @@ CREATE TABLE `mem_permissions` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '权限设置';
 
 -- ---------------- 观察层（DWD） ----------------
-CREATE TABLE `mem_observations` (
+CREATE TABLE `kristal_observations` (
 	`observation_id` varchar(40) NOT NULL COMMENT '由（账号域, 用户, 写入方, thread_id）确定',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT 'userid',
@@ -183,7 +183,7 @@ CREATE TABLE `mem_observations` (
 	UNIQUE KEY `uk_thread` (`account_domain`, `user_id`, `owner_app_id`, `thread_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '观察：一个标的物（一条素材线）';
 
-CREATE TABLE `mem_segments` (
+CREATE TABLE `kristal_segments` (
 	`segment_id` varchar(40) NOT NULL COMMENT 'Segment ID，由 segment_key 派生',
 	`segment_key` char(40) NOT NULL COMMENT '哈希(素材线, 配料表, 组成它的单元引用)：重复提交幂等；密级变了就是另一个段',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -220,7 +220,7 @@ CREATE TABLE `mem_segments` (
 	KEY `idx_user_day` (`account_domain`, `user_id`, `local_day`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT 'Segment：素材线按时间切开的一段，所有 kind 清洗成同一种结构';
 
-CREATE TABLE `mem_segment_sources` (
+CREATE TABLE `kristal_segment_sources` (
 	`segment_id` varchar(40) NOT NULL COMMENT 'Segment',
 	`item_id` varchar(40) NOT NULL COMMENT '来源原文',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -230,7 +230,7 @@ CREATE TABLE `mem_segment_sources` (
 	KEY `idx_item` (`item_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT 'Segment → 原文（血缘）：按原文反查段（覆盖、密级变化、删除前判断是不是证据）';
 
-CREATE TABLE `mem_segment_log` (
+CREATE TABLE `kristal_segment_log` (
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
 	`revision` bigint(20) NOT NULL COMMENT 'revision：用户内递增，提交顺序 = revision 顺序',
@@ -243,7 +243,7 @@ CREATE TABLE `mem_segment_log` (
 	PRIMARY KEY (`account_domain`, `user_id`, `revision`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT 'revision 日志：观察层的变化流，各记忆类型按游标消费';
 
-CREATE TABLE `mem_user_revisions` (
+CREATE TABLE `kristal_user_revisions` (
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
 	`revision` bigint(20) NOT NULL COMMENT '这个用户最新的 revision；T2 提交时 SELECT … FOR UPDATE 行锁分配',
@@ -252,7 +252,7 @@ CREATE TABLE `mem_user_revisions` (
 	KEY `idx_shard` (`shard`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '每个用户的 revision 计数器';
 
-CREATE TABLE `mem_consumer_cursors` (
+CREATE TABLE `kristal_consumer_cursors` (
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
 	`consumer` varchar(64) NOT NULL COMMENT '消费者：记忆类型，如 life_timeline',
@@ -260,7 +260,7 @@ CREATE TABLE `mem_consumer_cursors` (
 	PRIMARY KEY (`account_domain`, `user_id`, `consumer`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '各记忆类型消费 revision 日志的游标';
 
-CREATE TABLE `mem_permission_labels` (
+CREATE TABLE `kristal_permission_labels` (
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
 	`label_id` varchar(40) NOT NULL COMMENT '配料表 ID = 哈希(用户, 权限组集合)',
@@ -269,7 +269,7 @@ CREATE TABLE `mem_permission_labels` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '配料表：Segment 和记忆用到了哪几类数据；读取时逐组判断';
 
 -- ---------------- 记忆层（DWS） ----------------
-CREATE TABLE `mem_memories` (
+CREATE TABLE `kristal_memories` (
 	`memory_id` varchar(40) NOT NULL COMMENT '记忆 ID = 哈希(用户, 类型, 工作单元, 序号)：同一天重新生成 ID 不变',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
@@ -293,7 +293,7 @@ CREATE TABLE `mem_memories` (
 	KEY `idx_label` (`account_domain`, `user_id`, `label_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '记忆：所有记忆类型共用，类型专属内容在 data 里';
 
-CREATE TABLE `mem_memory_sources` (
+CREATE TABLE `kristal_memory_sources` (
 	`memory_id` varchar(40) NOT NULL COMMENT '记忆',
 	`segment_id` varchar(40) NOT NULL COMMENT '来源 Segment',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -303,7 +303,7 @@ CREATE TABLE `mem_memory_sources` (
 	KEY `idx_segment` (`segment_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '记忆 → Segment（溯源第一跳）';
 
-CREATE TABLE `mem_memory_dirty` (
+CREATE TABLE `kristal_memory_dirty` (
 	`unit_key` char(40) NOT NULL COMMENT '哈希(账号域, 用户, 记忆类型, 工作单元)',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
@@ -317,7 +317,7 @@ CREATE TABLE `mem_memory_dirty` (
 	KEY `idx_sweep` (`shard`, `updated_ms`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '待重建的记忆工作单元（脏标记）';
 
-CREATE TABLE `mem_memory_versions` (
+CREATE TABLE `kristal_memory_versions` (
 	`memory_id` varchar(40) NOT NULL COMMENT '记忆 ID（同 mem_memories.memory_id）',
 	`version` int(11) NOT NULL COMMENT '版本号：这条记忆的第几版，从 1 开始逐版递增',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -335,7 +335,7 @@ CREATE TABLE `mem_memory_versions` (
 
 -- ---------------- 社交图谱（人物表，docs/decisions/0011-persons-in-mysql.md、docs/internals/storage.md §2）----------------
 
-CREATE TABLE `mem_persons` (
+CREATE TABLE `kristal_persons` (
 	`person_id` varchar(40) NOT NULL COMMENT '人物代号 p_xxx，永不改变',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户（人物以用户为中心，永不跨用户）',
@@ -366,7 +366,7 @@ CREATE TABLE `mem_persons` (
 	KEY `idx_merged` (`merged_into`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '人物：身份字段 + 外貌、声音特点 + 画像';
 
-CREATE TABLE `mem_person_profiles` (
+CREATE TABLE `kristal_person_profiles` (
 	`person_id` varchar(40) NOT NULL COMMENT '人物代号',
 	`as_of` date NOT NULL COMMENT '这份画像依据的证据截至哪一天（用户时区）；记忆按日期取不晚于它的最新一份',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -379,7 +379,7 @@ CREATE TABLE `mem_person_profiles` (
 	KEY `idx_user` (`account_domain`, `user_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '人物画像的快照：画像有更新的日子每人每天一份（同一天多次更新覆盖），不清理';
 
-CREATE TABLE `mem_person_interpretations` (
+CREATE TABLE `kristal_person_interpretations` (
 	`person_id` varchar(40) NOT NULL COMMENT '人物代号',
 	`as_of` date NOT NULL COMMENT '依据的画像快照的日期（用户时区）；当前一份 = as_of 最大的一行',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -391,7 +391,7 @@ CREATE TABLE `mem_person_interpretations` (
 	KEY `idx_user` (`account_domain`, `user_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '人物画像的第二层（解读，concepts §8.8）：基于画像的成长与变化、平行时空、人生来信；每人每天至多一份，不清理';
 
-CREATE TABLE `mem_person_samples` (
+CREATE TABLE `kristal_person_samples` (
 	`sample_id` varchar(40) NOT NULL COMMENT '样本 ID smp_xxx',
 	`person_id` varchar(40) NOT NULL COMMENT '属于哪个人物',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -412,7 +412,7 @@ CREATE TABLE `mem_person_samples` (
 	KEY `idx_user` (`account_domain`, `user_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '人物的样本：声音、人脸、形体；锚点每种上限 10、观察样本每种上限 20';
 
-CREATE TABLE `mem_person_relations` (
+CREATE TABLE `kristal_person_relations` (
 	`relation_id` varchar(40) NOT NULL COMMENT '关系 ID rel_xxx',
 	`pair_key` char(40) NOT NULL COMMENT '哈希(账号域, 用户, from, to, type)：同一对人物、同一种关系只有一条',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -432,7 +432,7 @@ CREATE TABLE `mem_person_relations` (
 	KEY `idx_to` (`to_person_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '两个人物之间的关系';
 
-CREATE TABLE `mem_attributions` (
+CREATE TABLE `kristal_attributions` (
 	`attribution_id` varchar(40) NOT NULL COMMENT '归属 ID',
 	`where_key` char(40) NOT NULL COMMENT '哈希(原文, 位置, 角色)：原文里的一处、一种角色只有一个归属',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -453,7 +453,7 @@ CREATE TABLE `mem_attributions` (
 	KEY `idx_cluster` (`cluster_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '归属：原文里每一处是谁说的、提到了谁、画面里有谁；“谁说了哪句话”的唯一事实来源';
 
-CREATE TABLE `mem_segment_persons` (
+CREATE TABLE `kristal_segment_persons` (
 	`segment_id` varchar(40) NOT NULL COMMENT '段 ID',
 	`person_id` varchar(40) NOT NULL COMMENT '段里出现的人物代号（写入时的代号，可能已被合并）',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -465,7 +465,7 @@ CREATE TABLE `mem_segment_persons` (
 	KEY `idx_user` (`account_domain`, `user_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '段的人物索引：合并、订正后找要重写的段，画像找某人出现过的叙事';
 
-CREATE TABLE `mem_speaker_bindings` (
+CREATE TABLE `kristal_speaker_bindings` (
 	`binding_key` char(40) NOT NULL COMMENT '哈希(账号域, 用户, 写入方, thread_id, cluster)',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
@@ -489,7 +489,7 @@ CREATE TABLE `mem_speaker_bindings` (
 -- 事件的身份、记录、关系、候补话题、叙事章节 ↔ 事件、整理进度；事件的梗概和叙事在 mem_memories（event:<id>、story:<id> 单元），
 -- 归事件的游标在 mem_consumer_cursors（consumer = life_timeline.assign）。
 
-CREATE TABLE `mem_life_events` (
+CREATE TABLE `kristal_life_events` (
 	`event_id` varchar(40) NOT NULL COMMENT '事件 ID evt_xxx',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
@@ -514,7 +514,7 @@ CREATE TABLE `mem_life_events` (
 	KEY `idx_user_created` (`account_domain`, `user_id`, `created_ms`) COMMENT '整理：上次整理后新建了几个'
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '人生事件：身份和状态；梗概、叙事在 mem_memories（event:/story: 单元）';
 
-CREATE TABLE `mem_life_event_entries` (
+CREATE TABLE `kristal_life_event_entries` (
 	`segment_id` varchar(40) NOT NULL COMMENT '出处段',
 	`event_id` varchar(40) NOT NULL COMMENT '属于哪个事件（合并后改成保留的那个）',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -535,7 +535,7 @@ CREATE TABLE `mem_life_event_entries` (
 	KEY `idx_user_day` (`account_domain`, `user_id`, `local_day`) COMMENT '某一天碰到了哪些事件（日叙事）'
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '事件的记录：一段对一个事件一条；段作废时删掉它的全部记录';
 
-CREATE TABLE `mem_life_event_links` (
+CREATE TABLE `kristal_life_event_links` (
 	`link_key` char(40) NOT NULL COMMENT '哈希(账号域, 用户, from, to, kind)；牵制无方向，按 ID 大小排好再算',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
@@ -557,7 +557,7 @@ CREATE TABLE `mem_life_event_links` (
 	KEY `idx_user` (`account_domain`, `user_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '事件之间的关系：有证据才连';
 
-CREATE TABLE `mem_life_event_loose` (
+CREATE TABLE `kristal_life_event_loose` (
 	`segment_id` varchar(40) NOT NULL COMMENT '出处段',
 	`topic_idx` smallint(6) NOT NULL COMMENT '话题在段的 topics 里的下标；整理退回的记录用 -1 起往下排',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -572,7 +572,7 @@ CREATE TABLE `mem_life_event_loose` (
 	KEY `idx_user_created` (`account_domain`, `user_id`, `created_ms`) COMMENT '整理：没看过的候补'
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '候补话题：不成事件的话题，只给整理用';
 
-CREATE TABLE `mem_life_event_chapters` (
+CREATE TABLE `kristal_life_event_chapters` (
 	`memory_id` varchar(40) NOT NULL COMMENT '人生叙事的一章（日 / 月 / 年）',
 	`event_id` varchar(40) NOT NULL COMMENT '这一章写到的事件',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
@@ -584,7 +584,7 @@ CREATE TABLE `mem_life_event_chapters` (
 	KEY `idx_event` (`event_id`, `start_ms`) COMMENT '一个事件被哪些章节写到'
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '叙事章节 ↔ 事件：立意时判定，章节重写时整体替换';
 
-CREATE TABLE `mem_life_event_state` (
+CREATE TABLE `kristal_life_event_state` (
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
 	`tidied_ms` bigint(20) NOT NULL DEFAULT '0' COMMENT '上次整理完成的时间，毫秒',

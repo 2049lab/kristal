@@ -21,3 +21,12 @@ os.environ.pop("OPENAI_BASE_URL", None)
 # 两项可选能力（默认关）在测试里都开着，覆盖它们的用例照常跑；关掉时的行为有专门的用例
 os.environ["KRISTAL_RECOGNITION_ENABLED"] = "true"
 os.environ["KRISTAL_INTERPRETATION_ENABLED"] = "true"
+
+
+def sqlite_db():
+    """一个建好表的临时 SQLite 库：仓储契约用例里和内存、MySQL 实现跑同一套。"""
+    from kristal.infrastructure.clients.sqlite import SQLite
+    from kristal.infrastructure.storage.schema import ensure_schema
+    db = SQLite(path=os.path.join(tempfile.mkdtemp(prefix="kristal-sqlite-"), "kristal.db"))
+    ensure_schema(db)
+    return db

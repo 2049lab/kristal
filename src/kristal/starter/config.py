@@ -80,7 +80,7 @@ class Settings(BaseSettings):
     mysql_user: str = ""
     mysql_password: SecretStr = SecretStr("")
     mysql_database: str = ""
-    mysql_table_prefix: str = "mem_"
+    mysql_table_prefix: str = "kristal_"
     mysql_pool_size: int = 20      # 一个进程一个池：接口线程和消费线程共用（消费线程多在等模型，不长期占连接）【初值】
     mysql_max_overflow: int = 20
 
@@ -145,7 +145,7 @@ class Settings(BaseSettings):
     milvus_uri: str = ""
     milvus_user: str = ""
     milvus_password: SecretStr = SecretStr("")
-    milvus_collection_prefix: str = "mem_"
+    milvus_collection_prefix: str = "kristal_"
 
     @field_validator("base_path")
     @classmethod

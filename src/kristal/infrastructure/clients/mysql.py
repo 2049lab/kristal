@@ -1,7 +1,7 @@
 """MySQL（RedHub）连接层：SQLAlchemy Core 引擎 + PyMySQL，不用 ORM。
 
 - 懒加载：构造不触网，第一次执行 SQL 才建连接池。
-- 表名一律经 table() 拼前缀（mem_），不在 SQL 里手写表名，避免和同库其他业务撞名。
+- 表名一律经 table() 拼前缀（kristal_），不在 SQL 里手写表名，避免和同库其他业务撞名。
 - RedHub 代理的坑（来自 personos 的实测）：
   - 占位符用 %s（pymysql 客户端插值），SQL 文本里的字面 % 要写成 %%，如 LIKE '%%foo%%'；
   - 代理会静默挂断空闲连接：pool_pre_ping 借出前探活，pool_recycle 定期换新，read/write_timeout 防半死连接卡住线程；
@@ -26,7 +26,7 @@ class MySQL:
     """薄 facade：fetch_one / fetch_all / execute 短借短还、自动提交；transaction() 做多语句原子块。"""
 
     def __init__(self, *, host: str, port: int, user: str, password: str, database: str,
-                 table_prefix: str = "mem_", pool_size: int = 10, max_overflow: int = 10,
+                 table_prefix: str = "kristal_", pool_size: int = 10, max_overflow: int = 10,
                  connect_timeout: int = 10, read_timeout: int = 30, write_timeout: int = 30):
         self._conf = dict(host=host, port=port, user=user, password=password, database=database)
         self.database = database
@@ -48,7 +48,7 @@ class MySQL:
         self._lock = threading.Lock()
 
     def table(self, name: str) -> str:
-        """业务表名 → 带前缀、反引号包裹的真实表名，如 table("items") == "`mem_items`"。"""
+        """业务表名 → 带前缀、反引号包裹的真实表名，如 table("items") == "`kristal_items`"。"""
         if not _NAME.match(name):
             raise ValueError(f"表名只能是小写字母、数字、下划线：{name!r}")
         return f"`{self.table_prefix}{name}`"

@@ -11,6 +11,8 @@ import secrets
 import threading
 from pathlib import Path
 
+from conftest import sqlite_db
+
 import pytest
 
 from kristal.domain.graph.persons import (AttributionRecord, PersonRecord, RelationRecord, SampleRecord, me_key,
@@ -33,7 +35,7 @@ def _mysql_repo():
     return MySQLPersonRepo(db), db
 
 
-REPOS = ["memory"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
+REPOS = ["memory", "sqlite"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
 
 
 @pytest.fixture(params=REPOS)
@@ -43,7 +45,12 @@ def env(request):
     if request.param == "memory":
         yield MemoryPersonRepo(), domain, users
         return
-    repo, db = _mysql_repo()
+    if request.param == "sqlite":
+        from kristal.infrastructure.storage.mysql.graph import MySQLPersonRepo
+        db = sqlite_db()
+        repo = MySQLPersonRepo(db)
+    else:
+        repo, db = _mysql_repo()
     try:
         yield repo, domain, users
     finally:
@@ -287,7 +294,7 @@ def test_dirty_clear_is_compare_and_delete_on_stamp(kind):
         repo, db = MemoryDirtyRepo(), None
     else:
         from kristal.infrastructure.storage.mysql.pipeline import MySQLDirtyRepo
-        _, db = _mysql_repo()
+        db = sqlite_db() if kind == "sqlite" else _mysql_repo()[1]
         repo = MySQLDirtyRepo(db)
     try:
         repo.mark(d, u, "life_timeline", {"month:2026-11": 7})

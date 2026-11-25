@@ -14,6 +14,8 @@ import secrets
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from conftest import sqlite_db
+
 import pytest
 
 from kristal.domain import timeutil
@@ -36,7 +38,7 @@ def _mysql():
                  database=env["KRISTAL_MYSQL_DATABASE"], pool_size=2, max_overflow=2)
 
 
-REPOS = ["memory"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
+REPOS = ["memory", "sqlite"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
 
 
 @pytest.fixture(params=REPOS)
@@ -47,7 +49,7 @@ def env(request):
         yield obs, MemorySegmentRepo(obs, MemoryItemRepo()), domain, user, None
         return
     from kristal.infrastructure.storage.mysql.pipeline import MySQLObservationRepo, MySQLSegmentRepo
-    db = _mysql()
+    db = _mysql() if request.param == "mysql" else sqlite_db()
     obs, segs = MySQLObservationRepo(db), MySQLSegmentRepo(db)
     try:
         yield obs, segs, domain, user, db

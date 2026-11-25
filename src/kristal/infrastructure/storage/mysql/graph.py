@@ -1,4 +1,4 @@
-"""社交图谱仓储的 MySQL 实现（表结构见 db.sql“社交图谱”一节）。
+"""社交图谱仓储的 MySQL 实现（表结构见 mysql/schema.sql“社交图谱”一节）。
 
 - 每条查询都带 (account_domain, user_id)：用户隔离不靠索引、靠查询条件（decisions/0011）；
 - 批量方法一次 IN 查询（分批 500）；写入能幂等就幂等：本人靠 me_key 唯一键、关系靠 pair_key、归属靠 where_key；

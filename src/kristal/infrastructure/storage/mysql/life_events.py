@@ -1,4 +1,4 @@
-"""人生事件的 MySQL 仓储（db.sql「人生事件」；internals/life-events.md）。
+"""人生事件的 MySQL 仓储（mysql/schema.sql「人生事件」；internals/life-events.md）。
 
 写入只有归事件和整理，两者持同一把用户锁串行（application/memory/types/life_timeline/assign.py）；apply 在一个事务里写完一批。
 """

@@ -16,7 +16,7 @@ _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 class Milvus:
-    def __init__(self, *, uri: str, user: str = "", password: str = "", collection_prefix: str = "mem_",
+    def __init__(self, *, uri: str, user: str = "", password: str = "", collection_prefix: str = "kristal_",
                  timeout: float = 5.0):
         self.uri = uri
         self.collection_prefix = collection_prefix

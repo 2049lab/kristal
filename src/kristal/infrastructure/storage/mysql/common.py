@@ -12,7 +12,7 @@ IN_BATCH = 500  # IN (...) 每批最多几个值【初值】
 
 
 def key_hash(*parts: str) -> str:
-    """多段业务键 → 40 位 SHA1：联合索引不超过 3 列，多段键用它做唯一键（db.sql 约定）。"""
+    """多段业务键 → 40 位 SHA1：联合索引不超过 3 列，多段键用它做唯一键（mysql/schema.sql 约定）。"""
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()
 
 
@@ -46,6 +46,9 @@ def placeholders(n: int) -> str:
 
 
 def is_duplicate(e: Exception) -> bool:
-    """主键 / 唯一键冲突（MySQL 1062）。"""
+    """主键 / 唯一键冲突（MySQL 1062；SQLite 的 UNIQUE / PRIMARY KEY constraint failed）。"""
+    import sqlite3
+    if isinstance(e, sqlite3.IntegrityError):
+        return "UNIQUE" in str(e) or "PRIMARY KEY" in str(e)
     orig = getattr(e, "orig", e)
     return bool(getattr(orig, "args", None)) and orig.args[0] == 1062

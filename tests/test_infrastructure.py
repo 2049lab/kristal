@@ -61,7 +61,7 @@ def test_mysql_table_prefix_and_lazy():
     import pytest
     from kristal.infrastructure.clients.mysql import MySQL, blob_of, blob_param
     db = MySQL(host="h", port=1, user="u", password="p", database="d")
-    assert db.table("items") == "`mem_items`" and db._engine is None  # 构造不建连接池
+    assert db.table("items") == "`kristal_items`" and db._engine is None  # 构造不建连接池
     for bad in ("Items", "x;drop", "", "1a", "a-b"):
         with pytest.raises(ValueError):
             db.table(bad)
@@ -91,7 +91,7 @@ def test_milvus_collection_naming():
     import pytest
     from kristal.infrastructure.clients.milvus import Milvus
     m = Milvus(uri="http://x:1")
-    assert m.collection("memories") == "mem_memories" and m._client is None
+    assert m.collection("memories") == "kristal_memories" and m._client is None
     with pytest.raises(ValueError):
         m.collection("Mem-1")
 
