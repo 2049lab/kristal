@@ -128,3 +128,63 @@ def test_lease_taken_over_from_a_dead_local_process_without_waiting(tmp_path):
     assert not SqlLease(db).try_acquire()
     db.execute(f"UPDATE {db.table('leases')} SET holder=%s WHERE name='standalone'", ("elsewhere-999999-x", ))
     assert not SqlLease(db).try_acquire()    # 别的机器上的进程：看不到它死没死，只能等到期
+
+
+def test_kill_9_and_restart_recovers_everything(tmp_path):
+    """真进程：kristal serve 收下几段对话后被 kill -9（进程内队列里的任务全丢），立刻重启：
+    租约直接接管（不等到期），补偿巡检从数据库把没做完的活补回，每段对话都写成叙事。"""
+    import os
+    import signal
+    import socket
+    import subprocess
+    import sys
+
+    import httpx
+
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        port = sk.getsockname()[1]
+    env = {**os.environ, "KRISTAL_STORAGE": "auto", "KRISTAL_PIPELINE": "auto", "KRISTAL_LLM_PROVIDER": "mock",
+           "KRISTAL_DATA_DIR": str(tmp_path / "data"), "KRISTAL_LOG_DIR": str(tmp_path / "logs"),
+           "KRISTAL_PORT": str(port), "KRISTAL_MOCK_DATA_DIR": "", "KRISTAL_PIPELINE_SILENCE_SECONDS": "3",
+           "KRISTAL_PIPELINE_DEBOUNCE_SECONDS": "1", "KRISTAL_PIPELINE_ASSIGN_DELAY_SECONDS": "1",
+           "KRISTAL_PIPELINE_STORY_DEBOUNCE_SECONDS": "2", "KRISTAL_PIPELINE_PROFILE_DELAY_SECONDS": "1"}
+    base = f"http://127.0.0.1:{port}"
+
+    def start():
+        p = subprocess.Popen([sys.executable, "-m", "kristal.starter.main", "serve"], env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                if httpx.get(base + "/healthz", timeout=1).status_code == 200:
+                    return p
+            except httpx.HTTPError:
+                time.sleep(0.2)
+        p.kill()
+        raise AssertionError("服务没起来")
+
+    p = start()
+    try:
+        app = httpx.post(base + "/admin/v1/apps", headers=ADMIN, json={
+            "app_id": "notes", "name": "Notes", "owner": "me", "account_domain": "home", "trust": "first_party"}).json()
+        h = {"X-App-Key": app["data"]["ak"], "X-User-Id": "alice"}
+        items = [{**_transcript(f"k-{i}"), "occurred_at": f"2026-11-{10 + i}T09:00:00+08:00", "payload": {"messages": [
+            {**m, "at": m["at"].replace("2026-11-20", f"2026-11-{10 + i}")} for m in _transcript("x")["payload"]["messages"]]}}
+            for i in range(3)]
+        r = httpx.post(base + "/v1/items:batch", headers=h, json={"items": items}).json()
+        assert [x["status"] for x in r["data"]["results"]] == ["accepted"] * 3
+    finally:
+        os.kill(p.pid, signal.SIGKILL)   # 还在静默期里：段没切完，叙事一条都没写
+        p.wait()
+    p = start()                          # 不等租约到期就能起来
+    try:
+        deadline, days = time.time() + 90, []
+        while time.time() < deadline and len(days) < 3:
+            days = httpx.post(base + "/v1/memories/life_timeline:list", headers=h,
+                              json={"levels": ["day"], "limit": 10}).json()["data"]["memories"]
+            time.sleep(0.5)
+        assert sorted(d["data"]["period"] for d in days) == ["2026-11-10", "2026-11-11", "2026-11-12"]
+    finally:
+        p.terminate()
+        p.wait(30)
