@@ -134,6 +134,14 @@ class LocalTaskQueue(TaskQueue):
         with self._cv:
             return sum(len(h) for h in self._heaps.values())
 
+    def quiet(self, horizon_seconds: float) -> bool:
+        """没有执行中的，也没有 horizon 秒内要到期的：再往后的延迟任务（如半小时后的画像解读）不算在等的活里。"""
+        with self._cv:
+            if self._inflight:
+                return False
+            heads = [h[0][0] for h in self._heaps.values() if h]
+            return not heads or (min(heads) - self.clock.now()).total_seconds() > horizon_seconds
+
     def idle(self) -> bool:
         """没有排队的（含还没到期的延迟任务）也没有执行中的。"""
         with self._cv:

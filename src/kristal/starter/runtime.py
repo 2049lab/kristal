@@ -170,12 +170,14 @@ def model_config(s: Settings) -> tuple[dict[str, Any], str]:
     """(模型配置, 来源)：KRISTAL_LLM_CONFIG 指定的文件 > 主配置文件里的 models / stages / embedding / rerank 表 >
     OPENAI_API_KEY 的默认配置。都没有 → 启动失败，并说明怎么配。"""
     from kristal.infrastructure.llm.router import SECTIONS, read_model_file
+    if s.models_config:
+        return {k: v for k, v in s.models_config.items() if k in SECTIONS}, "models_config"
     if s.llm_config:
         try:
             return read_model_file(Path(s.llm_config).expanduser()), s.llm_config
         except LlmConfigError as e:
             raise ConfigError(str(e)) from e
-    path = config_path()
+    path = Path(s.config_file) if s.config_file else config_path()
     if path is not None:
         raw = {k: v for k, v in read_toml(path).items() if k in SECTIONS}
         if raw.get("models"):
@@ -190,8 +192,8 @@ def build_generator(s: Settings, stages: Iterable[str] | None = None):
     """stages：代码声明的全部模型阶段；给了就校验每个都配了模型，配置有错启动即失败。"""
     if s.llm_provider == "mock":
         return MockGenerator()
-    if s.llm_provider != "config":
-        raise ConfigError(f"KRISTAL_LLM_PROVIDER 只能是 mock / config：{s.llm_provider}")
+    if s.llm_provider not in ("auto", "config"):
+        raise ConfigError(f"KRISTAL_LLM_PROVIDER 只能是 auto / config / mock：{s.llm_provider}")
     raw, source = model_config(s)
     try:
         router = ModelRouter.from_dict(raw, env_value)

@@ -1,0 +1,248 @@
+"""库形态的入口（docs/design/2026-11-25-migration-plan.md §8.1）：`from kristal import Kristal`。
+
+和 HTTP 服务是同一套运行时（starter/runtime.build_runtime）、同一套应用服务，只是不经过网络：
+- 方法直接返回数据（HTTP 的 data 部分），出错抛 KristalError（错误码和 HTTP 一致）；
+- 默认单机部署：数据在 ~/.kristal（SQLite + 本地文件），后台线程处理，重启后从数据库补回没做完的活；
+- 调用方身份是一个默认 app（第一次用时自动注册成第一方 app）；多个 app 共用一个用户时用 app() 换身份。
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from kristal.api.common import Access, Caller
+from kristal.domain.errors import DomainError
+
+from .config import settings_from
+
+KristalError = DomainError
+
+# 库调用时的默认节奏：调用方通常一次交给一整段对话，不必等长录音那样的静默期【初值】
+LIBRARY_DEFAULTS = dict(pipeline_silence_seconds=2, pipeline_debounce_seconds=1, pipeline_assign_delay_seconds=2,
+                        pipeline_event_debounce_seconds=2, pipeline_story_debounce_seconds=30,
+                        pipeline_profile_delay_seconds=2, mock_data_dir=None)
+
+
+def _req(cls, **values: Any):
+    """请求模型的校验失败和 HTTP 一样算 400 invalid_request（KristalError），不把 pydantic 的异常漏给调用方。"""
+    from pydantic import ValidationError
+
+    from kristal.domain.errors import invalid_request
+    try:
+        return cls(**values)
+    except ValidationError as e:
+        first = e.errors()[0]
+        raise invalid_request(f"{'.'.join(str(x) for x in first['loc'])}：{first['msg']}",
+                              errors=[{"loc": list(x["loc"]), "msg": x["msg"]} for x in e.errors()]) from None
+
+
+def _now_local() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+class Kristal:
+    """一个 Kristal 实例。用完调 close()，或者用 with。"""
+
+    def __init__(self, config: str | Path | Mapping[str, Any] | None = None, *, app: str = "default",
+                 account_domain: str = "default", **settings: Any):
+        from .infra import build_infra
+        from .log_setup import setup_library_logging
+        from .runtime import build_runtime
+        values = {**LIBRARY_DEFAULTS, **(dict(config) if isinstance(config, Mapping) else {}), **settings}
+        if isinstance(config, Mapping) and any(k in config for k in ("models", "stages", "embedding", "rerank")):
+            values["models_config"] = {k: config[k] for k in ("models", "stages", "embedding", "rerank") if k in config}
+            for k in ("models", "stages", "embedding", "rerank"):
+                values.pop(k, None)
+        self.settings = settings_from(None if isinstance(config, Mapping) else config, **values)
+        if "log_dir" not in self.settings.model_fields_set:   # 没指定：日志和数据放在一起
+            self.settings = self.settings.model_copy(update={"log_dir": self.settings.data_path / "logs"})
+        setup_library_logging(self.settings.log_dir, self.settings.log_level,
+                              line_max_chars=self.settings.log_line_max_chars)
+        self.infra = build_infra(self.settings)
+        self.runtime = build_runtime(self.settings, self.infra, self.settings.public_base_url.rstrip("/"))
+        self.services = self.runtime.services
+        self.runtime.start(self.settings, self.infra)
+        self.account_domain = account_domain
+        self.app_id = self._ensure_app(app)
+        self._closed = False
+
+    # ---------------- 身份 ----------------
+
+    def _ensure_app(self, app_id: str) -> str:
+        from kristal.api.objects import AppIn
+        if self.services.ctx.app(app_id) is None:
+            # 库里注册的 app 都是第一方、有读全部类型的资格：别的 app 写的数据能不能读，仍按它的密级和授权判断
+            self.services.admin.register_app(AppIn(app_id=app_id, name=app_id, owner="library",
+                                                   account_domain=self.account_domain, trust="first_party",
+                                                   read_scopes=["*/*"]))
+        return app_id
+
+    def app(self, app_id: str) -> "_AppView":
+        """同一个实例里换一个 app 的身份（同一个账号域）：多个 app 的数据汇到同一个用户，各自的密级和授权照常生效。"""
+        return _AppView(self, self._ensure_app(app_id))
+
+    def _caller(self, user_id: str, app_id: str | None = None) -> Caller:
+        return Caller(app_id or self.app_id, self.account_domain, user_id, None, "aksk")
+
+    # ---------------- 写入 ----------------
+
+    def add(self, messages: Iterable[Mapping[str, Any]] | None = None, *, user_id: str,
+            items: Iterable[Mapping[str, Any]] | None = None, external_id: str | None = None,
+            thread_id: str | None = None, subtype: str = "transcript.ambient", visibility: str | None = None,
+            _app: str | None = None) -> list[dict[str, Any]]:
+        """写入一段对话（messages）或协议格式的原文（items，见 docs/data-model.md Item），返回每条的写入结果。
+
+        messages 的每一条：{"role": "user" | 其他, "content": 文字, "at": 发生时间（可选，带时区偏移）, "name": 说话人（可选）}；
+        role 是 user 的是用户本人说的，其余都算别人。同一个 external_id 再写一次是续写 / 覆盖。"""
+        from kristal.api.capture.items import ItemsBatchRequest
+        batch = [dict(x) for x in items or []]
+        if messages is not None:
+            batch.append(self._conversation(list(messages), external_id, thread_id, subtype, visibility))
+        if not batch:
+            raise ValueError("messages 和 items 至少给一个")
+        out = self.services.items.write_batch(self._caller(user_id, _app), _req(ItemsBatchRequest, items=batch))
+        return out["results"]
+
+    @staticmethod
+    def _conversation(messages: list[Mapping[str, Any]], external_id: str | None, thread_id: str | None,
+                      subtype: str, visibility: str | None) -> dict[str, Any]:
+        if not messages:
+            raise ValueError("messages 不能为空")
+        now = _now_local()
+        msgs = []
+        for i, m in enumerate(messages):
+            me = m.get("role") == "user"
+            sender: dict[str, Any] = {"id": "user" if me else str(m.get("name") or m.get("role") or "other")}
+            if m.get("name"):
+                sender["name"] = str(m["name"])
+            if m.get("person_id"):
+                sender["person_id"] = m["person_id"]
+            msgs.append({"id": str(m.get("id") or f"m{i}"), "role": "user" if me else "participant", "sender": sender,
+                         "at": m.get("at") or now, "content": [{"type": "text", "text": str(m["content"])}]})
+        item: dict[str, Any] = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": subtype,
+                                "external_id": external_id or f"conv-{uuid.uuid4().hex[:12]}",
+                                "occurred_at": msgs[0]["at"], "payload": {"messages": msgs}}
+        if thread_id:
+            item["thread_id"] = thread_id
+        if visibility:
+            item["visibility"] = visibility
+        return item
+
+    def flush(self, timeout: float = 600, horizon: float = 120) -> bool:
+        """等后台把手上的活做完：包括 horizon 秒内会到期的延迟任务（切段的静默期、叙事的防抖、归事件）；
+        更远的（如半小时后的画像解读）不等。返回是不是在超时前做完了。"""
+        q = self.runtime.queue
+        if q is None or not hasattr(q, "quiet"):
+            return True
+        end, quiet_since = time.time() + timeout, None
+        while time.time() < end:
+            if q.quiet(horizon):
+                quiet_since = quiet_since or time.time()
+                if time.time() - quiet_since >= 0.5:   # 连续空闲一小会儿：刚做完的任务可能马上投下一个
+                    return True
+            else:
+                quiet_since = None
+            time.sleep(0.1)
+        return False
+
+    # ---------------- 读取 ----------------
+
+    def context(self, user_id: str, query: str | None = None, *, conversation: Iterable[Mapping[str, str]] | None = None,
+                recipe: str | None = None, memory_types: list[str] | None = None,
+                time_range: Mapping[str, str] | None = None, purpose: str | None = None,
+                _app: str | None = None) -> dict[str, Any]:
+        """统一消费：按问题（可选）跨记忆类型组装上下文包（docs/api.md §7）。"""
+        from kristal.api.memory.context import ContextQueryRequest
+        req = _req(ContextQueryRequest, query=query, recipe=recipe, memory_types=memory_types, time_range=time_range,
+                   conversation=[dict(t) for t in conversation] if conversation else None,
+                   access=Access(purpose=purpose) if purpose else None)
+        return self.services.context.query(self._caller(user_id, _app), req)
+
+    def memories(self, user_id: str, *, levels: list[str] | None = None, time_range: Mapping[str, str] | None = None,
+                 limit: int | None = None, cursor: str | None = None, include_segments: bool = False,
+                 _app: str | None = None) -> dict[str, Any]:
+        """人生叙事按时间列出（日 / 月 / 年，docs/api.md §9）。"""
+        from kristal.api.memory.types.life_timeline import LifeTimelineListRequest
+        req = _req(LifeTimelineListRequest, levels=levels, time_range=time_range, limit=limit, cursor=cursor,
+                   include_segments=include_segments or None)
+        return self.services.life_timeline.list(self._caller(user_id, _app), req)
+
+    def trace(self, user_id: str, memory_id: str, _app: str | None = None) -> dict[str, Any]:
+        """溯源：一条记忆 → 它的段 → 段的原文。"""
+        from kristal.api.capture.items import ItemsGetRequest
+        from kristal.api.memory.types.life_timeline import LifeTimelineGetRequest
+        caller = self._caller(user_id, _app)
+        got = self.services.life_timeline.get(caller, _req(LifeTimelineGetRequest, memory_ids=[memory_id],
+                                                                include_segments=True))
+        ids = sorted({i["item_id"] for m in got.get("memories", []) for s in m.get("sources", [])
+                      for i in s.get("items", [])})
+        items = self.services.items.get_many(caller, ItemsGetRequest(item_ids=ids))["items"] if ids else []
+        return {**got, "items": items}
+
+    def persons(self, user_id: str, _app: str | None = None) -> dict[str, Any]:
+        """这个用户的社交图谱里的人物。"""
+        return self.services.persons.list(self._caller(user_id, _app), None, None, None, 100, None)
+
+    def person(self, user_id: str, person_id: str = "me", _app: str | None = None) -> dict[str, Any]:
+        """一个人物（含画像）；me 是用户本人。"""
+        return self.services.persons.get(self._caller(user_id, _app), person_id)
+
+    def audit(self, user_id: str, *, limit: int = 50, cursor: str | None = None, _app: str | None = None
+              ) -> dict[str, Any]:
+        """谁在什么时候读写了这个用户的哪些数据。"""
+        return self.services.observe.audit(self._caller(user_id, _app), None, None, None, None, None, limit, cursor)
+
+    def delete_user(self, user_id: str) -> dict[str, Any]:
+        """注销：删除这个用户的全部原文、观察、记忆、人物。"""
+        from kristal.api.platform.admin import UserDeleteRequest
+        return self.services.admin.delete_user(UserDeleteRequest(account_domain=self.account_domain, user_id=user_id))
+
+    # ---------------- 生命周期 ----------------
+
+    def close(self) -> None:
+        if getattr(self, "_closed", True):
+            return
+        self._closed = True
+        self.runtime.stop()
+        self.infra.close()
+
+    def __enter__(self) -> "Kristal":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:  # 忘了 close：至少把租约放掉
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class _AppView:
+    """Kristal.app(...) 返回的视图：同一个实例，换一个 app 的身份调用。"""
+
+    def __init__(self, k: Kristal, app_id: str):
+        self._k, self.app_id = k, app_id
+
+    def add(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return self._k.add(*a, _app=self.app_id, **kw)
+
+    def context(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.context(*a, _app=self.app_id, **kw)
+
+    def memories(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.memories(*a, _app=self.app_id, **kw)
+
+    def trace(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.trace(*a, _app=self.app_id, **kw)
+
+    def persons(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.persons(*a, _app=self.app_id, **kw)
+
+    def audit(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.audit(*a, _app=self.app_id, **kw)

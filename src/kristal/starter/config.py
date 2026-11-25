@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     def settings_customise_sources(cls, settings_cls: type[BaseSettings], init_settings: PydanticBaseSettingsSource,
                                    env_settings: PydanticBaseSettingsSource, dotenv_settings: PydanticBaseSettingsSource,
                                    file_secret_settings: PydanticBaseSettingsSource):
-        path = config_path()
+        path = settings_cls.model_config.get("toml_file") or config_path()
         toml = (TomlConfigSettingsSource(settings_cls, toml_file=path),) if path else ()
         return (init_settings, env_settings, dotenv_settings, *toml, file_secret_settings)
 
@@ -143,8 +143,11 @@ class Settings(BaseSettings):
     recognition_enabled: bool = False
     interpretation_enabled: bool = False
 
-    # 生成模型（docs/internals/llm.md）：mock（确定性，不调外部）/ config（按模型配置，每个阶段用哪个模型）
-    llm_provider: str = "mock"
+    # 生成模型（docs/internals/llm.md）：auto（有模型配置就用，没有启动报错并说明怎么配）/ config / mock（确定性，不调外部）
+    llm_provider: str = "auto"
+    # 库调用时传进来的：主配置文件（代替 KRISTAL_CONFIG）、直接给的模型配置（models / stages / embedding / rerank）
+    config_file: str = ""
+    models_config: dict[str, Any] | None = None
     # 单独的模型配置文件（.toml 或 .json，内容是 models / stages / embedding / rerank）；留空读主配置文件里的这几张表，
     # 都没有而设置了 OPENAI_API_KEY 时用 OpenAI 的默认配置。密钥只写环境变量名（api_key_env），值从进程环境或 .env 读
     llm_config: str = ""
@@ -175,3 +178,14 @@ class Settings(BaseSettings):
     def _normalize_base_path(cls, v: str) -> str:
         v = v.strip().strip("/")
         return f"/{v}" if v else ""
+
+
+def settings_from(config_file: str | Path | None = None, **values: Any) -> Settings:
+    """库调用：指定主配置文件（不走 KRISTAL_CONFIG）+ 构造参数。优先级不变：参数 > 环境变量 > 配置文件 > 默认值。"""
+    if not config_file:
+        return Settings(**values)
+    path = Path(config_file).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"配置文件不存在：{path}")
+    cls = type("Settings", (Settings,), {"model_config": {**Settings.model_config, "toml_file": path}})
+    return cls(config_file=str(path), **values)

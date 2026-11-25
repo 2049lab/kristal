@@ -47,6 +47,28 @@ def setup_logging(log_dir: Path, level: str, line_max_chars: int = logs.LINE_MAX
     _add_file_sink(log_dir, level)
 
 
+def _library_format(record: dict) -> str:
+    """库模式的文件格式：不依赖全局 patcher（库不改调用方的 loguru 配置），链路 ID 直接从上下文取。"""
+    tid = record["extra"].get("trace_id") or trace.current().trace_id
+    return ("{time:YYYY-MM-DD HH:mm:ss.SSS} | {level:<7} | trace_id=" + tid.replace("{", "{{").replace("}", "}}")
+            + " | {name}:{function}:{line} - {message}\n{exception}")
+
+
+def setup_library_logging(log_dir: Path, level: str, console_level: str = "WARNING",
+                          line_max_chars: int = logs.LINE_MAX_CHARS) -> None:
+    """库模式：Kristal 自己的日志写进 {log_dir}/kristal.log；调用方的 loguru 配置基本不动——只把 loguru 自带的
+    默认 stderr 输出（DEBUG 级、把每次模型调用的全文都打到终端）换成 console_level，调用方自己加过的 sink 不碰。"""
+    logs.configure(line_max_chars)
+    try:
+        logger.remove(0)
+        logger.add(sys.stderr, level=console_level)
+    except ValueError:   # 调用方已经配过 loguru：尊重它
+        pass
+    log_dir.mkdir(parents=True, exist_ok=True)
+    logger.add(log_dir / "kristal.log", level=level, format=_library_format, filter="kristal", rotation="10 MB",
+               retention="14 days", enqueue=True, encoding="utf-8")
+
+
 def setup_telemetry(s: Settings) -> None:
     """日志 + langfuse：web 和 kristal-worker 启动时各调一次。"""
     setup_logging(s.log_dir, s.log_level, s.log_line_max_chars, s.log_json)
