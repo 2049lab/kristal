@@ -248,9 +248,24 @@ Kristal is public code. Every contribution must keep it buildable and runnable b
 
 ## 7. Testing and evaluation
 
+### 7.1 Local setup
+
+```bash
+conda create -n kristal python=3.11 -y
+~/miniconda3/envs/kristal/bin/pip install -e ".[dev]"     # public PyPI only
+cp .env.template .env                                     # optional; kristal.toml works too
+```
+
+- Private configuration (internal model gateways, real keys, verification scripts) goes into `local/`, which is
+  gitignored. Point to it with `KRISTAL_CONFIG=local/kristal.toml`.
+- Model configuration examples for public providers live in `examples/config/`.
+
+### 7.2 Checks
+
 | What | Command | When |
 |---|---|---|
 | unit + end-to-end (in-memory) | `python -m pytest` | before every commit |
+| flow check against a running server | `KRISTAL_ADMIN_TOKEN=flow-check KRISTAL_PIPELINE=local KRISTAL_PIPELINE_SILENCE_SECONDS=3 KRISTAL_PIPELINE_DEBOUNCE_SECONDS=3 kristal &` then `python scripts/flow_check.py --base http://127.0.0.1:8000` | after changing endpoints, permissions or sample data |
 | layer boundaries | included in pytest (`tests/test_boundary.py`) | same |
 | static checks | `python -m pyflakes src scripts tests` | before every commit |
 | integration with real backends | `python -m pytest -m integration` with backends configured in `.env` | after changing storage, tasks or the pipeline |
