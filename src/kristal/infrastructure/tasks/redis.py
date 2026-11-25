@@ -173,7 +173,7 @@ class RedisTaskQueue(TaskQueue):
         while not self._stop.wait(self.move_interval):
             try:
                 self.move_due(queue)
-                if time.time() - last_claim >= 60:
+                if time.time() - last_claim >= min(60.0, max(1.0, self.claim_idle_ms / 2000)):
                     last_claim = time.time()
                     self.reclaim(queue)
             except Exception:  # noqa: BLE001
