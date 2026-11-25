@@ -12,7 +12,15 @@ import re
 from itertools import product
 from typing import Iterable
 
-from pypinyin import Style, pinyin
+try:   # 中文名字转拼音是可选依赖（pip install "kristal[zh]"）；没装时按原文比较（英文名照常）
+    from pypinyin import Style, pinyin
+except ImportError:  # pragma: no cover
+    Style = None
+
+    def pinyin(text, style=None, heteronym=False, errors=None):
+        return [[ch.lower()] for ch in text]
+
+_NORMAL = Style.NORMAL if Style is not None else None
 
 MAX_READINGS = 4        # 一个名字最多保留几种读法（多音字的组合）【初值】
 _SEP = re.compile(r"[\s·•・_\-()（）]+")
@@ -28,7 +36,7 @@ def readings(name: str | None) -> set[str]:
         text = _SEP.sub("", part).strip()
         if not text:
             continue
-        syllables = pinyin(text, style=Style.NORMAL, heteronym=True, errors=lambda x: [x.lower()])
+        syllables = pinyin(text, style=_NORMAL, heteronym=True, errors=lambda x: [x.lower()])
         combos = product(*[sorted(dict.fromkeys(s))[:2] for s in syllables])
         for i, c in enumerate(combos):
             if i >= MAX_READINGS:
@@ -92,7 +100,7 @@ def spoken_hint(name: str | None, spoken: Iterable[str] = ()) -> str:
 
 def _syllables(text: str) -> list[str]:
     """每个字一个音节（取第一种读法、归一）；非汉字的连续字母数字算一个。"""
-    return [fuzzy(s[0].lower()) for s in pinyin(text, style=Style.NORMAL, errors=lambda x: [x.lower()]) if s and s[0]]
+    return [fuzzy(s[0].lower()) for s in pinyin(text, style=_NORMAL, errors=lambda x: [x.lower()]) if s and s[0]]
 
 
 class Mentions:

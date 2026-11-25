@@ -8,7 +8,12 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
-from lunar_python import Lunar
+
+def _lunar():
+    """农历、节气（lunar_python，可选依赖：pip install "kristal[zh]"）：只有画像解读的“此刻”用到，用到时才导入。"""
+    from lunar_python import Lunar
+    return Lunar
+
 
 WEEKDAYS = "一二三四五六日"
 CN_NUM = "零一两三四五六七八九十"
@@ -46,8 +51,8 @@ def _ymd(s) -> date:
 def chinese(years: range) -> list[tuple[date, str]]:
     out = [(date(y, m, d), n) for y in years for m, d, n in CN_SOLAR]
     for y in years:
-        out += [(_ymd(Lunar.fromYmd(y, m, d).getSolar()), n) for m, d, n in LUNAR_FESTIVALS]
-        out.append((_ymd(Lunar.fromYmd(y, 1, 1).getSolar()) - timedelta(days=1), "除夕"))
+        out += [(_ymd(_lunar().fromYmd(y, m, d).getSolar()), n) for m, d, n in LUNAR_FESTIVALS]
+        out.append((_ymd(_lunar().fromYmd(y, 1, 1).getSolar()) - timedelta(days=1), "除夕"))
     return out
 
 
@@ -61,7 +66,7 @@ def western(years: range) -> list[tuple[date, str]]:
 
 def solar_terms(years: range) -> list[tuple[date, str]]:
     """二十四节气。节气表按农历年给，表头表尾混着相邻年份的几个(键是拼音)，只取中文键，相邻年份的表会补上。"""
-    return [(_ymd(s), n) for y in years for n, s in Lunar.fromYmd(y, 6, 1).getJieQiTable().items() if not n.isascii()]
+    return [(_ymd(s), n) for y in years for n, s in _lunar().fromYmd(y, 6, 1).getJieQiTable().items() if not n.isascii()]
 
 
 def span(n: int) -> str:
@@ -103,7 +108,7 @@ def part_of_day(h: int) -> str:
 def moment(now: datetime) -> str:
     """now：用户所在时区的此刻。给模型看的几行自然时间。"""
     today, years = now.date(), range(now.year - 1, now.year + 2)
-    lunar = Lunar.fromDate(datetime(today.year, today.month, today.day))
+    lunar = _lunar().fromDate(datetime(today.year, today.month, today.day))
     week = f"星期{WEEKDAYS[today.weekday()]}" + ("(周末)" if today.weekday() >= 5 else "")
     hour = now.hour % 12 or 12
     lines = [f"今天是 {today.year} 年 {today.month} 月 {today.day} 日，{week}，农历{lunar.getMonthInChinese()}月"

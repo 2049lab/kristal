@@ -22,27 +22,27 @@ classifiers = [
 ]
 
 dependencies = [
-  "fastapi==0.121.3",
-  "uvicorn[standard]>=0.30",
   "pydantic>=2.9",
   "pydantic-settings>=2.6",
   "loguru>=0.7",
   "python-dotenv>=1.0,<2",
   "httpx>=0.27,<1",
-  "pypinyin>=0.51,<1",
-  "lunar_python>=1.4.9,<2",
-  "PyMySQL>=1.1,<2",
-  "SQLAlchemy>=2.0,<3",
-  "boto3==1.44.0",
-  "botocore==1.44.0",
-  "pymilvus>=2.6.17,<2.7",
-  "redis>=6.0,<7",
 ]
 
 [project.optional-dependencies]
-# 大模型调用上报 langfuse（可选）：openai 由 langfuse 引入，钉在验证过的版本
+# HTTP 服务：kristal serve
+server = ["fastapi==0.121.3", "uvicorn[standard]>=0.30"]
+# 多实例 / 生产部署的基建，配了哪个装哪个
+mysql = ["SQLAlchemy>=2.0,<3", "PyMySQL>=1.1,<2"]
+redis = ["redis>=6.0,<7"]
+s3 = ["boto3==1.44.0", "botocore==1.44.0"]
+milvus = ["pymilvus>=2.6.17,<2.7"]
+# 大模型调用上报 langfuse：openai 由 langfuse 引入，钉在验证过的版本
 langfuse = ["langfuse==3.15.0", "openai==3.3.0", "httpx2==2.12.0", "httpcore2==2.12.0"]
-dev = ["pytest>=8", "pyflakes>=3.2,<4", "fakeredis>=2.26,<2.41", "kristal[langfuse]"]
+# 中文：人名按拼音匹配、画像解读用的农历节气
+zh = ["pypinyin>=0.51,<1", "lunar_python>=1.4.9,<2"]
+all = ["kristal[server,mysql,redis,s3,milvus,langfuse,zh]"]
+dev = ["kristal[all]", "pytest>=8", "pyflakes>=3.2,<4", "fakeredis>=2.26,<2.41"]
 
 [project.scripts]
 kristal = "kristal.starter.main:run"
