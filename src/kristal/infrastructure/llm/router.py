@@ -24,12 +24,12 @@ from kristal.domain.ports import GenerationError, Generator, PromptSpec
 from kristal.infrastructure.telemetry.logs import step
 
 from .mock import MockGenerator
-from .openai_compat import Endpoint, OpenAICompatClient, Rejected, extract_json
+from .openai_compat import Endpoint, OpenAICompatClient, Rejected, extract_json, header_pairs
 
 PROVIDERS = ("openai", "mock")
-_MODEL_KEYS = {"base", "provider", "base_url", "api_key_env", "auth_header", "app_id", "user_email", "model",
+_MODEL_KEYS = {"base", "provider", "base_url", "api_key_env", "auth_header", "extra_headers", "model",
                "temperature", "max_tokens", "extra_body", "timeout_seconds", "max_retries", "concurrency"}
-_ENDPOINT_KEYS = ("base_url", "api_key_env", "auth_header", "app_id", "user_email", "timeout_seconds", "max_retries",
+_ENDPOINT_KEYS = ("base_url", "api_key_env", "auth_header", "extra_headers", "timeout_seconds", "max_retries",
                   "concurrency")
 _STAGE_KEYS = {"model", "extra_body", "max_tokens", "temperature", "timeout_seconds", "max_retries"}
 
@@ -96,7 +96,13 @@ def _resolve_models(raw: dict[str, Any]) -> dict[str, ModelEntry]:
             raise LlmConfigError(f"models.{name}.provider 只能是 {PROVIDERS}：{provider}")
         if provider == "openai" and not (m.get("base_url") and m.get("api_key_env") and m.get("model")):
             raise LlmConfigError(f"models.{name} 需要 base_url、api_key_env、model（或经 base 继承）")
-        out[name] = ModelEntry(name, provider, m.get("model", name), {k: m[k] for k in _ENDPOINT_KEYS if k in m},
+        endpoint = {k: m[k] for k in _ENDPOINT_KEYS if k in m}
+        if "extra_headers" in endpoint:
+            try:
+                endpoint["extra_headers"] = header_pairs(endpoint["extra_headers"], f"models.{name}")
+            except ValueError as e:
+                raise LlmConfigError(str(e)) from None
+        out[name] = ModelEntry(name, provider, m.get("model", name), endpoint,
                                m.get("temperature"), m.get("max_tokens"), m["extra_body"])
     return out
 
@@ -116,10 +122,14 @@ def _resolve_stages(raw: dict[str, Any], models: dict[str, ModelEntry]) -> dict[
     return out
 
 
+DEFAULT_STAGE = "default"  # stages 里的兜底项：没单独配的阶段都用它（只想配一个模型时只写这一项）
+
+
 class ModelRouter(Generator):
     def __init__(self, models: dict[str, ModelEntry], stages: dict[str, StageEntry],
                  secret: Callable[[str], str | None], client_factory: Callable[[Endpoint], Any] = OpenAICompatClient):
         self.models, self.stages = models, stages
+        self.default = stages.get(DEFAULT_STAGE)
         self.mock = MockGenerator()
         self._clients: dict[str, Any] = {}
         shared: dict[tuple, Any] = {}
@@ -153,17 +163,21 @@ class ModelRouter(Generator):
         """代码声明的阶段必须都配了模型；配了但没人声明的只告警（可能是改名后忘了删）。"""
         declared = set(declared)
         missing = sorted(declared - set(self.stages))
-        if missing:
-            raise LlmConfigError(f"这些阶段没有配置模型：{missing}（在模型配置的 stages 里补上）")
-        unused = sorted(set(self.stages) - declared)
+        if missing and self.default is None:
+            raise LlmConfigError(f"这些阶段没有配置模型：{missing}（在模型配置的 stages 里补上，或配一个 {DEFAULT_STAGE}）")
+        unused = sorted(set(self.stages) - declared - {DEFAULT_STAGE})
         if unused:
             logger.warning("模型配置里有没被任何代码声明的阶段（忽略）：{}", unused)
 
     def describe(self) -> dict[str, str]:
         return {s.name: s.model for s in self.stages.values()}
 
+    def stage(self, name: str) -> StageEntry | None:
+        """这个阶段用哪一项配置：单独配了用它的，否则用 default，都没有为 None。"""
+        return self.stages.get(name) or self.default
+
     def request_body(self, spec: PromptSpec, payload: dict[str, Any]) -> dict[str, Any]:
-        st = self.stages.get(spec.stage)
+        st = self.stage(spec.stage)
         if st is None:
             raise Rejected(f"阶段 {spec.stage} 没有配置模型")
         m = self.models[st.model]
@@ -174,7 +188,7 @@ class ModelRouter(Generator):
                              {"role": "user", "content": spec.render(payload)}]}
 
     def run(self, spec: PromptSpec, payload: dict[str, Any], *, trace: str = "-") -> dict[str, Any]:
-        st = self.stages.get(spec.stage)
+        st = self.stage(spec.stage)
         if st is None:
             raise Rejected(f"阶段 {spec.stage} 没有配置模型")
         if self.models[st.model].provider == "mock":

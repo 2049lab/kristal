@@ -1,7 +1,7 @@
 """通用的 OpenAI 兼容客户端（`/chat/completions`，非流式），docs/internals/llm.md §2。
 
 只认“地址、密钥、请求体”，不认识任何具体模型：模型特有的参数由 router 拼进请求体。
-- 认证头 bearer / api-key 可配；MAAS 的 `x-maas-app-id`、`x-maas-user-email` 头可选；
+- 认证头 bearer / api-key 可配；服务商要求的额外请求头写在 extra_headers（配置里，不写进代码）；
 - 网络错误、超时、5xx 退避重试；429 退避重试后仍限速 → 抛 RateLimited，任务延迟重投，不占着 worker；
   其他 4xx 不重试（配置或请求有误），抛 Rejected；
 - 每个客户端一个进程内并发上限（不是限速，只防一个进程同时开太多连接）；
@@ -31,24 +31,28 @@ class Rejected(GenerationError):
     """4xx（429 除外）或配置缺失：重试没用。"""
 
 
+def header_pairs(value: Any, where: str) -> tuple[tuple[str, str], ...]:
+    """配置里的 extra_headers（对象）→ 不可变的键值对：Endpoint 要能当字典的键（同一连接共用客户端）。"""
+    if not value:
+        return ()
+    if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+        raise ValueError(f"{where}.extra_headers 必须是字符串到字符串的对象")
+    return tuple(sorted(value.items()))
+
+
 @dataclass(frozen=True)
 class Endpoint:
     base_url: str
     api_key: str
     auth_header: str = "bearer"    # bearer / api-key
-    app_id: str = ""               # MAAS 的 x-maas-app-id，空则不发
-    user_email: str = ""           # MAAS 的 x-maas-user-email，空则不发
+    extra_headers: tuple[tuple[str, str], ...] = ()   # 服务商要求的额外请求头（配置里写成对象），每次调用都带上
     timeout_seconds: float = 120
     max_retries: int = 3
     concurrency: int = 8           # 每个进程同时在途的调用数
 
 
 def auth_headers(ep: Endpoint) -> dict[str, str]:
-    h = {"Content-Type": "application/json"}
-    if ep.app_id:
-        h["x-maas-app-id"] = ep.app_id
-    if ep.user_email:
-        h["x-maas-user-email"] = ep.user_email
+    h = {"Content-Type": "application/json", **dict(ep.extra_headers)}
     if ep.auth_header == "bearer":
         h["Authorization"] = f"Bearer {ep.api_key}"
     else:

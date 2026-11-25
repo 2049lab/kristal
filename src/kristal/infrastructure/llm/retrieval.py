@@ -20,11 +20,12 @@ from kristal.domain.ports import GenerationError, RateLimited
 from kristal.infrastructure.telemetry import langfuse
 from kristal.infrastructure.telemetry.logs import step
 
-from .openai_compat import Endpoint, Rejected, auth_headers
+from .openai_compat import Endpoint, Rejected, auth_headers, header_pairs
 
-_KEYS = {"provider", "base_url", "api_key_env", "auth_header", "app_id", "user_email", "model", "timeout_seconds",
-         "query_timeout_seconds", "max_retries", "concurrency", "dimensions", "query_instruct", "instruct"}
-_ENDPOINT_KEYS = ("base_url", "auth_header", "app_id", "user_email", "timeout_seconds", "max_retries", "concurrency")
+_KEYS = {"provider", "base_url", "api_key_env", "auth_header", "extra_headers", "model", "timeout_seconds",
+         "query_timeout_seconds", "max_retries", "concurrency", "dimensions", "query_instruct", "instruct", "format"}
+_ENDPOINT_KEYS = ("base_url", "auth_header", "timeout_seconds", "max_retries", "concurrency")
+RERANK_FORMATS = ("strings", "objects")
 
 
 class RetrievalConfigError(ValueError):
@@ -32,7 +33,7 @@ class RetrievalConfigError(ValueError):
 
 
 class _Http:
-    """一个 MAAS 接口：超时、退避重试（5xx、网络错误、429）、每进程并发上限。"""
+    """一个 HTTP 接口：超时、退避重试（5xx、网络错误、429）、每进程并发上限。"""
 
     def __init__(self, ep: Endpoint, path: str, client: httpx.Client | None = None):
         self.ep, self.url = ep, ep.base_url.rstrip("/") + path
@@ -91,8 +92,9 @@ def _summary(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-class MaasEmbedder:
-    """`/v1/embeddings`：批量、按 dimensions 截维（qwen3-embedding 支持 MRL）；问题按模型推荐的 instruct 写法。"""
+class OpenAIEmbedder:
+    """OpenAI 兼容的 `/v1/embeddings`：批量、按 dimensions 截维（支持的模型如 text-embedding-3、qwen3-embedding）；
+    配了 query_instruct 时问题按 Qwen3-Embedding 推荐的 instruct 写法（问题带任务说明，文档不带）。"""
 
     BATCH = 16  # 一次请求最多几段【初值】
 
@@ -122,17 +124,22 @@ class MaasEmbedder:
         return out
 
 
-class MaasReranker:
-    """`/v1/rerank`：返回每个文档的 relevance_score（0–1），顺序同输入。"""
+class HttpReranker:
+    """`/v1/rerank`（Jina、Cohere、SiliconFlow、Qwen 等通用的写法）：返回每个文档的 relevance_score（0–1），顺序同输入。
+    format：strings（文档是字符串数组，多数服务商）/ objects（文档是 {id, text}，带 return_documents，Qwen 网关的写法）。"""
 
-    def __init__(self, ep: Endpoint, model: str, instruct: str = "", client: httpx.Client | None = None):
-        self.http, self.model, self.instruct = _Http(ep, "/rerank", client), model, instruct
+    def __init__(self, ep: Endpoint, model: str, instruct: str = "", client: httpx.Client | None = None,
+                 format: str = "strings"):
+        self.http, self.model, self.instruct, self.format = _Http(ep, "/rerank", client), model, instruct, format
 
     def score(self, query: str, documents: list[str]) -> list[float]:
         if not documents:
             return []
-        body: dict[str, Any] = {"model": self.model, "query": query, "top_n": len(documents), "return_documents": False,
-                                "documents": [{"id": str(i), "text": d} for i, d in enumerate(documents)]}
+        body: dict[str, Any] = {"model": self.model, "query": query, "top_n": len(documents)}
+        if self.format == "objects":
+            body.update(return_documents=False, documents=[{"id": str(i), "text": d} for i, d in enumerate(documents)])
+        else:
+            body["documents"] = list(documents)
         if self.instruct:
             body["instruct"] = self.instruct
         with langfuse.observe("rerank", as_type="span", model=self.model,
@@ -185,8 +192,13 @@ def _endpoint(cfg: dict[str, Any], where: str, secret: Callable[[str], str | Non
     key = secret(cfg["api_key_env"])
     if not key:
         raise RetrievalConfigError(f"{where} 的密钥环境变量 {cfg['api_key_env']} 为空")
+    try:
+        headers = header_pairs(cfg.get("extra_headers"), where)
+    except ValueError as e:
+        raise RetrievalConfigError(str(e)) from None
     return Endpoint(**{k: cfg[k] for k in _ENDPOINT_KEYS if k in cfg},
-                    **({} if "timeout_seconds" in cfg else {"timeout_seconds": timeout}), api_key=key)
+                    **({} if "timeout_seconds" in cfg else {"timeout_seconds": timeout}), api_key=key,
+                    extra_headers=headers)
 
 
 def _section(raw: dict[str, Any], name: str) -> dict[str, Any] | None:
@@ -210,7 +222,7 @@ def build_embedder(raw: dict[str, Any], secret: Callable[[str], str | None]):
     dim = cfg.get("dimensions")
     if not isinstance(dim, int) or dim <= 0:
         raise RetrievalConfigError("embedding.dimensions 必须是正整数（集合按它建，改了要重建索引）")
-    return MaasEmbedder(_endpoint(cfg, "embedding", secret, 10), cfg["model"], dim, cfg.get("query_instruct", ""),
+    return OpenAIEmbedder(_endpoint(cfg, "embedding", secret, 10), cfg["model"], dim, cfg.get("query_instruct", ""),
                         float(cfg.get("query_timeout_seconds", 2)))
 
 
@@ -220,4 +232,7 @@ def build_reranker(raw: dict[str, Any], secret: Callable[[str], str | None]):
         return None
     if cfg.get("provider") == "mock":
         return MockReranker()
-    return MaasReranker(_endpoint(cfg, "rerank", secret, 2), cfg["model"], cfg.get("instruct", ""))
+    fmt = cfg.get("format", "strings")
+    if fmt not in RERANK_FORMATS:
+        raise RetrievalConfigError(f"rerank.format 只能是 {RERANK_FORMATS}：{fmt!r}")
+    return HttpReranker(_endpoint(cfg, "rerank", secret, 2), cfg["model"], cfg.get("instruct", ""), format=fmt)

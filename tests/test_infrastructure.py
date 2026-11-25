@@ -295,6 +295,52 @@ def test_router_unused_model_needs_no_key_and_declared_stages_must_be_configured
         r.require({"x", "y"})
 
 
+def test_router_default_stage_and_extra_headers(tmp_path):
+    """stages.default 兜底：只配一个模型时所有阶段都用它，单独配了的阶段照旧；服务商要求的请求头写在 extra_headers。"""
+    from kristal.domain.ports import PromptSpec
+    from kristal.infrastructure.llm.openai_compat import auth_headers
+    from kristal.infrastructure.llm.router import LlmConfigError, ModelRouter
+    _FakeClient.made = []
+    path = _llm_file(tmp_path, {
+        "models": {"one": {**_EP, "model": "one-1", "extra_headers": {"x-app": "demo"}},
+                   "two": {**_EP, "model": "two-1"}},
+        "stages": {"default": {"model": "one"}, "b.read": {"model": "two"}}})
+    r = ModelRouter.from_file(path, {"K1": "k"}.get, client_factory=_FakeClient)
+    r.require({"a.write", "b.read", "c.any"})  # 没单独配的都由 default 兜底
+    spec = lambda stage: PromptSpec(name="t", stage=stage, **_SPEC_KW)  # noqa: E731
+    assert r.request_body(spec("a.write"), {})["model"] == "one-1" and r.request_body(spec("b.read"), {})["model"] == "two-1"
+    h = auth_headers(r._clients["one"].ep)
+    assert h["x-app"] == "demo" and h["api-key"] == "k" and "x-app" not in auth_headers(r._clients["two"].ep)
+    bad = _llm_file(tmp_path, {"models": {"m": {**_EP, "model": "m", "extra_headers": {"x": 1}}}, "stages": {}})
+    with pytest.raises(LlmConfigError, match="extra_headers"):
+        ModelRouter.from_file(bad, {"K1": "k"}.get, client_factory=_FakeClient)
+
+
+def test_reranker_document_formats():
+    """精排的请求体：strings（多数服务商：文档是字符串数组）/ objects（文档是 {id, text}）；返回按 index 对回分数。"""
+    import httpx
+    from kristal.infrastructure.llm.retrieval import RetrievalConfigError, build_reranker, HttpReranker
+    from kristal.infrastructure.llm.openai_compat import Endpoint
+    sent = []
+
+    def handler(request):
+        import json as _json
+        sent.append(_json.loads(request.content))
+        return httpx.Response(200, json={"results": [{"index": 1, "relevance_score": 0.9},
+                                                     {"index": 0, "relevance_score": 0.2}]})
+
+    ep = Endpoint(base_url="http://x", api_key="k")
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert HttpReranker(ep, "r", client=client).score("q", ["a", "b"]) == [0.2, 0.9]
+    HttpReranker(ep, "r", instruct="find", client=client, format="objects").score("q", ["a", "b"])
+    assert sent[0] == {"model": "r", "query": "q", "top_n": 2, "documents": ["a", "b"]}
+    assert sent[1]["documents"] == [{"id": "0", "text": "a"}, {"id": "1", "text": "b"}]
+    assert sent[1]["return_documents"] is False and sent[1]["instruct"] == "find"
+    cfg = {"rerank": {"base_url": "http://x", "api_key_env": "K", "model": "r", "format": "xml"}}
+    with pytest.raises(RetrievalConfigError, match="format"):
+        build_reranker(cfg, {"K": "k"}.get)
+
+
 def test_default_llm_config_covers_every_declared_stage(monkeypatch):
     """随代码提交的 llm.json 覆盖所有规则包、记忆类型声明的阶段；启动时按这些阶段校验，缺了起不来。"""
     from kristal.application.container import default_registries
