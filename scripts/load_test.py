@@ -66,11 +66,10 @@ def delivery(args) -> int:
     from kristal.domain.models import Lane
     from kristal.domain.ports import Task
     from kristal.infrastructure.storage.redis_kv import RedisCounter, RedisDedup, RedisLocker
-    from kristal.infrastructure.tasks.mq import MQTaskQueue
+    from kristal.infrastructure.tasks.redis import RedisTaskQueue
     from kristal.starter.config import Settings
-    from kristal.starter.infra import build_infra, export_platform_env
+    from kristal.starter.infra import build_infra
 
-    export_platform_env()
     infra = build_infra(Settings())
     r, rep = infra.redis, Report()
     tag = "load" + secrets.token_hex(3)
@@ -84,13 +83,13 @@ def delivery(args) -> int:
     k_stat = lambda s: r.key("count", tag, "stat", s)  # noqa: E731
     send_lat: list[float] = []
 
-    class TimedQueue(MQTaskQueue):  # 单独量 MQ 批量发送的耗时（不含去重）
+    class TimedQueue(RedisTaskQueue):  # 单独量队列批量发送的耗时（不含去重）
         def send_many(self, tasks):
             t = time.perf_counter()
             super().send_many(tasks)
             send_lat.append((time.perf_counter() - t) * 1000)
 
-    queue = TimedQueue(infra.mq)
+    queue = TimedQueue(infra.redis)
     dispatcher = Dispatcher(queue, RedisDedup(r), RedisLocker(r), RedisCounter(r))
     work = args.work_ms / 1000
 
@@ -171,17 +170,17 @@ def delivery(args) -> int:
                          f"（{sent[0] / t_prod:.0f} 信号/秒）")
         rep.metric("投递", f"去重后实际投出 {claimed[0]} 个（合并掉 {1 - claimed[0] / max(1, sent[0]):.0%}）；"
                          f"每批 submit_many（去重 + 发送）p50={pct(submit_lat, .5):.0f}ms p99={pct(submit_lat, .99):.0f}ms；"
-                         f"其中 MQ 批量发送 p50={pct(send_lat, .5):.0f}ms p99={pct(send_lat, .99):.0f}ms")
+                         f"其中队列批量发送 p50={pct(send_lat, .5):.0f}ms p99={pct(send_lat, .99):.0f}ms")
         rep.metric("执行", f"处理 {handled} 次（含锁忙延迟重投后的执行）；投递 → 开始执行 p50={pct(e2e, .5):.0f}ms "
                          f"p99={pct(e2e, .99):.0f}ms；最后一个信号之后 {t_drain:.1f}s 全部追平")
         rep.check("不丢更新：每个对象最后处理到的版本 = 最后一个信号的版本", not lag, f"落后 {len(lag)} 个：{lag[:5]}")
         rep.check("同一对象从不并发执行（Redis 锁）", violations == 0, f"违反 {violations} 次")
-        rep.check("批量发送：每批 MQ 耗时远小于逐条同步发送（单条约 37ms、进程内串行）",
+        rep.check("批量发送：每批队列发送耗时远小于逐条发送（单条约 37ms、进程内串行）",
                   pct(send_lat, .5) < args.batch * 37 / 3, f"p50={pct(send_lat, .5):.0f}ms / {args.batch} 条")
     finally:
         for k in keys:
             r.client.delete(k)
-        infra.mq.close()
+        queue.close()
         infra.close()
     print("\n全部通过" if rep.ok else "\n有失败项")
     return 0 if rep.ok else 1
@@ -444,13 +443,11 @@ def persons(args) -> int:
     from kristal.api.platform.admin import UserDeleteRequest
     from kristal.starter.web.app import create_app
     from kristal.starter.config import Settings
-    from kristal.starter.infra import export_platform_env
 
     rep = Report()
     log_dir = ROOT / "logs" / "load_test" / "persons" / time.strftime("%Y%m%d-%H%M%S")  # 每次运行一个目录：worker 日志不被下一次覆盖
     log_dir.mkdir(parents=True, exist_ok=True)
-    export_platform_env()
-    os.environ.update({"KRISTAL_STORAGE": "mysql", "KRISTAL_PIPELINE": "mq", "KRISTAL_LLM_PROVIDER": "mock",
+    os.environ.update({"KRISTAL_STORAGE": "mysql", "KRISTAL_PIPELINE": "redis", "KRISTAL_LLM_PROVIDER": "mock",
                        "KRISTAL_PIPELINE_SILENCE_SECONDS": "3", "KRISTAL_PIPELINE_DEBOUNCE_SECONDS": "3",
                        "KRISTAL_PIPELINE_CORRECTION_DEBOUNCE_SECONDS": "3",
                        "KRISTAL_PIPELINE_PROFILE_DELAY_SECONDS": "3", "KRISTAL_LOG_DIR": str(log_dir)})

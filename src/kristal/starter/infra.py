@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from kristal.infrastructure.clients.connections import Infra
 from kristal.infrastructure.clients.milvus import Milvus
-from kristal.infrastructure.clients.mq import MQ
 from kristal.infrastructure.clients.mysql import MySQL
 from kristal.infrastructure.clients.redis import Redis
 from kristal.infrastructure.clients.ros import ROS
@@ -27,11 +26,6 @@ def build_infra(s: Settings) -> Infra:
                         bucket=s.ros_bucket, endpoint=s.ros_endpoint, public_endpoint=s.ros_public_endpoint,
                         region=s.ros_region, addressing=s.ros_addressing, prefix=s.ros_prefix,
                         url_expires_seconds=s.ros_url_expires_seconds)
-    if s.mq_topic_rt:
-        infra.mq = MQ(topics={"rt": s.mq_topic_rt, "bulk": s.mq_topic_bulk, "heavy-rt": s.mq_topic_heavy_rt,
-                              "heavy-bulk": s.mq_topic_heavy_bulk},
-                      groups={"rt": s.mq_group_rt, "bulk": s.mq_group_bulk, "heavy-rt": s.mq_group_heavy_rt,
-                              "heavy-bulk": s.mq_group_heavy_bulk})
     if s.milvus_uri:
         infra.milvus = Milvus(uri=s.milvus_uri, user=s.milvus_user, password=s.milvus_password.get_secret_value(),
                               collection_prefix=s.milvus_collection_prefix)

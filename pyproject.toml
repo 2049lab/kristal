@@ -44,7 +44,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pyflakes>=3.2,<4"]
+dev = ["pytest>=8", "pyflakes>=3.2,<4", "fakeredis>=2.26,<2.41"]
 
 [project.scripts]
 kristal = "kristal.starter.main:run"

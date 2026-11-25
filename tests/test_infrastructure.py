@@ -100,100 +100,93 @@ def test_build_infra_disabled_by_default_and_secrets_hidden():
     from kristal.starter.config import Settings
     from kristal.starter.infra import build_infra
     off = build_infra(Settings(_env_file=None))
-    assert off.enabled() == {"mysql": False, "redis": False, "ros": False, "milvus": False, "mq": False}
+    assert off.enabled() == {"mysql": False, "redis": False, "ros": False, "milvus": False}
     s = Settings(_env_file=None, mysql_host="h", mysql_password="pw-xyz", redis_url="redis://h:6379/0", ros_bucket="b",
-                 ros_endpoint="e", ros_access_key="ak", ros_secret_key="sk-xyz", milvus_uri="http://m:1", milvus_password="mv-xyz",
-                 mq_topic_rt="t-rt", mq_topic_bulk="t-bulk", mq_group_rt="g-rt", mq_group_bulk="g-bulk")
+                 ros_endpoint="e", ros_access_key="ak", ros_secret_key="sk-xyz", milvus_uri="http://m:1", milvus_password="mv-xyz")
     on = build_infra(s)
     assert all(on.enabled().values())
     assert not any(secret in repr(s) for secret in ("pw-xyz", "sk-xyz", "mv-xyz"))  # SecretStr 不泄露
     on.close()
 
 
-def test_mq_lanes_and_lazy():
-    import pytest
-    from kristal.infrastructure.clients.mq import MQ
-    topics = {"rt": "t-rt", "bulk": "t-bulk"}
-    groups = {"rt": "g-rt", "bulk": "g-bulk"}
-    mq = MQ(topics=topics, groups=groups)
-    assert mq._producers == {} and mq._topic("bulk") == "t-bulk"  # 构造不触网
-    with pytest.raises(ValueError):
-        mq._topic("slow")
-    with pytest.raises(ValueError):
-        MQ(topics={"rt": "t"}, groups=groups)
-    # 耗时任务池的两个队列可选；配了就要成对（topic + group），名字只能是四个之一
-    assert not mq.has("heavy-rt")
-    heavy = MQ(topics={**topics, "heavy-rt": "t-hrt", "heavy-bulk": ""},
-               groups={**groups, "heavy-rt": "g-hrt", "heavy-bulk": ""})
-    assert heavy.has("heavy-rt") and not heavy.has("heavy-bulk") and heavy._topic("heavy-rt") == "t-hrt"
-    with pytest.raises(ValueError):
-        heavy._topic("heavy-bulk")
-    with pytest.raises(ValueError):
-        MQ(topics={**topics, "heavy-rt": "t-hrt"}, groups=groups)
-    with pytest.raises(ValueError):
-        MQ(topics={**topics, "slow": "t"}, groups={**groups, "slow": "g"})
+def _fake_redis(prefix="t"):
+    import fakeredis
+    from kristal.infrastructure.clients.redis import Redis
+    r = Redis(url="redis://fake", prefix=prefix)
+    r._client = fakeredis.FakeRedis()
+    return r
 
 
-def test_mq_task_queue_routes_by_pool_with_fallback():
-    """T4（heavy 池）进 heavy-rt / heavy-bulk；没配置 heavy 的 topic 时退回同车道的 rt / bulk，行为和不分池一样。"""
+def test_redis_queue_routes_by_pool_and_delays():
+    """池 × 车道四个队列：T4（heavy 池）进 heavy-rt / heavy-bulk；延迟任务先进有序集合，到期才搬进 stream，只搬一次。"""
+    import time
     from kristal.domain.models import Lane, Pool
     from kristal.domain.ports import Task
-    from kristal.infrastructure.tasks.mq import MQTaskQueue
-
-    class FakeMQ:
-        def __init__(self, queues):
-            self.queues, self.sent, self.consumed = set(queues), [], []
-
-        def has(self, q):
-            return q in self.queues
-
-        def send(self, q, body, key=None):
-            self.sent.append((q, body["name"], body.get("pool")))
-            return "m"
-
-        send_delayed = lambda self, q, body, delay, key=None: self.send(q, body, key)  # noqa: E731
-
-        def send_batch(self, q, bodies):
-            self.sent += [(q, b["name"], b.get("pool")) for b, _ in bodies]
-
-        def consume(self, q, handler, concurrency, max_batch_size=None):
-            self.consumed.append((q, concurrency, max_batch_size))
-
+    from kristal.infrastructure.tasks.redis import RedisTaskQueue
+    r = _fake_redis()
+    q = RedisTaskQueue(r)
+    assert q.stream("rt") == "t:queue:{rt}" and q.delayed("heavy-rt") == "t:queue:{heavy-rt}:delayed"
     t1 = Task("item.process", {}, "i", Lane.RT)
     t4 = Task("memory.build", {}, "b", Lane.RT, pool=Pool.HEAVY)
     t4b = Task("memory.build", {}, "b2", Lane.BULK, pool=Pool.HEAVY)
-    full = FakeMQ(["rt", "bulk", "heavy-rt", "heavy-bulk"])
-    q = MQTaskQueue(full)
     q.send_many([t1, t4, t4b])
     q.send(t4, 30)
-    assert full.sent == [("rt", "item.process", "main"), ("heavy-rt", "memory.build", "heavy"),
-                         ("heavy-bulk", "memory.build", "heavy"), ("heavy-rt", "memory.build", "heavy")]
-    q.consume("heavy-rt", lambda t: None, 16)
-    q.consume("rt", lambda t: None, 4)
-    assert full.consumed == [("heavy-rt", 16, 1), ("rt", 4, None)]  # 耗时队列一次只拉 1 条
-    old = FakeMQ(["rt", "bulk"])
-    MQTaskQueue(old).send_many([t1, t4, t4b])
-    assert [s[0] for s in old.sent] == ["rt", "rt", "bulk"]
+    c = r.client
+    assert [c.xlen(q.stream(x)) for x in ("rt", "bulk", "heavy-rt", "heavy-bulk")] == [1, 0, 1, 1]
+    assert c.zcard(q.delayed("heavy-rt")) == 1 and q.pending("heavy-rt") == 2
+    now = int(time.time() * 1000)
+    assert q.move_due("heavy-rt", now) == 0  # 还没到期
+    assert q.move_due("heavy-rt", now + 31_000) == 1 and q.move_due("heavy-rt", now + 31_000) == 0
+    assert c.xlen(q.stream("heavy-rt")) == 2 and c.zcard(q.delayed("heavy-rt")) == 0
     # 旧消息体没有 pool：按 main 读；新消息体往返不丢 pool
     body = t1.to_body()
     body.pop("pool")
     assert Task.from_body(body).pool is Pool.MAIN and Task.from_body(t4.to_body()).queue == "heavy-rt"
 
 
-def test_mq_resets_state_in_forked_child():
-    """SDK 在 fork 的子进程里跑 handler：子进程不能沿用父进程复制来的 producer / runner。"""
-    import multiprocessing
-    from kristal.infrastructure.clients.mq import MQ
-    mq = MQ(topics={"rt": "t-rt", "bulk": "t-bulk"}, groups={"rt": "g-rt", "bulk": "g-bulk"})
-    mq._producers["rt"] = object()
-    mq._runners.append(object())
-    ctx = multiprocessing.get_context("fork")
-    q = ctx.Queue()
-    p = ctx.Process(target=lambda: q.put((mq._producers, len(mq._runners))))
-    p.start()
-    p.join(10)
-    assert q.get(timeout=5) == ({}, 0)
-    assert "rt" in mq._producers and len(mq._runners) == 1  # 父进程不受影响
+def test_redis_queue_consumes_retries_and_acks(monkeypatch):
+    """消费线程逐条处理并确认（确认后删除，stream 里只留在途的）；失败的确认掉、延迟重投一张 attempt + 1 的。"""
+    import threading
+    from kristal.domain.models import Lane
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.tasks import redis as rq
+    monkeypatch.setattr(rq, "RETRY_DELAY_SECONDS", 0.01)
+    r = _fake_redis()
+    q = rq.RedisTaskQueue(r, block_ms=20, move_interval_seconds=0.02)
+    seen, done = [], threading.Event()
+
+    def handler(task):
+        seen.append((task.dedup, task.attempt))
+        if task.dedup == "bad" and task.attempt == 0:
+            raise RuntimeError("boom")
+        if len(seen) == 3:
+            done.set()
+
+    q.send_many([Task("item.process", {}, "ok", Lane.RT), Task("item.process", {}, "bad", Lane.RT)])
+    q.consume("rt", handler, 2)
+    try:
+        assert done.wait(5), seen
+    finally:
+        q.close()
+    assert sorted(seen) == [("bad", 0), ("bad", 1), ("ok", 0)]
+    assert q.pending("rt") == 0  # 都确认并删掉了
+
+
+def test_redis_queue_reclaims_unacked_messages():
+    """处理它的进程没了（拉走后一直没确认）：超过 claim_idle 由别的实例认领、重新入队一份，旧的确认掉。"""
+    from kristal.domain.models import Lane
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.tasks.redis import GROUP, RedisTaskQueue
+    r = _fake_redis()
+    q = RedisTaskQueue(r, claim_idle_seconds=0)
+    q.send(Task("item.process", {}, "x", Lane.RT))
+    stream = q.stream("rt")
+    got = r.client.xreadgroup(GROUP, "dead-consumer", {stream: ">"}, count=10)
+    assert len(got[0][1]) == 1 and r.client.xpending(stream, GROUP)["pending"] == 1
+    assert q.reclaim("rt") == 1
+    assert r.client.xpending(stream, GROUP)["pending"] == 0 and r.client.xlen(stream) == 1  # 新的一份等着被消费
+    fresh = r.client.xreadgroup(GROUP, "alive", {stream: ">"}, count=10)
+    assert Task.from_body(__import__("json").loads(fresh[0][1][0][1][b"b"])).dedup == "x"
 
 
 def test_extract_json_takes_first_object():
@@ -342,21 +335,14 @@ def test_worker_lanes_from_config():
     from kristal.starter.config import Settings
     from kristal.starter.runtime import ConfigError
     from kristal.starter.worker import worker_lanes
-    two = dict(_env_file=None, mq_topic_rt="t-rt", mq_topic_bulk="t-bulk")
-    four = dict(two, mq_topic_heavy_rt="t-hrt", mq_topic_heavy_bulk="t-hbulk")
-    # 留空 = 已配置 topic 的全部：没配 heavy 时和以前一样，配了就四个都消费（只部署一组 worker 也不漏 T4）
-    assert worker_lanes(Settings(**two)) == {"rt": 4, "bulk": 2}
-    assert worker_lanes(Settings(**four)) == {"rt": 4, "bulk": 2, "heavy-rt": 16, "heavy-bulk": 4}
-    assert worker_lanes(Settings(**two, worker_lanes="bulk", worker_concurrency_bulk=8)) == {"bulk": 8}
-    assert worker_lanes(Settings(**four, worker_lanes="heavy-rt,heavy-bulk", worker_concurrency_heavy_rt=32)) == {
+    # 留空 = 四个队列都消费（只部署一组实例也不漏 T4）
+    assert worker_lanes(Settings(_env_file=None)) == {"rt": 4, "bulk": 2, "heavy-rt": 16, "heavy-bulk": 4}
+    assert worker_lanes(Settings(_env_file=None, worker_lanes="bulk", worker_concurrency_bulk=8)) == {"bulk": 8}
+    assert worker_lanes(Settings(_env_file=None, worker_lanes="heavy-rt,heavy-bulk", worker_concurrency_heavy_rt=32)) == {
         "heavy-rt": 32, "heavy-bulk": 4}
     for bad in ("fast", "rt,slow", "heavy"):
         with _pytest.raises(ConfigError):
-            worker_lanes(Settings(**four, worker_lanes=bad))
-    with _pytest.raises(ConfigError):  # 点名了没配置 topic 的队列
-        worker_lanes(Settings(**two, worker_lanes="heavy-rt"))
-    with _pytest.raises(ConfigError):  # 一个 topic 都没配
-        worker_lanes(Settings(_env_file=None))
+            worker_lanes(Settings(_env_file=None, worker_lanes=bad))
 
 
 def test_ffmpeg_clipper_audio_image_video(tmp_path):

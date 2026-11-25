@@ -499,7 +499,7 @@ const TOPICS = [
    "录音 app 写入林小雨周一的随身录音转写（身份已由业务方对齐成 <code>person_id</code>）。生产链路把同一 thread 的多个文件合成一段，理解后写成当天的人生叙事。<b>需要用 <code>KRISTAL_PIPELINE=local</code> 启动</b>（建议同时把 <code>KRISTAL_PIPELINE_SILENCE_SECONDS</code> 设成 5、<code>DEBOUNCE_SECONDS</code> 设成 3；要真实模型再设 <code>KRISTAL_LLM_PROVIDER=config</code>）；默认 <code>off</code> 时上下文包是空组。",
    steps: [
    { title: "看服务的生产链路模式", method: "GET", path: "/healthz", as: "recorder", user: "-",
-     expect: "pipeline=local 或 mq 才会生成叙事" },
+     expect: "pipeline=local 或 redis 才会生成叙事" },
    { title: "写入周一的三段录音（周会被切成两个文件）", method: "POST", path: "/v1/items:batch", as: "recorder",
      body: {"items": [{"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting", "external_id": "pg-meeting-a", "occurred_at": "2026-11-09T10:00:00+08:00", "payload": {"media_type": "audio", "ref": {"blob_id": "blob_101"}, "participants": [{"id": "s_p_3", "person_id": "p_3", "name": "张总"}, {"id": "s_me", "role": "user"}], "transcript": {"segments": [{"time_ms": [0, 5250], "sender": {"id": "s_p_3"}, "text": "这周我们把检索方案定下来，周五前要给结论。"}, {"time_ms": [9000, 13000], "sender": {"id": "s_me"}, "text": "我倾向混合检索，长尾问题能兜住。"}]}}, "thread_id": "pg-meeting-1109"}, {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting", "external_id": "pg-meeting-b", "occurred_at": "2026-11-09T10:01:00+08:00", "payload": {"media_type": "audio", "ref": {"blob_id": "blob_101"}, "participants": [{"id": "s_p_4", "person_id": "p_4", "name": "李四"}, {"id": "s_p_3", "person_id": "p_3", "name": "张总"}], "transcript": {"segments": [{"time_ms": [0, 4500], "sender": {"id": "s_p_4"}, "text": "对比数据我来准备，周三评审前给大家。"}, {"time_ms": [8000, 11000], "sender": {"id": "s_p_3"}, "text": "散会。小雨，这次靠你了。"}]}}, "thread_id": "pg-meeting-1109"}, {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting", "external_id": "pg-lunch", "occurred_at": "2026-11-09T12:10:00+08:00", "payload": {"media_type": "audio", "ref": {"blob_id": "blob_101"}, "participants": [{"id": "s_p_3", "person_id": "p_3", "name": "张总"}, {"id": "s_me", "role": "user"}], "transcript": {"segments": [{"time_ms": [0, 4500], "sender": {"id": "s_p_3"}, "text": "你还记得大学那会儿我们骑车去海边吗？"}, {"time_ms": [6000, 11250], "sender": {"id": "s_me"}, "text": "记得，那天下大雨，你说以后要开一家面包店。"}, {"time_ms": [16000, 21750], "sender": {"id": "s_p_3"}, "text": "哈哈，现在还在写代码。不过我最近真在看烘焙课。"}]}}}]},
      expect: "三条都 accepted；周会两个文件的 thread_id 相同" },
@@ -562,7 +562,7 @@ const SAYVER_FLOWS = [
    "左边按功能分组，每一组里的步骤顺序就是这个功能的调用顺序；前一步拿到的 ID 会自动填进后面的步骤，也可以直接改路径和请求体。",
    steps: [
    { title: "服务状态（不用认证）", method: "GET", path: "/healthz", user: "-",
-     expect: "auth_mode：strict 要签名 / relaxed 只校验 AK；pipeline：mq 或 local 才会生成叙事" },
+     expect: "auth_mode：strict 要签名 / relaxed 只校验 AK；pipeline：redis 或 local 才会生成叙事" },
    { title: "我是谁：用这套 AK/SK 读用户本人", method: "GET", path: "/v1/person/me",
      expect: "code=0，person.person_type=user。40101 invalid_signature：AK/SK 不对或签名串不一致；40104：本机时间和服务器差了 5 分钟以上",
      save: d => ({ sv_me: d.person.person_id }) },

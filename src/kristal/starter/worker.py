@@ -1,9 +1,9 @@
 """后台干活的部分：消费生产链路的任务（T1–T4、人物任务），并定期巡检兜底（internals/pipeline.md §2）。
 
-一个服务就是一个进程：`kristal` 启动时，PIPELINE=mq 且 KRISTAL_WORKER_ENABLED（默认开）就在进程里起 Worker，
+一个服务就是一个进程：`kristal` 启动时，PIPELINE=redis 且 KRISTAL_WORKER_ENABLED（默认开）就在进程里起 Worker，
 和接口共用同一个运行时（连接池、模型客户端、分发器）。每台机器部署的都是同一个进程，扩容就是加实例。
-- 消费哪些队列（rt、bulk、heavy-rt、heavy-bulk）由 KRISTAL_WORKER_LANES 决定（留空 = 已配置的全部），
-  每个队列一个消费组，每个并发一个消费线程（clients/mq.py）；
+- 消费哪些队列（rt、bulk、heavy-rt、heavy-bulk）由 KRISTAL_WORKER_LANES 决定（留空 = 全部），
+  每个队列一个消费组，每个并发一个消费线程（infrastructure/tasks/redis.py）；
 - 一个巡检线程：每 60 秒按分片抢 Redis 租约，补投卡住的原文、落后的游标、超时的脏单元；
 - `kristal-worker` 命令只起这一部分、不对外提供接口：需要把干活的实例单独扩容时用，平时不需要。
 """
@@ -29,31 +29,24 @@ SWEEP_INTERVAL_SECONDS = 60  # 【初值】
 
 
 def worker_lanes(s: Settings) -> dict[str, int]:
-    """这个 worker 消费哪些队列、各开多少并发；留空 = 已配置 topic 的全部（只部署一组 worker 时不漏掉任何任务）。
-    写错、点名了没配置 topic 的队列，启动就报错。"""
+    """这个进程消费哪些队列、各开多少并发；留空 = 全部四个（只部署一组实例时不漏掉任何任务）。写错就启动报错。"""
     concurrency = {"rt": s.worker_concurrency_rt, "bulk": s.worker_concurrency_bulk,
                    "heavy-rt": s.worker_concurrency_heavy_rt, "heavy-bulk": s.worker_concurrency_heavy_bulk}
-    configured = {"rt": s.mq_topic_rt, "bulk": s.mq_topic_bulk, "heavy-rt": s.mq_topic_heavy_rt,
-                  "heavy-bulk": s.mq_topic_heavy_bulk}
-    lanes = [x.strip() for x in s.worker_lanes.split(",") if x.strip()]
-    if not lanes:
-        lanes = [q for q, topic in configured.items() if topic]
+    lanes = [x.strip() for x in s.worker_lanes.split(",") if x.strip()] or list(concurrency)
     unknown = [x for x in lanes if x not in concurrency]
-    if not lanes or unknown:
+    if unknown:
         raise ConfigError(f"KRISTAL_WORKER_LANES 只能取 {', '.join(concurrency)}（逗号分隔）：{s.worker_lanes!r}")
-    missing = [x for x in lanes if not configured[x]]
-    if missing:
-        raise ConfigError(f"要消费的队列没有配置 topic：{missing}")
     if any(concurrency[x] < 1 for x in lanes):
         raise ConfigError("消费的队列并发至少为 1")
     return {x: concurrency[x] for x in dict.fromkeys(lanes)}
+
 
 class Worker:
     """在本进程里消费任务、巡检。start() 不阻塞；stop() 停消费（等手上的任务做完一小段时间）和巡检。"""
 
     def __init__(self, s: Settings, rt: Runtime, infra):
-        if s.storage != "mysql" or s.pipeline != "mq":
-            raise ConfigError("消费任务需要 KRISTAL_STORAGE=mysql、KRISTAL_PIPELINE=mq")
+        if s.storage != "mysql" or s.pipeline != "redis":
+            raise ConfigError("消费任务需要 KRISTAL_STORAGE=mysql、KRISTAL_PIPELINE=redis")
         self.s, self.rt, self.infra = s, rt, infra
         self.lanes = worker_lanes(s)
         self._stop = threading.Event()
@@ -80,7 +73,7 @@ class Worker:
         self._stop.set()
         queue = self.rt.queue
         if queue is not None and hasattr(queue, "close"):
-            queue.close()  # 停消费线程、确认已处理的消息、关 producer
+            queue.close()  # 停消费线程，等手上的任务做完一小段时间
         logger.info("worker 已停止")
 
 
@@ -91,7 +84,7 @@ def run() -> None:
     infra = build_infra(s)
     rt = build_runtime(s, infra, s.public_base_url.rstrip("/") + s.base_path)
     stop = threading.Event()
-    for sig in (signal.SIGTERM, signal.SIGINT):  # 先装：MQ 的关闭钩子会链式调用到这里
+    for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     w = Worker(s, rt, infra)
     w.start()

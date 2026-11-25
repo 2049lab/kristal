@@ -67,23 +67,13 @@ class Settings(BaseSettings):
     ros_secret_key: SecretStr = SecretStr("")
     ros_url_expires_seconds: int = 900
 
-    # —— 消息队列（公司 Events / Pulsar）：实时车道 topic 留空 = 不启用 ——
-    # 服务发现用平台注入的 APPID / XHS_ENV / XHS_REGION / XHS_ZONE（不带前缀），本地写在 .env
-    mq_topic_rt: str = ""
-    mq_topic_bulk: str = ""
-    mq_group_rt: str = ""
-    mq_group_bulk: str = ""
-    # 耗时任务池（T4 等调大模型的任务，internals/pipeline.md §2）；留空 = 这些任务退回 rt / bulk
-    mq_topic_heavy_rt: str = ""
-    mq_topic_heavy_bulk: str = ""
-    mq_group_heavy_rt: str = ""
-    mq_group_heavy_bulk: str = ""
-
     # —— Milvus：uri 留空 = 不启用；集合按需创建，名字带前缀 ——
     # 业务数据放哪：memory（进程内，单副本联调 / 单测）/ mysql（MySQL + Redis，可多副本）
     storage: str = "memory"
-    # 生产链路：off（不接入，segmenting = skipped）/ local（进程内队列，后台线程执行）/ mq（消息队列 + kristal-worker）
+    # 生产链路：off（不接入，segmenting = skipped）/ local（进程内队列，后台线程执行）/ redis（Redis Streams，多实例共同消费）
     pipeline: str = "off"
+    # redis 队列：处理它的进程没了、超过这么久没确认的任务重新入队；要大于最长的任务时长（T4 可达十几分钟）【初值】
+    queue_claim_idle_seconds: float = 1800
     pipeline_gap_seconds: float = 300        # 切段：相邻单元间隔超过它硬切【初值】
     pipeline_max_seconds: float = 900        # 切段：一段的目标时长【初值】
     pipeline_silence_seconds: float = 600    # 切段：素材线静默多久尾部才闭合【初值】
@@ -95,11 +85,11 @@ class Settings(BaseSettings):
     # 写入背压（concepts §6.9）：同一用户每分钟写入条数。超过软上限照常保存、后续处理走批量车道；超过硬上限返回 429。0 = 不启用
     write_soft_per_minute: int = 200
     write_hard_per_minute: int = 5000
-    # 这个 kristal-worker 消费哪些队列：rt / bulk / heavy-rt / heavy-bulk，逗号分隔；留空 = 已配置 topic 的全部
-    # 进程里要不要起 worker（消费任务 + 巡检）：PIPELINE=mq 时默认开，一个服务一个进程；只想对外提供接口时关掉
+    # 进程里要不要起 worker（消费任务 + 巡检）：PIPELINE=redis 时默认开，一个服务一个进程；只想对外提供接口时关掉
+    # 这个进程消费哪些队列：rt / bulk / heavy-rt / heavy-bulk，逗号分隔；留空 = 全部
     worker_enabled: bool = True
     worker_lanes: str = ""
-    worker_concurrency_rt: int = 4           # 实时车道的并发（每个 kristal-worker，SDK 每个并发是一个子进程）
+    worker_concurrency_rt: int = 4           # 实时车道的并发（每个进程，每个并发一个线程）
     worker_concurrency_bulk: int = 2         # 批量车道的并发（存量导入、补传、巡检补发、重新生成）
     worker_concurrency_heavy_rt: int = 16    # 耗时任务池实时车道的并发（主要在等模型）【初值】
     worker_concurrency_heavy_bulk: int = 4   # 耗时任务池批量车道的并发【初值】

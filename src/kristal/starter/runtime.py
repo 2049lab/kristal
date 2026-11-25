@@ -1,8 +1,8 @@
-"""按配置组装运行时：存储（memory / mysql）× 生产链路（off / local / mq）× 生成模型（mock / config：按模型配置文件）。
+"""按配置组装运行时：存储（memory / mysql）× 生产链路（off / local / redis）× 生成模型（mock / config：按模型配置文件）。
 
 web 和 kristal-worker 用同一个函数组装，保证两边看到同一套仓储和队列。组合规则：
 - storage=mysql：业务数据进 MySQL，令牌 / nonce / 票据 / 去重 / 锁 / 计数进 Redis（两者都必须配置）；文件内容配了 ROS 就用 ROS；
-- pipeline=mq：必须是 storage=mysql（任务在别的进程执行，状态只能在共享存储里）；
+- pipeline=redis：必须是 storage=mysql（任务在别的进程执行，状态只能在共享存储里）；
 - pipeline=local：进程内队列 + 后台线程，只能单副本。
 """
 
@@ -158,11 +158,11 @@ def _pipeline(s: Settings, infra: Infra, ctx: AppContext, generator: Generator) 
                                   silence=s.pipeline_silence_seconds)
     profiles, models = default_registries(generator, seg, s.pipeline_debounce_seconds)
     clock = SystemClock()
-    if s.pipeline == "mq":
-        if s.storage != "mysql" or infra.mq is None:
-            raise ConfigError("KRISTAL_PIPELINE=mq 需要 KRISTAL_STORAGE=mysql 并配置消息队列")
-        from kristal.infrastructure.tasks.mq import MQTaskQueue
-        queue = MQTaskQueue(infra.mq)
+    if s.pipeline == "redis":
+        if s.storage != "mysql" or infra.redis is None:
+            raise ConfigError("KRISTAL_PIPELINE=redis 需要 KRISTAL_STORAGE=mysql 并配置 Redis")
+        from kristal.infrastructure.tasks.redis import RedisTaskQueue
+        queue = RedisTaskQueue(infra.redis, claim_idle_seconds=s.queue_claim_idle_seconds)
     else:
         # 两个池各一个线程：模拟 main、heavy 两组 kristal-worker，叙事慢时不挡住切段
         queue = LocalTaskQueue(clock, autostart=True, workers={"main": 1, "heavy": 1})
@@ -225,8 +225,8 @@ def build_runtime(s: Settings, infra: Infra, public_url: str) -> Runtime:
                                            or timeutil.DEFAULT_OFFSET)
     else:
         raise ConfigError(f"KRISTAL_STORAGE 只能是 memory / mysql：{s.storage}")
-    if s.pipeline not in ("off", "local", "mq"):
-        raise ConfigError(f"KRISTAL_PIPELINE 只能是 off / local / mq：{s.pipeline}")
+    if s.pipeline not in ("off", "local", "redis"):
+        raise ConfigError(f"KRISTAL_PIPELINE 只能是 off / local / redis：{s.pipeline}")
     # 生成器 web 和 worker 都建：worker 生产，web 读取时规划；配置有错（代码声明的阶段没配模型、密钥为空）启动即失败
     generator = build_generator(s, declared_stages())
     ctx.retrieval = build_retrieval(s, infra, generator)

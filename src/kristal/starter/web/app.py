@@ -51,9 +51,9 @@ TAGS = [{"name": n, "description": d} for n, d in [
 
 
 def _start_worker(app: FastAPI) -> None:
-    """PIPELINE=mq：在本进程里起消费线程和巡检（starter/worker.py），和接口共用同一个运行时。"""
+    """PIPELINE=redis：在本进程里起消费线程和巡检（starter/worker.py），和接口共用同一个运行时。"""
     s = app.state.settings
-    if s.pipeline == "mq" and s.worker_enabled:
+    if s.pipeline == "redis" and s.worker_enabled:
         from ..worker import Worker
         app.state.worker = Worker(s, app.state.runtime, app.state.infra)
         app.state.worker.start()
