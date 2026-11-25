@@ -336,6 +336,29 @@ public release.
 | 5. Languages and evaluation (0.2.0) | English users, measurable quality | `en` prompt pack and writing checks; display strings; language-aware thresholds; public benchmarks (LoCoMo, LongMemEval) | evaluation targets met in both languages |
 | 6. Extensions | ecosystem | more sources (chat, documents, images, events); more facets; MCP server; JS SDK; recognition and interpretation polish | — |
 
+### 9.1 Status
+
+| Phase | Status | Evidence |
+|---|---|---|
+| 1. Port and clean | done | 480 tests on memory; no internal packages (`test_boundary`); flow check 102 / 104 |
+| 2. Standalone + library | done | SQLite, local files, DB-backed vectors and short-lived state, lease, sweeper recovery; `Kristal` facade; `kristal serve`; extras; restart, kill -9 and second-process tests; real-model run |
+| 3. Production | done | Redis Streams queue, S3, Milvus (Lite), MySQL with auto schema; deployment checks; `KristalClient`; separate `kristal worker`; CI (memory, SQLite, MySQL + Redis) |
+| 4. English pass and public release | next | — |
+
+Phase 3 validation on a local MySQL 9.7, Redis, MinIO and Milvus Lite:
+
+- Tests: 535 on memory, 520 on SQLite, 546 on MySQL + Redis; line coverage 92% across the three runs.
+- Multi-instance (real processes): shared apps, tokens and files; Redis queue consumed by two instances; one instance
+  killed mid-pipeline; exactly one narrative per day; web-only instance with a separate worker; user deletion clean.
+- Load tests: queue delivery (2880 signals, 96% merged, no lost updates, no concurrent execution of one object);
+  pipeline (30 users, concurrent reads, 20 consecutive runs including chaos redelivery, 21–24 s each); persons on real
+  infrastructure (20 users, 2 instances, no deadlocks, ledger checks pass); read throughput 82 req/s for one
+  standalone process (46 with INFO logs), 96 / 125 / 150 req/s for 1 / 2 / 3 cluster instances on one laptop.
+- Fixed on the way: MySQL deadlocks (transaction retry), SQLite read contention (shared connection), log work when
+  logging is off, envelope re-encoding, long tail on short locks (local wait and jittered backoff).
+
+Not covered yet: a standalone Milvus server (only Milvus Lite); container images (out of scope for now).
+
 ## 10. Decisions
 
 Agreed:
