@@ -18,3 +18,6 @@ open(_EMPTY_CONFIG, "w").close()
 os.environ["KRISTAL_CONFIG"] = _EMPTY_CONFIG
 os.environ.pop("OPENAI_API_KEY", None)
 os.environ.pop("OPENAI_BASE_URL", None)
+# 两项可选能力（默认关）在测试里都开着，覆盖它们的用例照常跑；关掉时的行为有专门的用例
+os.environ["KRISTAL_RECOGNITION_ENABLED"] = "true"
+os.environ["KRISTAL_INTERPRETATION_ENABLED"] = "true"

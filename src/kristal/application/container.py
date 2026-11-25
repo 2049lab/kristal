@@ -124,15 +124,20 @@ def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None,
 
 
 def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: bool = False, clock=None,
-                   queue=None, generator=None, **pipeline_opts) -> Services:
-    """内存运行时：启动时加载 mock 数据。pipeline=True 时接上内存版生产链路（单测传 ManualClock 手动驱动）。"""
+                   queue=None, generator=None, recognition: bool = True, interpretation: bool = True,
+                   **pipeline_opts) -> Services:
+    """内存运行时：启动时加载 mock 数据。pipeline=True 时接上内存版生产链路（单测传 ManualClock 手动驱动）。
+    recognition / interpretation：身份比对、画像解读两项可选能力（单测默认都开）。"""
     from kristal.infrastructure.llm.mock import MockGenerator
     ctx = memory_context(public_base_url)
     if mock_data_dir is not None:
         load_seed(ctx, mock_data_dir)
     generator = generator or MockGenerator()
     ctx.retrieval = memory_retrieval(generator)
-    memory_recognition(ctx, generator)
+    if recognition:
+        memory_recognition(ctx, generator)
+    from .graph.support import attach_profiles
+    attach_profiles(ctx, generator, interpretation)
     models = None
     if pipeline:
         from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock

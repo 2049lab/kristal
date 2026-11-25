@@ -40,24 +40,25 @@ def task_handlers(ctx: AppContext) -> list:
 
 
 def attach_recognition(ctx: AppContext, identifications, media_store, clipper, generator) -> None:
-    """组装身份比对和外貌描述（要生成器，组合根在建好生成器之后调）。比对第一版用多模态模型，失败时只看线索。"""
+    """组装身份比对和外貌描述（可选能力，要多模态模型；组合根在建好生成器之后调）。比对第一版用多模态模型，失败时只看线索。"""
     from kristal.domain.graph.identifiers import ModelIdentifier
 
     from .recognition import PersonRecognition
     ctx.recognition = PersonRecognition(ctx, identifications, media_store, clipper, ModelIdentifier(generator),
                                         generator)
-    attach_profiles(ctx, generator)
 
 
-def attach_profiles(ctx: AppContext, generator) -> None:
+def attach_profiles(ctx: AppContext, generator, interpretation: bool = True) -> None:
     """组装画像生产；合并之后要重新蒸馏画像，挂到人物服务的“身份变了”上。
-    画像的第二层（解读）挂在画像“写成新的一版”上：画像服务只调回调，不认识解读（单向，concepts §8.8）。"""
-    from .interpretation.service import PersonInterpretations
+    画像的第二层（解读）挂在画像“写成新的一版”上：画像服务只调回调，不认识解读（单向，concepts §8.8）。
+    interpretation=False：不组装解读（可选能力，默认关），画像照常。"""
     from .profiles import PersonProfiles
     ctx.person_profiles = PersonProfiles(ctx, generator)
     ctx.people.on_identity_changed(ctx.person_profiles.identity_changed)
-    ctx.person_interpretations = PersonInterpretations(ctx, generator)
-    ctx.person_profiles.on_written(ctx.person_interpretations.profile_written)
+    if interpretation:
+        from .interpretation.service import PersonInterpretations
+        ctx.person_interpretations = PersonInterpretations(ctx, generator)
+        ctx.person_profiles.on_written(ctx.person_interpretations.profile_written)
 
 
 def ensure_me(ctx: AppContext, domain: str, user: str) -> PersonRecord:

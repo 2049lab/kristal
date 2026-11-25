@@ -128,6 +128,10 @@ class Settings(BaseSettings):
     worker_concurrency_heavy_rt: int = 16    # 耗时任务池实时车道的并发（主要在等模型）【初值】
     worker_concurrency_heavy_bulk: int = 4   # 耗时任务池批量车道的并发【初值】
 
+    # 可选能力（默认关）：身份比对（多模态模型 + ffmpeg，docs/api.md §8 身份比对）、画像的第二层解读（concepts §8.8）
+    recognition_enabled: bool = False
+    interpretation_enabled: bool = False
+
     # 生成模型（docs/internals/llm.md）：mock（确定性，不调外部）/ config（按模型配置，每个阶段用哪个模型）
     llm_provider: str = "mock"
     # 单独的模型配置文件（.toml 或 .json，内容是 models / stages / embedding / rerank）；留空读主配置文件里的这几张表，

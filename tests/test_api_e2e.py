@@ -409,3 +409,22 @@ def test_identity_change_backfills_over_http(tmp_path):
     bad = client.post("/v1/items:batch", headers=SV, json={"items": [
         item("b-5", "2026-11-16T10:08:00+08:00", {"id": "spk1", "person_id": 7})]}).json()["results"][0]
     assert bad["status"] == "rejected" and bad["error"]["details"]["path"].endswith("sender.person_id")
+
+
+def test_optional_capabilities_are_off_by_default(tmp_path, monkeypatch):
+    """身份比对、画像解读默认关：不组装、不声明模型阶段（不用为它们配模型）；身份比对接口返回 501；画像照常。"""
+    from kristal.domain.graph.identify_prompts import STAGES as PERSON_STAGES
+    from kristal.domain.graph.interpretation.registry import STAGES as INTERPRET_STAGES
+    from kristal.starter.runtime import declared_stages
+    monkeypatch.delenv("KRISTAL_RECOGNITION_ENABLED")
+    monkeypatch.delenv("KRISTAL_INTERPRETATION_ENABLED")
+    assert not Settings(_env_file=None).recognition_enabled and not Settings(_env_file=None).interpretation_enabled
+    c = make(tmp_path)
+    ctx = c.app.state.services.ctx
+    assert ctx.recognition is None and ctx.person_interpretations is None and ctx.person_profiles is not None
+    off = declared_stages(False, False)
+    assert not off & set(PERSON_STAGES) and not off & set(INTERPRET_STAGES) and "person.profile" in off
+    assert set(PERSON_STAGES) | set(INTERPRET_STAGES) <= declared_stages()
+    r = c.post("/v1/person:identify", headers=REC, json={"modality": "voice", "subjects": [
+        {"key": "spk1", "samples": [{"ref": {"blob_id": "blob_101"}, "range_ms": [0, 4500]}]}]})
+    assert r.status_code == 501 and r.json()["error"]["code"] == "not_implemented"

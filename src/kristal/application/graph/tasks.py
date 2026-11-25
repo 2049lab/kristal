@@ -27,11 +27,14 @@ class IdentifyPersons(TaskHandler):
 
     def run(self, task: Task) -> None:
         a = task.args
-        self.ctx.recognition.run(a["account_domain"], a["user_id"], a["identification_id"], task.trace)
+        if self.ctx.recognition is not None:   # 可选能力：关掉之后，队列里剩下的任务直接确认掉
+            self.ctx.recognition.run(a["account_domain"], a["user_id"], a["identification_id"], task.trace)
 
     def on_poison(self, task: Task, error: BaseException) -> None:
         """反复失败：比对单标成 failed，调用方可以重提。"""
         a, rec = task.args, self.ctx.recognition
+        if rec is None:
+            return
         x = rec.ids_repo.get(a["account_domain"], a["user_id"], a["identification_id"])
         if x is not None and x.status == "pending":
             from kristal.domain import timeutil
@@ -63,7 +66,8 @@ class DescribePerson(TaskHandler):
 
     def run(self, task: Task) -> None:
         a = task.args
-        self.ctx.recognition.describe(a["account_domain"], a["user_id"], a["person_id"], task.trace)
+        if self.ctx.recognition is not None:
+            self.ctx.recognition.describe(a["account_domain"], a["user_id"], a["person_id"], task.trace)
 
 
 class RefreshProfile(TaskHandler):

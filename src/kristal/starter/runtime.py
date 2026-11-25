@@ -126,20 +126,25 @@ def _mysql_context(s: Settings, infra: Infra, public_url: str) -> AppContext:
     return ctx
 
 
-def declared_stages() -> set[str]:
-    """代码声明的全部模型阶段（清洗规则包的理解、各记忆类型的生成和读取时的规划、人物的比对和描述）。"""
+def declared_stages(recognition: bool = True, interpretation: bool = True) -> set[str]:
+    """代码声明的模型阶段（清洗规则包的理解、各记忆类型的生成和读取时的规划、画像；开了的话加上身份比对、解读）。"""
     from kristal.domain.graph.identify_prompts import STAGES as PERSON_STAGES
     from kristal.domain.graph.interpretation.registry import STAGES as INTERPRET_STAGES
     from kristal.domain.graph.profile_prompts import STAGES as PROFILE_STAGES
     profiles, models = default_registries(None)
-    return profiles.stages() | models.stages() | set(PERSON_STAGES) | set(PROFILE_STAGES) | set(INTERPRET_STAGES)
+    return (profiles.stages() | models.stages() | set(PROFILE_STAGES) | (set(PERSON_STAGES) if recognition else set())
+            | (set(INTERPRET_STAGES) if interpretation else set()))
 
 
 def _recognition(s: Settings, infra: Infra, ctx: AppContext, generator: Generator) -> None:
-    """身份比对：比对单在 Redis（MySQL 存储）或进程内存；样本小文件在 S3（配了的话）；截取用 ffmpeg。"""
+    """画像（必有）+ 两项可选能力：身份比对（比对单在 Redis（MySQL 存储）或进程内存；样本小文件在 S3（配了的话）；
+    截取用 ffmpeg）、画像解读。"""
     from kristal.application.container import memory_recognition
-    from kristal.application.graph.support import attach_recognition
+    from kristal.application.graph.support import attach_profiles, attach_recognition
     from kristal.infrastructure.graph.media import FfmpegClipper, MemoryMediaStore, S3MediaStore
+    attach_profiles(ctx, generator, s.interpretation_enabled)
+    if not s.recognition_enabled:
+        return
     if s.storage == "memory":  # 本地联调：mock 模型时不调 ffmpeg（mock 数据里的文件不是真的音视频）
         memory_recognition(ctx, generator, FfmpegClipper() if s.llm_provider != "mock" else None)
         return
@@ -252,7 +257,7 @@ def build_runtime(s: Settings, infra: Infra, public_url: str) -> Runtime:
     if s.pipeline not in ("off", "local", "redis"):
         raise ConfigError(f"KRISTAL_PIPELINE 只能是 off / local / redis：{s.pipeline}")
     # 生成器 web 和 worker 都建：worker 生产，web 读取时规划；配置有错（代码声明的阶段没配模型、密钥为空）启动即失败
-    generator = build_generator(s, declared_stages())
+    generator = build_generator(s, declared_stages(s.recognition_enabled, s.interpretation_enabled))
     ctx.retrieval = build_retrieval(s, infra, generator)
     _recognition(s, infra, ctx, generator)
     rt, queue = (None, None)
