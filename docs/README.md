@@ -14,8 +14,3 @@ Kristal is pre-alpha; the framework is being migrated from an internal system. C
 ## Proposals in review
 
 - [Migrating the internal memory server into Kristal](design/2026-11-25-migration-plan.md)
-
-## Open questions
-
-- Embedded vector storage for standalone mode ([proposal §10](design/2026-11-25-migration-plan.md#10-decisions))
-- Library configuration file format ([proposal §10](design/2026-11-25-migration-plan.md#10-decisions))

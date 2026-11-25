@@ -172,6 +172,8 @@ context package, profile service) never knows concrete sources or facets.
 - **Python 3.11.** Do not use 3.12+ features (`type X = ...`, PEP 695 generics, `itertools.batched`, `typing.override`,
   reusing the same quote type inside f-strings). Type-annotate; use `from __future__ import annotations`.
 - **English everywhere:** identifiers, docstrings, comments, log messages, error messages, docs.
+  *Migration exception:* until the English pass before the public release, migrated comments, docstrings, log and
+  error messages stay in Chinese and new code follows the surrounding language. Identifiers are English from the start.
 - Module and class docstrings explain *why* and link to the relevant doc section. No line-by-line comments; keep
   comments short and only where the code cannot speak for itself.
 - **Imports:** absolute across layers (`from kristal.domain.errors import ...`), relative within a layer
@@ -240,8 +242,9 @@ Kristal is public code. Every contribution must keep it buildable and runnable b
   environment names or incident references in code, comments, docs, tests or commit messages.
 - **No secrets, no real data.** Never commit `.env`, keys, tokens or real user data. Sample data under `examples/` and
   test fixtures are fictional. Demo credentials in sample data must be obviously fake and only work locally.
-- When porting code from the internal system, strip internal references and rewrite comments in English as part of the
-  same change; do not port code that cannot run on public infrastructure without an adapter.
+- When porting code from the internal system, strip internal dependencies and names in the same change; the English
+  rewrite of comments and messages happens later in one pass. Internal design records, decision logs and
+  development history are never published.
 
 ## 7. Testing and evaluation
 

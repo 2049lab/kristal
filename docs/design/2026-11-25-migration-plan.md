@@ -16,12 +16,14 @@ Goals:
 - The same code scales out to a multi-replica service when the user configures shared infrastructure.
 - Two forms with one core: an embeddable Python library and an HTTP service (plus an HTTP client).
 - Public dependencies and public model providers only; English code, docs and prompts (Chinese kept as a language pack).
+- Ship a finished product: users see the framework and its product docs, not the internal development history.
 
 Non-goals:
 
 - Keeping the internal service and Kristal on one code base. The migration is a **one-time copy**; the internal
   service keeps evolving on its own.
 - Re-designing the memory architecture. The architecture is migrated as is; only adapters, naming and language change.
+- Publishing internal design records, decision logs or development history.
 
 ## 2. Baseline
 
@@ -177,7 +179,7 @@ The internal gateway is OpenAI-compatible, so chat and embeddings only need conf
 ### 6.4 Protocol
 
 - `trace_id` rename (§6.3).
-- Error messages in English; error codes unchanged.
+- Error messages in English (in the English pass, §6.6); error codes unchanged.
 - The base path is configurable (`KRISTAL_BASE_PATH`, default empty).
 - HTTP responses keep the envelope `{code, msg, data, trace_id}`. Library methods return `data` directly and raise
   `KristalError(code, msg, details)` with the same codes (§8.2).
@@ -188,6 +190,10 @@ The internal gateway is OpenAI-compatible, so chat and embeddings only need conf
 environment names removed from code, comments, docs and sample data.
 
 ### 6.6 Language
+
+Translating code text is done **last, in one English pass right before the public release** (phase 4). Until then,
+comments, docstrings, log and error messages stay in Chinese, and new code follows the surrounding language, so that
+reviews during the migration stay easy.
 
 | What | Size | Treatment |
 |---|---|---|
@@ -204,9 +210,29 @@ calendar (`kristal[zh]`).
 
 ### 6.7 Docs, scripts and sample data
 
-- Rewrite in English: concepts, data model, API, architecture, pipeline, extension guide, quickstart.
+- Internal docs are not migrated: no design proposals, decision records, archives, evaluation reports or partner
+  material. Kristal ships product docs only, written fresh in English: concepts, data model, API, architecture,
+  pipeline, extension guide, quickstart.
+- Migration material (including this proposal) lives in the private repository only and is removed before the public
+  release (§9, phase 4).
 - Keep scripts that run on public infrastructure (flow check, load test, seeding); drop the rest.
 - Keep the fictional sample story; add an English one later.
+
+### 6.8 Configuration
+
+Settings come from three sources with one schema; the first one that sets a value wins:
+
+1. arguments to the library (`Kristal(**settings)` / `Kristal.from_config(dict)`);
+2. environment variables `KRISTAL_*`, also read from a `.env` file (twelve-factor, Docker-friendly);
+3. an optional `kristal.toml` (`./kristal.toml` or `KRISTAL_CONFIG`);
+4. built-in defaults.
+
+Flat settings (database URL, Redis URL, S3 bucket, paths) are usually environment variables. Nested settings — models,
+stage routing, embedding and rerank — live in `kristal.toml` (`[models.<name>]`, `[stages]`, `[embedding]`,
+`[rerank]`), which replaces the JSON model config. API keys are referenced by environment-variable name, never
+written in the file. TOML is read with the standard-library `tomllib` (Python 3.11), so it adds no dependency and is
+the common choice in Python projects. Zero config still works: with `OPENAI_API_KEY` set, `Kristal()` runs standalone
+with OpenAI defaults.
 
 ## 7. Infrastructure selection
 
@@ -298,13 +324,17 @@ already return data and raise `DomainError`; the envelope is added only by the H
 
 ## 9. Phases
 
+Phases 1–3 happen in the private repository (development versions `0.0.x`). Phase 4 is the English pass and the
+public release.
+
 | Phase | Outcome | Scope | Exit criteria |
 |---|---|---|---|
-| 1. Port and clean | code in Kristal, no internal traces | copy baseline; renames (§6.5); remove and replace company infrastructure (§6.1); model config changes (§6.2); observability and protocol changes (§6.3, §6.4); English comments, docstrings, logs and errors; recognition and interpretation behind switches | all tests green in memory; `test_boundary` forbids internal packages; no internal names found by a repository scan |
-| 2. Standalone + library (0.1.0) | `pip install kristal` works long-term | §7.3 components; library facade (§8.1); `kristal serve`; packaging extras; example model configs; quickstart; CI | quickstart runs on a clean machine with only a model key; restart keeps data and resumes work; second process refused |
-| 3. Production (0.2.0) | multi-replica deployment | Redis Streams queue; S3; MySQL and Milvus validated; cluster checks; docker-compose; `KristalClient`; schema management; workbench | integration tests with zero leftovers; multi-replica load test |
-| 4. Languages and evaluation (0.3.0) | English users, measurable quality | `en` prompt pack and writing checks; display strings; language-aware thresholds; public benchmarks (LoCoMo, LongMemEval); English docs | evaluation targets met in both languages |
-| 5. Extensions | ecosystem | more sources (chat, documents, images, events); more facets; MCP server; JS SDK; recognition and interpretation polish | — |
+| 1. Port and clean | code in Kristal, no internal dependencies | copy baseline; renames (§6.5); remove and replace company infrastructure (§6.1); model config changes (§6.2); observability and protocol changes (§6.3, §6.4); configuration (§6.8); recognition and interpretation behind switches | all tests green in memory; `test_boundary` forbids internal packages |
+| 2. Standalone + library | `pip install kristal` works long-term | §7.3 components; library facade (§8.1); `kristal serve`; packaging extras; example model configs; quickstart | quickstart runs on a clean machine with only a model key; restart keeps data and resumes work; second process refused |
+| 3. Production | multi-replica deployment | Redis Streams queue; S3; MySQL and Milvus validated; cluster checks; docker-compose; `KristalClient`; schema management; workbench; CI | integration tests with zero leftovers; multi-replica load test |
+| 4. English pass and public release (0.1.0) | a finished product in public | English comments, docstrings, logs and errors (§6.6); English product docs (§6.7); repository scan for internal names; remove migration material; publish with a fresh history (single initial commit) | no Chinese outside the `zh` language pack; no internal names; repository made public |
+| 5. Languages and evaluation (0.2.0) | English users, measurable quality | `en` prompt pack and writing checks; display strings; language-aware thresholds; public benchmarks (LoCoMo, LongMemEval) | evaluation targets met in both languages |
+| 6. Extensions | ecosystem | more sources (chat, documents, images, events); more facets; MCP server; JS SDK; recognition and interpretation polish | — |
 
 ## 10. Decisions
 
@@ -319,12 +349,13 @@ Agreed:
 6. `xrayTraceId` is renamed to `trace_id`.
 7. HTTP keeps the `{code, msg, data}` envelope; library methods return data and raise errors.
 8. Standalone persistence ships in the first public release (0.1.0).
+9. Standalone vector storage: a table in the database with brute-force similarity.
+10. Configuration: library arguments > `KRISTAL_*` environment variables (and `.env`) > `kristal.toml` > defaults (§6.8).
+11. Code text is translated to English last, in one pass before the public release.
+12. Internal docs and development history are not published; the public repository starts from a fresh history.
 
-Open:
+No open questions at the moment.
 
-1. Embedded vector storage: brute force in a database table (proposed) vs. `sqlite-vec` / LanceDB.
-2. Configuration file format for the library (`kristal.yaml` vs. TOML vs. environment variables only).
-3. Which internal decision records are worth rewriting as public decisions.
 
 ## 11. Risks
 
@@ -334,4 +365,5 @@ Open:
 | Divergence from the internal service | baseline commit recorded; port fixes by diff |
 | SQLite write contention under heavy pipelines | WAL mode, batched writes; MySQL for heavier single-node use |
 | Brute-force vector search slows down for large users | per-user scoping; switch to Milvus or an embedded index when needed |
-| Scope creep in phase 1 | phase 1 changes adapters, names and language only; no behavior changes |
+| Scope creep in phase 1 | phase 1 changes adapters, names and configuration only; no behavior changes |
+| Internal history leaks into the public repository | publish from a fresh history; scan for internal names before release |
