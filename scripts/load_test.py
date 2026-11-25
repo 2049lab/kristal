@@ -459,7 +459,9 @@ def persons(args) -> int:
     rep = Report()
     log_dir = ROOT / "logs" / "load_test" / "persons" / time.strftime("%Y%m%d-%H%M%S")  # 每次运行一个目录：worker 日志不被下一次覆盖
     log_dir.mkdir(parents=True, exist_ok=True)
-    os.environ.update({"KRISTAL_STORAGE": "mysql", "KRISTAL_PIPELINE": "redis", "KRISTAL_LLM_PROVIDER": "mock",
+    # 压测只量并发和隔离，请求不签名：起的实例用宽松认证
+    os.environ.update({"KRISTAL_AUTH_MODE": "relaxed", "KRISTAL_STORAGE": "mysql", "KRISTAL_PIPELINE": "redis",
+                       "KRISTAL_LLM_PROVIDER": "mock",
                        "KRISTAL_PIPELINE_SILENCE_SECONDS": "3", "KRISTAL_PIPELINE_DEBOUNCE_SECONDS": "3",
                        "KRISTAL_PIPELINE_CORRECTION_DEBOUNCE_SECONDS": "3",
                        "KRISTAL_PIPELINE_PROFILE_DELAY_SECONDS": "3", "KRISTAL_LOG_DIR": str(log_dir),
