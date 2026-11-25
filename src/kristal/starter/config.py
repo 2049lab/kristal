@@ -102,16 +102,27 @@ class Settings(BaseSettings):
     s3_url_expires_seconds: int = 900
 
     # —— Milvus：uri 留空 = 不启用；集合按需创建，名字带前缀 ——
-    # 业务数据放哪：memory（进程内，单副本联调 / 单测）/ mysql（MySQL + Redis，可多副本）
-    storage: str = "memory"
-    # 生产链路：off（不接入，segmenting = skipped）/ local（进程内队列，后台线程执行）/ redis（Redis Streams，多实例共同消费）
-    pipeline: str = "off"
+    # 业务数据放哪：auto（配了 MySQL 用 MySQL，否则 SQLite）/ sqlite / mysql / memory（进程内，单测、演示，不持久）
+    storage: str = "auto"
+    # 生产链路：auto（多实例用 redis，否则 local）/ off（不接入，segmenting = skipped）/ local（进程内队列）/ redis（Redis Streams）
+    pipeline: str = "auto"
+    # 单机部署的数据目录：SQLite 文件、没配 S3 时的文件内容都在这里
+    data_dir: Path = Path("~/.kristal")
+    sqlite_path: str = ""          # 留空 = {data_dir}/kristal.db
+    db_auto_schema: bool = True    # 启动时自动建表（CREATE TABLE IF NOT EXISTS，已有的表不动）
+    lease_ttl_seconds: float = 30  # 单实例租约：持有进程每 1/3 时间续一次，进程没了这么久之后别的进程才能接管【初值】
+    local_workers_main: int = 1    # 进程内队列的线程数：切段、理解这类快任务
+    local_workers_heavy: int = 1   # 进程内队列的线程数：写叙事这类调大模型的慢任务
     # redis 队列：处理它的进程没了、超过这么久没确认的任务重新入队；要大于最长的任务时长（T4 可达十几分钟）【初值】
     queue_claim_idle_seconds: float = 1800
     pipeline_gap_seconds: float = 300        # 切段：相邻单元间隔超过它硬切【初值】
     pipeline_max_seconds: float = 900        # 切段：一段的目标时长【初值】
     pipeline_silence_seconds: float = 600    # 切段：素材线静默多久尾部才闭合【初值】
     pipeline_debounce_seconds: float = 60    # 记忆重建防抖【初值】
+    # 人生叙事的几个延迟，留空按防抖推算（归事件 30 倍、重写梗概 5 倍、重写事件叙事 180 倍）
+    pipeline_assign_delay_seconds: float | None = None
+    pipeline_event_debounce_seconds: float | None = None
+    pipeline_story_debounce_seconds: float | None = None
     pipeline_bulk_after_hours: float = 24    # 车道分界：最新内容的发生时间距今超过它走批量车道，否则走实时车道【初值】
     pipeline_profile_delay_seconds: float = 600      # 日叙事写完多久再补写画像（同一天多次重写只写一次）【初值】
     pipeline_interpret_delay_seconds: float = 1800   # 画像写成多久再写解读（期间画像的多次更新只解读一次）【初值】
@@ -146,6 +157,18 @@ class Settings(BaseSettings):
     milvus_user: str = ""
     milvus_password: SecretStr = SecretStr("")
     milvus_collection_prefix: str = "kristal_"
+
+    @property
+    def data_path(self) -> Path:
+        return self.data_dir.expanduser()
+
+    @property
+    def sqlite_file(self) -> Path:
+        return Path(self.sqlite_path).expanduser() if self.sqlite_path else self.data_path / "kristal.db"
+
+    @property
+    def files_dir(self) -> Path:
+        return self.data_path / "files"
 
     @field_validator("base_path")
     @classmethod

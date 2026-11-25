@@ -364,7 +364,7 @@ def test_declared_stages_are_known():
 def test_example_configs_cover_every_declared_stage(name, monkeypatch):
     """examples/config/ 的每份示例都能加载，覆盖代码声明的全部阶段（default 兜底），向量配置也合法。"""
     from kristal.starter.config import Settings
-    from kristal.starter.runtime import build_generator, build_retrieval
+    from kristal.starter.runtime import Plan, build_generator, build_retrieval
     from kristal.infrastructure.clients.connections import Infra
     path = ROOT / "examples" / "config" / f"{name}.toml"
     monkeypatch.setenv("KRISTAL_CONFIG", str(path))
@@ -375,7 +375,7 @@ def test_example_configs_cover_every_declared_stage(name, monkeypatch):
     assert s.llm_provider == "config"  # 主配置文件的顶层键就是 Settings 的字段
     g = build_generator(s, _declared() | {"person.profile"})
     assert g.stage("person.profile") is not None and g.stage("life_timeline.write") is not None
-    r = build_retrieval(s, Infra(), g)
+    r = build_retrieval(Plan("memory", "off", "memory"), s, Infra(), g)
     assert r.embedder is not None and r.embedder.dim > 0
 
 
@@ -412,7 +412,7 @@ def test_config_precedence_and_model_tables(tmp_path, monkeypatch):
 def test_openai_key_alone_is_enough(monkeypatch):
     """只设置 OPENAI_API_KEY：所有阶段一个模型，向量用 OpenAI 的 embedding；OPENAI_BASE_URL 可换地址。"""
     from kristal.starter.config import Settings
-    from kristal.starter.runtime import build_generator, build_retrieval
+    from kristal.starter.runtime import Plan, build_generator, build_retrieval
     from kristal.infrastructure.clients.connections import Infra
     monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "config")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
@@ -421,7 +421,7 @@ def test_openai_key_alone_is_enough(monkeypatch):
     g = build_generator(s, _declared())
     assert g.stage("life_timeline.write").model == "openai"
     assert g.models["openai"].model == "m-small" and g._clients["openai"].ep.base_url == "http://compat.example/v1"
-    r = build_retrieval(s, Infra(), g)
+    r = build_retrieval(Plan("memory", "off", "memory"), s, Infra(), g)
     assert r.embedder.dim == 1536 and r.reranker is None
 
 

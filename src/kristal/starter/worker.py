@@ -45,8 +45,8 @@ class Worker:
     """在本进程里消费任务、巡检。start() 不阻塞；stop() 停消费（等手上的任务做完一小段时间）和巡检。"""
 
     def __init__(self, s: Settings, rt: Runtime, infra):
-        if s.storage != "mysql" or s.pipeline != "redis":
-            raise ConfigError("消费任务需要 KRISTAL_STORAGE=mysql、KRISTAL_PIPELINE=redis")
+        if rt.plan.pipeline != "redis":
+            raise ConfigError("kristal-worker 只用于多实例部署（MySQL + Redis）；单机部署的后台处理在 kristal 进程里")
         self.s, self.rt, self.infra = s, rt, infra
         self.lanes = worker_lanes(s)
         self._stop = threading.Event()

@@ -592,3 +592,61 @@ CREATE TABLE `kristal_life_event_state` (
 	`updated_ms` bigint(20) NOT NULL COMMENT '最近修改时间，毫秒',
 	PRIMARY KEY (`account_domain`, `user_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '每个用户的事件线状态：整理到哪了';
+
+-- ---------------- 单机部署（没配 Redis、Milvus 时用；配了的部署这几张表是空的） ----------------
+CREATE TABLE `kristal_tokens` (
+	`token` varchar(128) NOT NULL COMMENT '短期令牌',
+	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
+	`user_id` varchar(128) NOT NULL COMMENT 'userid',
+	`body` text COMMENT 'JSON：令牌记录',
+	`expires_ms` bigint(20) NOT NULL COMMENT '过期时间，毫秒',
+	PRIMARY KEY (`token`),
+	KEY `idx_user` (`account_domain`, `user_id`),
+	KEY `idx_expires` (`expires_ms`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '短期令牌（单机部署；有 Redis 时在 Redis）';
+
+CREATE TABLE `kristal_tickets` (
+	`ticket_id` varchar(64) NOT NULL COMMENT '票据',
+	`read_id` varchar(64) NOT NULL COMMENT '同一次读取发出的票据是一组',
+	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
+	`user_id` varchar(128) NOT NULL COMMENT 'userid',
+	`body` mediumtext COMMENT 'JSON：票据',
+	`expires_ms` bigint(20) NOT NULL COMMENT '过期时间，毫秒',
+	PRIMARY KEY (`ticket_id`),
+	KEY `idx_read` (`read_id`),
+	KEY `idx_user` (`account_domain`, `user_id`),
+	KEY `idx_expires` (`expires_ms`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '读取票据（单机部署；有 Redis 时在 Redis）';
+
+CREATE TABLE `kristal_nonces` (
+	`nonce_key` varchar(191) NOT NULL COMMENT 'AK + nonce',
+	`expires_ms` bigint(20) NOT NULL COMMENT '过期时间，毫秒',
+	PRIMARY KEY (`nonce_key`),
+	KEY `idx_expires` (`expires_ms`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '签名防重放（单机部署；有 Redis 时在 Redis）';
+
+CREATE TABLE `kristal_leases` (
+	`name` varchar(64) NOT NULL COMMENT '租约名，如 standalone',
+	`holder` varchar(128) NOT NULL COMMENT '持有者：主机-进程-随机串',
+	`expires_ms` bigint(20) NOT NULL COMMENT '到期时间，毫秒；持有者定期续期',
+	PRIMARY KEY (`name`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '租约：单机部署只允许一个进程';
+
+CREATE TABLE `kristal_vectors` (
+	`chunk_id` varchar(64) NOT NULL COMMENT 'memory_id:块序号',
+	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
+	`user_id` varchar(128) NOT NULL COMMENT 'userid',
+	`memory_type` varchar(64) NOT NULL COMMENT '记忆类型',
+	`memory_id` varchar(40) NOT NULL COMMENT '记忆',
+	`chunk` int(11) NOT NULL COMMENT '第几块',
+	`level` varchar(32) NOT NULL COMMENT '类型自定义的过滤维度',
+	`period` varchar(32) NOT NULL COMMENT '周期',
+	`start_ms` bigint(20) NOT NULL COMMENT '开始时间，毫秒',
+	`end_ms` bigint(20) NOT NULL COMMENT '结束时间，毫秒',
+	`label_id` varchar(64) NOT NULL COMMENT '配料表',
+	`version` int(11) NOT NULL COMMENT '记忆版本',
+	`vector` mediumtext COMMENT 'float32 向量的 base64',
+	PRIMARY KEY (`chunk_id`),
+	KEY `idx_user_type` (`account_domain`, `user_id`, `memory_type`),
+	KEY `idx_memory` (`memory_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '记忆向量（没配 Milvus 时用：按用户暴力检索）';

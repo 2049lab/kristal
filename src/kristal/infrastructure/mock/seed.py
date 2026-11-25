@@ -14,6 +14,7 @@ from loguru import logger
 
 from kristal.domain.capture.threads import default_thread_id
 from kristal.domain.graph.persons import AttributionRecord, PersonRecord, RelationRecord, SampleRecord
+from kristal.infrastructure.storage.catalog import bootstrap_catalog
 from kristal.domain.models import (App, AppStatus, BlobRecord, ItemRecord, KeyRecord, PermissionRecord, Stage,
                                       StageStatus, Trust, VisibilitySource)
 
@@ -45,10 +46,7 @@ def load_seed(ctx: Any, directory: Path, ts: str = "2026-11-01T08:00:00+08:00") 
         for k in a.get("keys", []):
             ctx.apps.save_key(KeyRecord(k["ak"], k["sk"], a["app_id"], "active", ts))
         out.apps += 1
-    for t in _load(directory, "types.json").get("types", []):
-        ctx.types.put(f"{t['kind']}/{t['subtype']}", t)
-    for o in _load(directory, "origins.json").get("origins", []):
-        ctx.origins.put(o["origin"], o)
+    bootstrap_catalog(ctx)   # 标准类型和 origin 是平台数据，不在 mock 数据里
     for app_id, profile in _load(directory, "profiles.json").get("profiles", {}).items():
         ctx.profiles.put(app_id, profile)
 

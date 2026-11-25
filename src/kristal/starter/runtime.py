@@ -1,15 +1,24 @@
-"""按配置组装运行时：存储（memory / mysql）× 生产链路（off / local / redis）× 生成模型（mock / config：按模型配置文件）。
+"""按配置组装运行时（docs/design/2026-11-25-migration-plan.md §7）：配了哪个基建就用哪个，没配的用默认，部署档位由此推出。
 
-web 和 kristal-worker 用同一个函数组装，保证两边看到同一套仓储和队列。组合规则：
-- storage=mysql：业务数据进 MySQL，令牌 / nonce / 票据 / 去重 / 锁 / 计数进 Redis（两者都必须配置）；文件内容配了 S3 就用 S3；
-- pipeline=redis：必须是 storage=mysql（任务在别的进程执行，状态只能在共享存储里）；
-- pipeline=local：进程内队列 + 后台线程，只能单副本。
+| 组件 | 配了 | 没配 |
+|---|---|---|
+| 数据库 | MySQL | SQLite 文件（{data_dir}/kristal.db） |
+| 文件 | S3 | 本地目录（{data_dir}/files） |
+| 向量 | Milvus | 数据库里的一张表，按用户暴力检索 |
+| 去重、锁、计数 | Redis | 进程内 |
+| 令牌、票据、nonce | Redis | 数据库 |
+| 任务队列 | Redis Streams | 进程内队列 + 巡检（重启后从数据库补回） |
+
+- 没配 Redis = 单机（standalone）：启动时抢数据库里的单实例租约，抢不到拒绝启动；
+- 配了 Redis = 多实例（cluster）：必须是 MySQL（SQLite 只能一个进程写）、必须配 S3（本地目录在实例之间不共享）；
+- KRISTAL_STORAGE=memory：全在进程内存（单测、演示），加载 mock 数据，不持久。
+web 和 kristal-worker 用同一个函数组装，保证两边看到同一套仓储和队列。
 """
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterable
@@ -29,7 +38,6 @@ from kristal.infrastructure.clients.connections import Infra
 from kristal.infrastructure.ids import RandomIds
 from kristal.infrastructure.llm.mock import MockGenerator
 from kristal.infrastructure.llm.router import LlmConfigError, ModelRouter
-from kristal.infrastructure.memory.capture import MemoryBlobStorage
 from kristal.infrastructure.mock.seed import load_seed
 from kristal.infrastructure.tasks.local import LocalTaskQueue, SystemClock
 
@@ -40,11 +48,108 @@ class ConfigError(RuntimeError):
     """配置组合不合法：启动即失败，不带着错误配置运行。"""
 
 
+@dataclass(frozen=True)
+class Plan:
+    """按配置推出来的组装方案：启动日志打印它，健康检查返回它。"""
+
+    storage: str        # memory / sqlite / mysql
+    pipeline: str       # off / local / redis
+    deployment: str     # memory / standalone / cluster
+    db_path: str = ""   # SQLite 文件
+
+    def describe(self) -> str:
+        return (f"deployment={self.deployment} storage={self.storage}" + (f"({self.db_path})" if self.db_path else "")
+                + f" pipeline={self.pipeline}")
+
+
 @dataclass
 class Runtime:
     services: Services
     pipeline: PipelineRuntime | None
     queue: object | None
+    plan: Plan = Plan("memory", "off", "memory")
+    db: Any = None
+    lease: Any = None
+    background: list = field(default_factory=list)   # start() 起的后台部分（巡检线程、worker），stop() 时停
+
+    def start(self, settings: Settings, infra: Infra) -> None:
+        """后台部分：单机的巡检（启动时先补一次重启前没做完的活）；多实例的 worker（消费 + 巡检）。"""
+        if self.pipeline is None:
+            return
+        if self.plan.deployment == "standalone":
+            self.background.append(_StandaloneSweeper(self.pipeline, self.db))
+        elif self.plan.pipeline == "redis" and settings.worker_enabled:
+            from .worker import Worker
+            self.background.append(Worker(settings, self, infra))
+        for b in self.background:
+            b.start()
+
+    def stop(self) -> None:
+        """先停后台和队列（等手上的任务做完一小段时间），再放租约、关库。还有线程没停下来时不关 SQLite 连接：
+        另一个线程正在用的连接被关掉会让进程崩溃；进程退出时自然会关。"""
+        for b in reversed(self.background):
+            b.stop()
+        self.background.clear()
+        stopped = True
+        if self.queue is not None and hasattr(self.queue, "close"):
+            stopped = self.queue.close() is not False
+        if self.lease is not None:
+            self.lease.release()
+            self.lease = None
+        if self.db is not None and self.plan.storage == "sqlite":
+            if stopped:
+                self.db.close()
+            else:
+                logger.warning("还有任务没做完，SQLite 连接留给进程退出时关")
+
+
+class _StandaloneSweeper:
+    """单机的巡检：进程内队列重启就丢了，启动时先按零阈值补一次（只有本进程在用这个库，pending 的都是重启前没做完的），
+    之后每分钟一轮兜底。分片租约用进程内的锁（只有一个进程）。"""
+
+    INTERVAL_SECONDS = 60
+
+    def __init__(self, pipeline, db):
+        import threading
+        from kristal.application.pipeline.sweeper import SweepConfig, Sweeper
+        from kristal.infrastructure.memory.pipeline import MemoryLocker
+        from kristal.infrastructure.storage.mysql.sweep import MySQLSweepSource
+        source = MySQLSweepSource(db)
+        self.recover = Sweeper(pipeline, source, MemoryLocker(),
+                               SweepConfig(stuck_after_seconds=0, dirty_after_seconds=0, followup_grace_seconds=0,
+                                           lease_seconds=1))
+        self.sweeper = Sweeper(pipeline, source, MemoryLocker())
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="sweeper")
+
+    def _round(self, sweeper) -> dict[str, int]:
+        """一轮：逐个分片查（每个分片之间看一眼要不要停）。"""
+        from kristal.domain.sharding import SHARDS
+        total: dict[str, int] = {}
+        for shard in range(SHARDS):
+            if self._stop.is_set():
+                break
+            for k, v in sweeper.sweep_shard(shard).items():
+                total[k] = total.get(k, 0) + v
+        return total
+
+    def _loop(self) -> None:
+        try:
+            logger.info("启动补偿巡检完成 {}", self._round(self.recover))
+        except Exception:  # noqa: BLE001
+            logger.exception("启动补偿巡检失败")
+        while not self._stop.wait(self.INTERVAL_SECONDS):
+            try:
+                self._round(self.sweeper)
+            except Exception:  # noqa: BLE001  巡检失败不影响处理，下一轮再来
+                logger.exception("巡检失败")
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(30)
 
 
 def env_value(name: str) -> str | None:
@@ -98,31 +203,80 @@ def build_generator(s: Settings, stages: Iterable[str] | None = None):
     return router
 
 
-def _mysql_context(s: Settings, infra: Infra, public_url: str) -> AppContext:
-    from kristal.infrastructure.storage.mysql.capture import MySQLBlobRepo, MySQLDeletionRepo, MySQLItemRepo
-    from kristal.infrastructure.storage.mysql.platform import (MySQLAppRepo, MySQLAuditRepo, MySQLChangeRepo,
-                                                                  MySQLDefinitionRepo, MySQLPermissionRepo,
-                                                                  MySQLProfileRepo)
-    from kristal.infrastructure.storage.s3_blobs import S3BlobStorage
-    from kristal.infrastructure.storage.redis_kv import (RedisBindingCache, RedisNonceRepo, RedisTicketRepo,
-                                                            RedisTokenRepo)
-    if infra.mysql is None or infra.redis is None:
-        raise ConfigError("KRISTAL_STORAGE=mysql 需要同时配置 MySQL 和 Redis")
-    db, r = infra.mysql, infra.redis
-    if infra.s3 is not None:
-        blob_storage = S3BlobStorage(infra.s3)
+def resolve_plan(s: Settings, infra: Infra) -> Plan:
+    """配置 → 组装方案。不合法的组合启动即失败，并说明怎么改。"""
+    storage = s.storage
+    if storage == "auto":
+        storage = "mysql" if infra.mysql is not None else "sqlite"
+    if storage not in ("memory", "sqlite", "mysql"):
+        raise ConfigError(f"KRISTAL_STORAGE 只能是 auto / memory / sqlite / mysql：{s.storage}")
+    if storage == "mysql" and infra.mysql is None:
+        raise ConfigError("KRISTAL_STORAGE=mysql 需要配置 KRISTAL_MYSQL_HOST 等连接信息")
+    if storage == "memory":
+        deployment = "memory"
+    elif infra.redis is not None:
+        deployment = "cluster"
+        if storage != "mysql":
+            raise ConfigError("配了 Redis 就是多实例部署：数据库要用 MySQL（SQLite 只能一个进程写）。"
+                              "只跑一个进程的话去掉 KRISTAL_REDIS_URL")
+        if infra.s3 is None:
+            raise ConfigError("多实例部署要配 S3（KRISTAL_S3_BUCKET 等）：本地目录在实例之间不共享")
     else:
-        logger.warning("没有配置 S3：文件内容放在进程内存的 mock 存储里，只能单副本")
-        blob_storage = MemoryBlobStorage(public_url)
+        deployment = "standalone"
+    pipeline = s.pipeline
+    if pipeline == "auto":
+        pipeline = "redis" if deployment == "cluster" else "local"
+    if pipeline not in ("off", "local", "redis"):
+        raise ConfigError(f"KRISTAL_PIPELINE 只能是 auto / off / local / redis：{s.pipeline}")
+    if pipeline == "redis" and deployment != "cluster":
+        raise ConfigError("KRISTAL_PIPELINE=redis 需要 MySQL + Redis 的多实例部署")
+    if pipeline == "local" and deployment == "cluster":
+        raise ConfigError("多实例部署不能用进程内队列（KRISTAL_PIPELINE=local）：任务要在实例之间共享")
+    return Plan(storage, pipeline, deployment, str(s.sqlite_file) if storage == "sqlite" else "")
+
+
+def open_database(plan: Plan, s: Settings, infra: Infra):
+    """SQLite 或 MySQL 连接层；按配置自动建表（CREATE TABLE IF NOT EXISTS）。"""
+    if plan.storage == "memory":
+        return None
+    if plan.storage == "sqlite":
+        from kristal.infrastructure.clients.sqlite import SQLite
+        db: Any = SQLite(path=s.sqlite_file, table_prefix=s.mysql_table_prefix)
+    else:
+        db = infra.mysql
+    if s.db_auto_schema:
+        from kristal.infrastructure.storage.schema import ensure_schema
+        ensure_schema(db)
+    return db
+
+
+def _sql_context(plan: Plan, s: Settings, infra: Infra, db, public_url: str) -> AppContext:
     from kristal.application.graph.support import attach_people
+    from kristal.infrastructure.storage.mysql.capture import MySQLBlobRepo, MySQLDeletionRepo, MySQLItemRepo
     from kristal.infrastructure.storage.mysql.graph import MySQLPersonRepo
+    from kristal.infrastructure.storage.mysql.platform import (MySQLAppRepo, MySQLAuditRepo, MySQLChangeRepo,
+                                                               MySQLDefinitionRepo, MySQLPermissionRepo,
+                                                               MySQLProfileRepo)
+    if infra.s3 is not None:
+        from kristal.infrastructure.storage.s3_blobs import S3BlobStorage
+        blob_storage: Any = S3BlobStorage(infra.s3)
+    else:
+        from kristal.infrastructure.storage.local_blobs import LocalBlobStorage
+        blob_storage = LocalBlobStorage(s.files_dir, public_url)
+    if plan.deployment == "cluster":
+        from kristal.infrastructure.storage.redis_kv import (RedisBindingCache, RedisNonceRepo, RedisTicketRepo,
+                                                             RedisTokenRepo)
+        r = infra.redis
+        tickets, tokens, nonces, bindings = RedisTicketRepo(r), RedisTokenRepo(r), RedisNonceRepo(r), RedisBindingCache(r)
+    else:
+        from kristal.infrastructure.storage.mysql.standalone import SqlNonceRepo, SqlTicketRepo, SqlTokenRepo
+        tickets, tokens, nonces, bindings = SqlTicketRepo(db), SqlTokenRepo(db), SqlNonceRepo(db), None
     ctx = AppContext(apps=MySQLAppRepo(db), profiles=MySQLProfileRepo(db), types=MySQLDefinitionRepo(db, "type"),
                      origins=MySQLDefinitionRepo(db, "origin"), items=MySQLItemRepo(db), blobs=MySQLBlobRepo(db),
                      blob_storage=blob_storage, deletions=MySQLDeletionRepo(db), permissions=MySQLPermissionRepo(db),
-                     tickets=RedisTicketRepo(r), tokens=RedisTokenRepo(r), nonces=RedisNonceRepo(r),
-                     changes=MySQLChangeRepo(db), audits=MySQLAuditRepo(db), ids=RandomIds(),
-                     public_base_url=public_url)
-    attach_people(ctx, MySQLPersonRepo(db), RedisBindingCache(r))
+                     tickets=tickets, tokens=tokens, nonces=nonces, changes=MySQLChangeRepo(db),
+                     audits=MySQLAuditRepo(db), ids=RandomIds(), public_base_url=public_url)
+    attach_people(ctx, MySQLPersonRepo(db), bindings)
     return ctx
 
 
@@ -136,16 +290,16 @@ def declared_stages(recognition: bool = True, interpretation: bool = True) -> se
             | (set(INTERPRET_STAGES) if interpretation else set()))
 
 
-def _recognition(s: Settings, infra: Infra, ctx: AppContext, generator: Generator) -> None:
-    """画像（必有）+ 两项可选能力：身份比对（比对单在 Redis（MySQL 存储）或进程内存；样本小文件在 S3（配了的话）；
-    截取用 ffmpeg）、画像解读。"""
+def _recognition(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator: Generator) -> None:
+    """画像（必有）+ 两项可选能力：身份比对（比对单在 Redis 或进程内存；样本小文件在 S3 或文件存储；截取用 ffmpeg）、
+    画像解读。"""
     from kristal.application.container import memory_recognition
     from kristal.application.graph.support import attach_profiles, attach_recognition
     from kristal.infrastructure.graph.media import FfmpegClipper, MemoryMediaStore, S3MediaStore
     attach_profiles(ctx, generator, s.interpretation_enabled)
     if not s.recognition_enabled:
         return
-    if s.storage == "memory":  # 本地联调：mock 模型时不调 ffmpeg（mock 数据里的文件不是真的音视频）
+    if plan.deployment != "cluster":  # 比对单是几分钟的临时状态：单机放进程内存，重启丢了让调用方重提
         memory_recognition(ctx, generator, FfmpegClipper() if s.llm_provider != "mock" else None)
         return
     from kristal.infrastructure.storage.redis_kv import RedisIdentificationRepo
@@ -153,10 +307,10 @@ def _recognition(s: Settings, infra: Infra, ctx: AppContext, generator: Generato
     attach_recognition(ctx, RedisIdentificationRepo(infra.redis), media, FfmpegClipper(), generator)
 
 
-def build_retrieval(s: Settings, infra: Infra, generator: Generator) -> Retrieval:
+def build_retrieval(plan: Plan, s: Settings, infra: Infra, generator: Generator, db=None) -> Retrieval:
     """读取时的模型和向量索引：web 和 worker 都装（web 查、worker 写索引）。
-    向量和精排的配置在模型配置文件的 embedding、rerank 两段；mock 模式用进程内的确定性实现。
-    向量索引：内存存储用进程内的；MySQL 存储配了 Milvus 用 Milvus，没配就不走语义检索。"""
+    向量和精排的配置在模型配置的 embedding、rerank 两段；mock 模式用进程内的确定性实现。
+    向量索引：内存存储用进程内的；配了 Milvus 用 Milvus；否则存在数据库里（按用户暴力检索）。"""
     if s.llm_provider == "mock":
         from kristal.infrastructure.llm.retrieval import MockEmbedder, MockReranker
         embedder, reranker = MockEmbedder(), MockReranker()
@@ -167,63 +321,75 @@ def build_retrieval(s: Settings, infra: Infra, generator: Generator) -> Retrieva
             embedder, reranker = build_embedder(raw, env_value), build_reranker(raw, env_value)
         except (ValueError, RetrievalConfigError) as e:
             raise ConfigError(f"模型配置（{source}）的 embedding / rerank：{e}") from e
-    if s.storage == "memory":
+    if embedder is None:
+        logger.warning("没有配置向量模型：带问题读取不走语义检索")
+        vectors: Any = NoVectorIndex()
+    elif plan.storage == "memory":
         from kristal.infrastructure.memory.vector import MemoryVectorIndex
-        vectors: Any = MemoryVectorIndex()
-    elif infra.milvus is not None and embedder is not None:
+        vectors = MemoryVectorIndex()
+    elif infra.milvus is not None:
         from kristal.infrastructure.storage.milvus_index import MilvusVectorIndex
         vectors = MilvusVectorIndex(infra.milvus, embedder.dim,
                                     namespace=f"_mock{embedder.dim}" if s.llm_provider == "mock" else "")
     else:
-        logger.warning("没有配置 Milvus 或向量模型：带问题读取不走语义检索")
-        vectors = NoVectorIndex()
+        from kristal.infrastructure.storage.mysql.standalone import SqlVectorIndex
+        vectors = SqlVectorIndex(db)
     logger.info("检索已组装 embedding={} rerank={} vectors={}", type(embedder).__name__, type(reranker).__name__,
                 type(vectors).__name__)
     return Retrieval(generator, embedder, vectors, reranker)
 
 
-def _pipeline(s: Settings, infra: Infra, ctx: AppContext, generator: Generator) -> tuple[PipelineRuntime, object]:
+def _sql_repos(db):
+    from kristal.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
+    from kristal.infrastructure.storage.mysql.pipeline import (MySQLCursorRepo, MySQLDirtyRepo, MySQLLabelRepo,
+                                                               MySQLMemoryRepo, MySQLObservationRepo, MySQLSegmentRepo)
+    return SimpleNamespace(observations=MySQLObservationRepo(db), segments=MySQLSegmentRepo(db),
+                           labels=MySQLLabelRepo(db), cursors=MySQLCursorRepo(db), dirty=MySQLDirtyRepo(db),
+                           memories=MySQLMemoryRepo(db), life_events=MySQLLifeEventRepo(db))
+
+
+def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator: Generator, db
+              ) -> tuple[PipelineRuntime, object]:
     seg = GapDurationSegmentation(gap=s.pipeline_gap_seconds, max_duration=s.pipeline_max_seconds,
                                   silence=s.pipeline_silence_seconds)
-    profiles, models = default_registries(generator, seg, s.pipeline_debounce_seconds)
+    profiles, models = default_registries(generator, seg, s.pipeline_debounce_seconds, s.pipeline_assign_delay_seconds,
+                                          s.pipeline_event_debounce_seconds, s.pipeline_story_debounce_seconds)
     clock = SystemClock()
-    if s.pipeline == "redis":
-        if s.storage != "mysql" or infra.redis is None:
-            raise ConfigError("KRISTAL_PIPELINE=redis 需要 KRISTAL_STORAGE=mysql 并配置 Redis")
+    if plan.pipeline == "redis":
         from kristal.infrastructure.tasks.redis import RedisTaskQueue
-        queue = RedisTaskQueue(infra.redis, claim_idle_seconds=s.queue_claim_idle_seconds)
+        queue: Any = RedisTaskQueue(infra.redis, claim_idle_seconds=s.queue_claim_idle_seconds)
     else:
-        # 两个池各一个线程：模拟 main、heavy 两组 kristal-worker，叙事慢时不挡住切段
-        queue = LocalTaskQueue(clock, autostart=True, workers={"main": 1, "heavy": 1})
-    if s.storage == "mysql":
-        from kristal.infrastructure.storage.mysql.pipeline import (MySQLCursorRepo, MySQLDirtyRepo, MySQLLabelRepo,
-                                                                      MySQLMemoryRepo, MySQLObservationRepo,
-                                                                      MySQLSegmentRepo)
-        from kristal.infrastructure.storage.redis_kv import RedisCounter, RedisDedup, RedisLocker
-        db, r = infra.mysql, infra.redis
-        from kristal.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
-        repos = (MySQLObservationRepo(db), MySQLSegmentRepo(db), MySQLLabelRepo(db), MySQLCursorRepo(db),
-                 MySQLDirtyRepo(db), MySQLMemoryRepo(db))
-        life_events: Any = MySQLLifeEventRepo(db)
-        dispatcher = Dispatcher(queue, RedisDedup(r), RedisLocker(r), RedisCounter(r))
-    else:
+        # 两个池各一组线程：模拟 main、heavy 两组 worker，叙事慢时不挡住切段
+        queue = LocalTaskQueue(clock, autostart=True, workers={"main": s.local_workers_main,
+                                                               "heavy": s.local_workers_heavy})
+    if plan.storage == "memory":
+        from kristal.infrastructure.memory.life_events import MemoryLifeEventRepo
         from kristal.infrastructure.memory.pipeline import (MemoryCounter, MemoryCursorRepo, MemoryDedup,
-                                                               MemoryDirtyRepo, MemoryLabelRepo, MemoryLocker,
-                                                               MemoryMemoryRepo, MemoryObservationRepo,
-                                                               MemorySegmentRepo)
+                                                            MemoryDirtyRepo, MemoryLabelRepo, MemoryLocker,
+                                                            MemoryMemoryRepo, MemoryObservationRepo, MemorySegmentRepo)
         obs = MemoryObservationRepo()
         segs = MemorySegmentRepo(obs, ctx.items)
-        from kristal.infrastructure.memory.life_events import MemoryLifeEventRepo
-        repos = (obs, segs, MemoryLabelRepo(), MemoryCursorRepo(), MemoryDirtyRepo(), MemoryMemoryRepo(segs, ctx.items))
-        life_events = MemoryLifeEventRepo()
+        repos: Any = SimpleNamespace(observations=obs, segments=segs, labels=MemoryLabelRepo(),
+                                     cursors=MemoryCursorRepo(), dirty=MemoryDirtyRepo(),
+                                     memories=MemoryMemoryRepo(segs, ctx.items), life_events=MemoryLifeEventRepo())
         dispatcher = Dispatcher(queue, MemoryDedup(), MemoryLocker(), MemoryCounter())
-    rt = PipelineRuntime(ctx, *repos, dispatcher, clock, profiles, models, generator, ctx.people,
+    else:
+        repos = _sql_repos(db)
+        if plan.deployment == "cluster":
+            from kristal.infrastructure.storage.redis_kv import RedisCounter, RedisDedup, RedisLocker
+            r = infra.redis
+            dispatcher = Dispatcher(queue, RedisDedup(r), RedisLocker(r), RedisCounter(r))
+        else:   # 单机：只有一个进程（单实例租约保证），去重、锁、计数放进程内就是对的
+            from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+            dispatcher = Dispatcher(queue, MemoryDedup(), MemoryLocker(), MemoryCounter())
+    rt = PipelineRuntime(ctx, repos.observations, repos.segments, repos.labels, repos.cursors, repos.dirty,
+                         repos.memories, dispatcher, clock, profiles, models, generator, ctx.people,
                          PipelineConfig(bulk_after_hours=s.pipeline_bulk_after_hours,
                                         correction_debounce_seconds=s.pipeline_correction_debounce_seconds,
                                         profile_delay_seconds=s.pipeline_profile_delay_seconds,
                                         interpret_delay_seconds=s.pipeline_interpret_delay_seconds,
                                         write_soft_per_minute=s.write_soft_per_minute,
-                                        write_hard_per_minute=s.write_hard_per_minute), life_events)
+                                        write_hard_per_minute=s.write_hard_per_minute), repos.life_events)
     from kristal.application.graph.support import task_handlers
     rt.register_handlers(task_handlers(ctx))
     if isinstance(queue, LocalTaskQueue):
@@ -231,37 +397,52 @@ def _pipeline(s: Settings, infra: Infra, ctx: AppContext, generator: Generator) 
     return rt, queue
 
 
+def _lease(plan: Plan, s: Settings, db):
+    """单机：一个库只能有一个进程在用。抢不到就拒绝启动，说明另一个进程在用、多进程要怎么配。"""
+    from kristal.infrastructure.storage.mysql.standalone import SqlLease
+    lease = SqlLease(db, ttl_seconds=s.lease_ttl_seconds)
+    if not lease.try_acquire():
+        cur = lease.current() or {}
+        where = plan.db_path or "这个 MySQL 库"
+        raise ConfigError(f"{where} 已经被另一个 Kristal 进程使用（{cur.get('holder', '?')}）。单机部署只能有一个进程；"
+                          "要多个进程请配 MySQL + Redis（多实例部署），或者给这个进程换一个 KRISTAL_DATA_DIR")
+    lease.start()
+    return lease
+
+
 def build_runtime(s: Settings, infra: Infra, public_url: str) -> Runtime:
-    if s.storage == "memory":
-        ctx = memory_context(public_url)
-        if s.mock_data_dir is not None:
-            load_seed(ctx, s.mock_data_dir)
-    elif s.storage == "mysql":
-        ctx = _mysql_context(s, infra, public_url)
-        from kristal.infrastructure.storage.mysql.pipeline import (MySQLCursorRepo, MySQLDirtyRepo, MySQLLabelRepo,
-                                                                      MySQLMemoryRepo, MySQLObservationRepo,
-                                                                      MySQLSegmentRepo)
-        db = infra.mysql
-        mem, segs, labels = MySQLMemoryRepo(db), MySQLSegmentRepo(db), MySQLLabelRepo(db)
-        dirty, obs = MySQLDirtyRepo(db), MySQLObservationRepo(db)
-        from kristal.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
-        cursors, life_events = MySQLCursorRepo(db), MySQLLifeEventRepo(db)
-        ctx.derived = [mem, dirty, cursors, labels, segs, obs, life_events]
-        # 只读的 web（KRISTAL_PIPELINE=off）读记忆用的视图：和 PipelineRuntime 的读侧同名（含 user_offset，带问题读上下文包要用）
-        ctx.derived_view = SimpleNamespace(memories=mem, segments=segs, labels=labels, dirty=dirty, observations=obs,
-                                           cursors=cursors, life_events=life_events,
-                                           user_offset=lambda d, u: segs.latest_offset(d, u, timeutil.now())
-                                           or timeutil.DEFAULT_OFFSET)
-    else:
-        raise ConfigError(f"KRISTAL_STORAGE 只能是 memory / mysql：{s.storage}")
-    if s.pipeline not in ("off", "local", "redis"):
-        raise ConfigError(f"KRISTAL_PIPELINE 只能是 off / local / redis：{s.pipeline}")
-    # 生成器 web 和 worker 都建：worker 生产，web 读取时规划；配置有错（代码声明的阶段没配模型、密钥为空）启动即失败
-    generator = build_generator(s, declared_stages(s.recognition_enabled, s.interpretation_enabled))
-    ctx.retrieval = build_retrieval(s, infra, generator)
-    _recognition(s, infra, ctx, generator)
-    rt, queue = (None, None)
-    if s.pipeline != "off":
-        rt, queue = _pipeline(s, infra, ctx, generator)
-    logger.info("运行时已组装 storage={} pipeline={} llm={}", s.storage, s.pipeline, s.llm_provider)
-    return Runtime(assemble(ctx, rt.models if rt else None), rt, queue)
+    plan = resolve_plan(s, infra)
+    db = open_database(plan, s, infra)
+    lease = None
+    try:
+        if plan.storage == "memory":
+            ctx = memory_context(public_url)
+            if s.mock_data_dir is not None:
+                load_seed(ctx, s.mock_data_dir)
+        else:
+            if plan.deployment == "standalone":
+                lease = _lease(plan, s, db)
+            ctx = _sql_context(plan, s, infra, db, public_url)
+            from kristal.infrastructure.storage.catalog import bootstrap_catalog
+            bootstrap_catalog(ctx)
+            v = _sql_repos(db)
+            ctx.derived = [v.memories, v.dirty, v.cursors, v.labels, v.segments, v.observations, v.life_events]
+            # 不接生产链路的进程（KRISTAL_PIPELINE=off）读记忆用的视图：和 PipelineRuntime 的读侧同名（含 user_offset）
+            ctx.derived_view = SimpleNamespace(memories=v.memories, segments=v.segments, labels=v.labels,
+                                               dirty=v.dirty, observations=v.observations, cursors=v.cursors,
+                                               life_events=v.life_events,
+                                               user_offset=lambda d, u: v.segments.latest_offset(d, u, timeutil.now())
+                                               or timeutil.DEFAULT_OFFSET)
+        # 生成器 web 和 worker 都建：worker 生产，web 读取时规划；配置有错（代码声明的阶段没配模型、密钥为空）启动即失败
+        generator = build_generator(s, declared_stages(s.recognition_enabled, s.interpretation_enabled))
+        ctx.retrieval = build_retrieval(plan, s, infra, generator, db)
+        _recognition(plan, s, infra, ctx, generator)
+        rt, queue = (None, None)
+        if plan.pipeline != "off":
+            rt, queue = _pipeline(plan, s, infra, ctx, generator, db)
+    except BaseException:
+        if lease is not None:
+            lease.release()
+        raise
+    logger.info("运行时已组装 {} llm={}", plan.describe(), s.llm_provider)
+    return Runtime(assemble(ctx, rt.models if rt else None), rt, queue, plan, db, lease)

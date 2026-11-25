@@ -148,7 +148,14 @@ class LocalTaskQueue(TaskQueue):
                 continue
             self._run(task)
 
-    def close(self) -> None:
+    def close(self, timeout: float = 30) -> bool:
+        """停线程，等手上的任务做完（最多 timeout 秒）。返回线程是不是都停了。"""
         self._stop = True
         with self._cv:
             self._cv.notify_all()
+        import time
+        end = time.time() + timeout
+        for t in self._threads:
+            if t is not threading.current_thread():
+                t.join(max(0.0, end - time.time()))
+        return not any(t.is_alive() for t in self._threads)

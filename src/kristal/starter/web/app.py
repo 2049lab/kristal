@@ -51,22 +51,12 @@ TAGS = [{"name": n, "description": d} for n, d in [
 
 
 def _start_worker(app: FastAPI) -> None:
-    """PIPELINE=redis：在本进程里起消费线程和巡检（starter/worker.py），和接口共用同一个运行时。"""
-    s = app.state.settings
-    if s.pipeline == "redis" and s.worker_enabled:
-        from ..worker import Worker
-        app.state.worker = Worker(s, app.state.runtime, app.state.infra)
-        app.state.worker.start()
+    """后台部分（starter/runtime.Runtime.start）：单机的巡检；多实例的消费线程和巡检，和接口共用同一个运行时。"""
+    app.state.runtime.start(app.state.settings, app.state.infra)
 
 
 def _shutdown(app: FastAPI) -> None:
-    worker = getattr(app.state, "worker", None)
-    if worker is not None:
-        worker.stop()
-        app.state.worker = None
-    queue = getattr(app.state.runtime, "queue", None)
-    if queue is not None and hasattr(queue, "close"):
-        queue.close()
+    app.state.runtime.stop()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -99,8 +89,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get(f"{base}/healthz", tags=["运维"], summary="健康检查")
     def healthz(request: Request):
+        plan = app.state.runtime.plan
         return {"code": 0, "msg": "ok", "data": {"status": "ok", "auth_mode": settings.auth_mode,
-                                                 "storage": settings.storage, "pipeline": settings.pipeline},
+                                                 "storage": plan.storage, "pipeline": plan.pipeline,
+                                                 "deployment": plan.deployment},
                 trace.FIELD: middleware.trace_id_of(request)}
 
     page = (Path(__file__).parent / "static" / "playground.html").read_text(encoding="utf-8")
@@ -120,7 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post(f"{base}/mock/reset", tags=["运维"], summary="（mock）恢复成 mock_data 的初始数据（只在内存存储下可用）")
     def reset(request: Request):
-        if settings.storage != "memory":
+        if app.state.runtime.plan.storage != "memory":
             raise DomainError(409, "conflict", "共享存储下不提供重置：用 scripts/seed_mock.py 维护 mock 数据")
         _shutdown(app)
         app.state.runtime = build_runtime(settings, app.state.infra, service_url)
