@@ -70,6 +70,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         swagger_ui_parameters={"persistAuthorization": True, "displayRequestDuration": True,
                                "docExpansion": "none", "filter": True})
     app.state.settings = settings
+    if settings.auth_mode == "relaxed":
+        logger.warning("认证是宽松模式（KRISTAL_AUTH_MODE=relaxed）：不验签，只能用于本地开发和测试")
+    elif not settings.admin_token:
+        logger.warning("没有配置 KRISTAL_ADMIN_TOKEN：管理接口（注册 app、注销用户等）不可用")
     # mock OSS 的上传、下载地址同样在前缀下
     service_url = settings.public_base_url.rstrip("/") + base
     # 基础设施连接：懒加载，这里不触网；按 KRISTAL_STORAGE / PIPELINE / LLM_PROVIDER 组装运行时

@@ -55,10 +55,12 @@ class Settings(BaseSettings):
 
     host: str = "127.0.0.1"
     port: int = 8000
-    web_workers: int = 1     # web 的进程数：服务无状态，每个进程各自建连接池；单进程的读吞吐约 45 次/秒（SIT 实测），按 CPU 核数调大【初值】
+    web_workers: int = 1     # web 的进程数：服务无状态，每个进程各自建连接池；单机部署只能是 1；多实例部署按 CPU 核数调大【初值】
     # 全部路径挂在这个前缀下（docs/api.md §1.2），网关按它转发；签名的 PATH 也包含它
     base_path: str = ""
-    auth_mode: Literal["relaxed", "strict"] = "relaxed"
+    # strict：每个请求都要 AK/SK 签名（docs/api.md §1.1），管理接口要配置 admin_token；
+    # relaxed：只认 AK、不验签，管理凭证留空时任意非空值都放行，只用于本地开发和测试
+    auth_mode: Literal["relaxed", "strict"] = "strict"
     admin_token: str = ""
     timestamp_skew_seconds: int = 300
     log_dir: Path = PROJECT_ROOT / "logs"

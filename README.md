@@ -67,18 +67,31 @@ Gemini, Qwen and Ollama) and pass it: `Kristal("kristal.toml")`.
 ```bash
 pip install "kristal[server]"
 export OPENAI_API_KEY=...
+export KRISTAL_ADMIN_TOKEN=$(openssl rand -hex 16)   # enables the admin API
 kristal serve --port 8000
 ```
 
-Register an app (the response contains its AK/SK), then call the API with it:
+Register an app (the response contains its AK/SK; the SK is shown only once):
 
 ```bash
-curl -s -X POST localhost:8000/admin/v1/apps -H 'X-Admin-Token: dev' -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8000/admin/v1/apps -H "X-Admin-Token: $KRISTAL_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"app_id": "notes", "name": "Notes", "owner": "me", "account_domain": "home", "trust": "first_party"}'
 ```
 
-Interactive API docs are at `http://localhost:8000/docs`. In the default `relaxed` auth mode only `X-App-Key` and
-`X-User-Id` are checked; set `KRISTAL_AUTH_MODE=strict` and `KRISTAL_ADMIN_TOKEN` for real deployments.
+Every request is signed with the app's AK/SK. `KristalClient` does this for you and has the same methods as the
+library:
+
+```python
+from kristal import KristalClient
+
+c = KristalClient("http://localhost:8000", ak="...", sk="...")
+c.add([{"role": "user", "content": "..."}], user_id="alice")
+print(c.context("alice", "What did Alice decide?"))
+```
+
+Interactive API docs are at `http://localhost:8000/docs`. For local development only, `KRISTAL_AUTH_MODE=relaxed`
+skips signature checks.
 
 ## Deployment
 

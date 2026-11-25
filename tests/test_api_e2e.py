@@ -452,3 +452,14 @@ def test_optional_capabilities_are_off_by_default(tmp_path, monkeypatch):
     r = c.post("/v1/person:identify", headers=REC, json={"modality": "voice", "subjects": [
         {"key": "spk1", "samples": [{"ref": {"blob_id": "blob_101"}, "range_ms": [0, 4500]}]}]})
     assert r.status_code == 501 and r.json()["error"]["code"] == "not_implemented"
+
+
+def test_strict_by_default_and_admin_needs_a_configured_token(tmp_path, monkeypatch):
+    monkeypatch.delenv("KRISTAL_AUTH_MODE", raising=False)
+    assert Settings(_env_file=None).auth_mode == "strict"
+    c = make(tmp_path, auth_mode="strict")
+    assert c.get("/admin/v1/apps", headers=ADMIN).status_code == 401              # 没配管理凭证：管理接口不可用
+    assert c.get("/v1/apps", headers=AS).status_code == 401                         # 不签名的请求不认
+    c2 = make(tmp_path, auth_mode="strict", admin_token="adm")
+    assert c2.get("/admin/v1/apps", headers={"X-Admin-Token": "adm"}).status_code == 200
+    assert c2.get("/admin/v1/apps", headers=ADMIN).status_code == 401

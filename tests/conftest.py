@@ -9,6 +9,8 @@ for _k in [k for k in os.environ if k.startswith("KRISTAL_LLM_") or k in ("KRIST
 os.environ["KRISTAL_LLM_PROVIDER"] = "mock"
 os.environ["KRISTAL_STORAGE"] = "memory"
 os.environ["KRISTAL_PIPELINE"] = "off"
+# 测试默认宽松认证（不验签），验签、管理凭证的行为有专门的用例（auth_mode="strict"）
+os.environ["KRISTAL_AUTH_MODE"] = "relaxed"
 # 不往 langfuse 上报：.env 里的凭证不能让单测真连平台
 for _k in ("KRISTAL_LANGFUSE_PUBLIC_KEY", "KRISTAL_LANGFUSE_SECRET_KEY"):
     os.environ[_k] = ""
