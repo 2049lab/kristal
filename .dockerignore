@@ -1,7 +1,0 @@
-.git
-.env
-local/
-logs/
-dist/
-**/__pycache__
-*.egg-info
