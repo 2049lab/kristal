@@ -164,7 +164,7 @@ def test_assign_updates_history(svc):
 
 
 def test_me_auto_created_and_speaker_identity_from_caller(svc):
-    """音频由调用方自带带身份的转写：给了 person_id 的直接归属，role=user 是本人，其他人不归属、不建人（decisions/0016）。"""
+    """音频由调用方自带带身份的转写：给了 person_id 的直接归属，role=user 是本人，其他人不归属、不建人。"""
     me = ensure_me(svc.ctx, "demo", "u_new")
     # 存在共享存储里：再取一次是同一个人（代号由账号域 + 用户确定），不会建第二个
     assert me.person_type == "user" and ensure_me(svc.ctx, "demo", "u_new").person_id == me.person_id
@@ -240,7 +240,7 @@ def _write_one(svc, item, who=AS):
                                  "2026-11-10T22:30:00+0800", "2026-11-10T22:30:00+15:00", "2026-02-30T10:00:00+08:00",
                                  "昨天晚上"])
 def test_occurred_at_required_with_local_offset_for_every_kind(svc, kind, bad):
-    """occurred_at 所有 kind 必填，必须带用户当地的数字偏移；Z、不带偏移、超范围、写错的整条拒收（decisions/0017）。"""
+    """occurred_at 所有 kind 必填，必须带用户当地的数字偏移；Z、不带偏移、超范围、写错的整条拒收。"""
     item = _one_of_each_kind()[kind]
     who = REC if kind == "media" else AS
     assert _write_one(svc, item, who)["status"] == "accepted"
@@ -299,7 +299,7 @@ def test_delete_filter_time_range_is_instant(svc):
 
 
 def test_delete_refused_once_in_observation(svc):
-    """进入观察层的原文（segmenting 不是 pending / skipped）不能删，按条件删时跳过（decisions/0003）。"""
+    """进入观察层的原文（segmenting 不是 pending / skipped）不能删，按条件删时跳过。"""
     from kristal.domain.models import Stage, StageStatus
     rec = svc.ctx.items.get("demo", "u_alice", "itm_101")
     rec.processing[Stage.SEGMENTING] = StageStatus.RUNNING
@@ -314,7 +314,7 @@ def test_delete_refused_once_in_observation(svc):
 
 
 def test_delete_refused_when_requeued_item_already_has_segments(svc):
-    """重新处理、订正、覆盖后状态回到 pending，但已经成段的原文仍是证据，不能趁这个空档删掉（decisions/0003）。"""
+    """重新处理、订正、覆盖后状态回到 pending，但已经成段的原文仍是证据，不能趁这个空档删掉。"""
     from kristal.domain.models import Stage, StageStatus
     rec = svc.ctx.items.get("demo", "u_alice", "itm_101")
     rec.processing[Stage.SEGMENTING], rec.observation_id = StageStatus.PENDING, "obs_1"
@@ -363,7 +363,7 @@ def test_delete_by_filter_pages_through_items_instead_of_loading_all(svc):
 
 def test_register_external_blob(svc):
     """登记调用方自己的 OSS 对象：触达到才返回 blob_id，不拷贝；同一个 key 去重；服务自己的前缀不许登记；
-    删除、注销时不删对方的对象（decisions 见 api.md :register）。"""
+    删除、注销时不删对方的对象（见 api.md :register）。"""
     from kristal.api.capture.blobs import BlobRegisterRequest as R
     store = svc.ctx.blob_storage
     store.external["wearable/a/rec-1.m4a"] = b"abc"

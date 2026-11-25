@@ -193,7 +193,7 @@ class AttributionRecord:
         return where_key(self.item_id, self.locator, self.role)
 
 
-SELF_THIRD = "你"   # 旁观者视角的记忆（人生叙事、事件、人生快照）里，用户本人没有名字时的称呼（concepts §6.6，decisions/0022）
+SELF_THIRD = "你"   # 旁观者视角的记忆（人生叙事、事件、人生快照）里，用户本人没有名字时的称呼（concepts §6.6）
 
 
 def render(template: str | None, lookup: Callable[[str], "PersonRecord | None"],

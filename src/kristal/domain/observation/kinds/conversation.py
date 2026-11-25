@@ -25,7 +25,7 @@ from .common import GapDurationSegmentation, ItemThread, LlmUnderstander, Tiered
 
 class MessageUnits(UnitExtractor):
     """一条消息是一个 Unit。身份取法和语音线一致：role 为 user 的是用户本人，其次 sender.person_id；
-    都没有的统一写成“其他人”（服务不自己认人，decisions/0016）。"""
+    都没有的统一写成“其他人”（服务不自己认人）。"""
 
     def extract(self, item: ItemRecord) -> list[Unit]:
         # 每条消息按它自己的发生时间的偏移算本地时间（会话可能跨时区，concepts · 时间和时区）；
@@ -57,7 +57,7 @@ class MessageUnits(UnitExtractor):
 
 def transcript_profile(generator: Generator, segmentation: GapDurationSegmentation | None = None) -> ObservationProfile:
     """转写线的清洗规则包：除了展开方式，其余和语音线相同（同一套切段初值）。
-    不配段内认人（identities）：服务不自己判断说话人是谁（decisions/0016）；策略实现还在 common.LlmIdentityResolver。"""
+    不配段内认人（identities）：服务不自己判断说话人是谁；策略实现还在 common.LlmIdentityResolver。"""
     return ObservationProfile(
         name="transcript", selector="conversation/transcript.*", threads=ItemThread(), units=MessageUnits(),
         segmentation=segmentation or GapDurationSegmentation(), renderer=TimelineRenderer(merge_speaker=True),

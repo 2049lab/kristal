@@ -81,7 +81,7 @@ class MySQLSegmentRepo:
 
     @property
     def has_understanding(self) -> bool:
-        """mem_segments 有没有 understanding 列（2026-11-17 加的；DMS 改表之前代码就能上线：没有这列时读写都跳过它）。"""
+        """segments 表有没有 understanding 列（改表之前代码就能上线：没有这列时读写都跳过它）。"""
         if self._und is None:
             self._und = bool(self.db.fetch_all(f"SHOW COLUMNS FROM {self.t} LIKE 'understanding'"))
         return self._und
@@ -114,7 +114,7 @@ class MySQLSegmentRepo:
         d, u = o.account_domain, o.user_id
         changes: list[SegmentChange] = []
         # 建行放在事务外（单独提交）：INSERT IGNORE 撞到已有的行会留一把共享锁，放在事务里的话，同一个用户的两条素材线
-        # 同时提交就各拿一把共享锁、又都等对方放手去升级成排他锁，必然死锁（SIT 实测 8 并发 240 次提交死锁 190 次）
+        # 同时提交就各拿一把共享锁、又都等对方放手去升级成排他锁，必然死锁（实测 8 并发 240 次提交死锁 190 次）
         self.db.execute(f"INSERT IGNORE INTO {self.tr} (account_domain, user_id, revision, shard) VALUES (%s,%s,0,%s)",
                         (d, u, shard_of(d, u)))
         with self.db.transaction() as tx:

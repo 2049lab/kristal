@@ -64,7 +64,7 @@ class ModelIdentifier(Identifier):
         rest = [s for s in subjects if s.key not in fixed]
         if not rest:
             return [fixed[s.key] for s in subjects]
-        pool = list(candidates)  # 线索定下的本人仍留在候选里：别的对象也可能是他（分离把一个人拆开了，decisions/0014）
+        pool = list(candidates)  # 线索定下的本人仍留在候选里：别的对象也可能是他（分离把一个人拆开了）
         codec = PersonCodec([c.card.code for c in pool if not c.card.is_user],
                             directory={c.card.code: c.card for c in pool})
         payload = {

@@ -17,7 +17,7 @@ from typing import Any, Iterable, Mapping, Protocol, Sequence
 from .profile import BY_KEY, display
 
 ME = "me"
-OTHERS = "其他人"   # 没有身份的说话人在段里的统一标签：不是人物代号，不进人物表，可能是好几个人（decisions/0016）
+OTHERS = "其他人"   # 没有身份的说话人在段里的统一标签：不是人物代号，不进人物表，可能是好几个人
 CODE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 _SHORT = re.compile(r"^P\d+$")
 # 转写里的泛称不是名字（“其他”“说话人1”“speaker 2”）：当作没有名字，模型才会按上下文给他起身份标签
@@ -185,7 +185,7 @@ class PersonCodec:
             if not card.name:
                 continue
             # 全称和括号拆开后的各部分（“罗梭(郑成钊)” → 罗梭、郑成钊）：模型常写简称
-            for n in [card.name, *re.split(r"[()（）\s]+", card.name)]:
+            for n in [card.name, *re.split(r"[()\s]+", card.name)]:
                 if len(n) >= 2:
                     variants.setdefault(n, code)
         names = sorted(variants.items(), key=lambda x: -len(x[0]))

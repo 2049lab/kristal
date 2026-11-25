@@ -2,7 +2,7 @@
 
 - 懒加载：构造不触网，第一次用 client 才建连（pymilvus 也在那时才 import）。
 - 集合名一律经 collection() 拼前缀（mem_），和同集群其他业务隔离。
-- 用户隔离：之后建集合时以 user 维度做 partition key，检索条件由封装层统一拼上，调用方拿不到裸表达式（参照 personos）。
+- 用户隔离：之后建集合时以 user 维度做 partition key，检索条件由封装层统一拼上，调用方拿不到裸表达式。
 """
 
 from __future__ import annotations

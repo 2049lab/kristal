@@ -144,7 +144,7 @@ def test_audio_units_take_offset_from_occurred_at():
 
 def test_audio_units_identity_and_time():
     units = AudioUnits().extract(audio_item())
-    # 空文本跳过；role=user 是本人；没有 person_id 的统一是“其他人”，显示名不用（decisions/0016）
+    # 空文本跳过；role=user 是本人；没有 person_id 的统一是“其他人”，显示名不用
     assert [u.speaker for u in units] == ["p_3", "me", "其他人"]
     assert units[0].speaker_name == "张总" and units[1].speaker_name is None and units[2].speaker_name is None
     assert units[0].at == T0 and units[0].end == T0 + timedelta(seconds=4)
@@ -600,7 +600,7 @@ def test_narrative_style_is_left_to_the_prompt():
 
 
 def test_style_choice_is_validated_and_clamped():
-    """立意：写法只能选清单里的；主旨、话题、故事线、段落计划不能缺；定制化要求规整到上限。要素不再必填（decisions/0023）。"""
+    """立意：写法只能选清单里的；主旨、话题、故事线、段落计划不能缺；定制化要求规整到上限。要素不再必填。"""
     from kristal.domain.memory.types.life_timeline_prompts import STYLE_DAY
     from kristal.domain.memory.types.life_timeline_styles import STYLE_BY_ID, STYLES
     payload = {"segments": [{"ref": "c1"}, {"ref": "c2"}]}

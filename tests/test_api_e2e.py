@@ -218,7 +218,7 @@ def test_person_endpoints(client):
 
 
 def test_old_framework_removed(client):
-    """第一版的记忆接口、增强理解、派生结果都已去掉（decisions/0001），旧 scope 不能再申请。"""
+    """第一版的记忆接口、增强理解、派生结果都已去掉，旧 scope 不能再申请。"""
     assert client.post("/v1/memories:search", headers=AS, json={"query": "x"}).status_code == 404
     assert client.get("/v1/memories/mem_1", headers=AS).status_code == 404
     assert client.post("/v1/understanding/asr", headers=REC, json={"blob_id": "blob_101"}).status_code == 404

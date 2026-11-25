@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover
 _NORMAL = Style.NORMAL if Style is not None else None
 
 MAX_READINGS = 4        # 一个名字最多保留几种读法（多音字的组合）【初值】
-_SEP = re.compile(r"[\s·•・_\-()（）]+")
+_SEP = re.compile(r"[\s·•・_\-()]+")
 # ASR 常混的音：按长的先换
 _FUZZY = [("zh", "z"), ("ch", "c"), ("sh", "s"), ("ang", "an"), ("eng", "en"), ("ing", "in"), ("l", "n")]
 

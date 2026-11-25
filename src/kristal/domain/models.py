@@ -264,7 +264,7 @@ class ItemRecord(_EnumFields):
 
     @property
     def in_observation(self) -> bool:
-        """进入观察层的原文是证据，不能单独删除（decisions/0003）：pending、skipped 之外的都算进入了。"""
+        """进入观察层的原文是证据，不能单独删除：pending、skipped 之外的都算进入了。"""
         return self.processing.get(Stage.SEGMENTING, StageStatus.PENDING) not in (StageStatus.PENDING,
                                                                                     StageStatus.SKIPPED)
 

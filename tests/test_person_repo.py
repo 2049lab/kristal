@@ -1,4 +1,4 @@
-"""社交图谱仓储的契约用例：内存和 MySQL 两个实现跑同一套（decisions/0011）。
+"""社交图谱仓储的契约用例：内存和 MySQL 两个实现跑同一套。
 
 MySQL 的只在设置了 KRISTAL_TEST_MYSQL_URL 时跑；每个用例用随机账号域，
 结束时 delete_user 清理并核对零残留。用户隔离、并发创建本人、用户订正不被写入覆盖都在这里验证。
@@ -137,7 +137,7 @@ def test_save_and_list_hidden(env):
 
 
 def test_spoken_names_round_trip_or_skipped_before_the_column_exists(env):
-    """名字的读音写法（spoken_names）：有这列时存取一致；MySQL 还没加列（DMS 改表之前）时读写都跳过它，不报错。"""
+    """名字的读音写法（spoken_names）：有这列时存取一致；MySQL 还没加列时读写都跳过它，不报错。"""
     repo, d, (ua, _) = env
     p = person(d, ua, "p_1", name="格兰", spoken_names=["Gran", "葛兰"])
     assert repo.insert(p)

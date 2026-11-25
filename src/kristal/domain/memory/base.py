@@ -51,7 +51,7 @@ class MemoryReader(Protocol):
 
 @dataclass(frozen=True)
 class RecallQuery:
-    """context:query 给所有记忆类型的统一入参（decisions/0010）：类型自己决定怎么用。
+    """context:query 给所有记忆类型的统一入参：类型自己决定怎么用。
     params 是组合规则里这一类的参数（已按 params_model 校验），作为默认值；以后由类型用模型把问题拆成参数时覆盖它。"""
 
     key: UserKey

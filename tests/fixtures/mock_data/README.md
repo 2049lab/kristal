@@ -46,7 +46,7 @@
 | 周三傍晚 | 和李四散步：楼下的橘猫、想学画画 | 小确幸、对未来的打算 |
 | 周三（修正） | 评审录音的转写被修正后覆盖写入 | 旧段作废、新段生成，当天叙事随之更新 |
 
-单测（`tests/test_pipeline.py`）、SIT 验收（`scripts/sit_e2e.py`）都用这份故事；转换代码在 `src/kristal/infrastructure/mock/story.py`。
+单测（`tests/test_pipeline.py`）、flow_check 都用这份故事；转换代码在 `src/kristal/infrastructure/mock/story.py`。
 
 ### 社交图谱（`u_alice`）
 

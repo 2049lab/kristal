@@ -190,7 +190,7 @@ def test_letter_uses_this_rounds_results_and_avoids_repeating_quotes():
 
 
 def test_prompts_keep_the_output_protocol():
-    """提示词的措辞由林动调（AGENTS.md §4.2），这里只守协议：输出示例是合法 JSON、字段和 parse / finish 对得上、
+    """提示词的措辞改动要附评测结果（AGENTS.md §4.1），这里只守协议：输出示例是合法 JSON、字段和 parse / finish 对得上、
     称呼写“你”、没有破折号。"""
     import json
     fields = {"growth": ["outline", "text"], "parallel": ["juncture", "text"], "letter": ["outline", "quote", "text"]}

@@ -404,7 +404,7 @@ class ItemAppService:
         audit(self.ctx, caller, "items.delete", "allow", [rec.item_id], owners=[rec.owner_app_id])
 
     def _is_evidence(self, rec: ItemRecord) -> bool:
-        """进入观察层的原文是证据，不能单独删（decisions/0003）。重新处理、订正、覆盖之后状态会回到 pending，
+        """进入观察层的原文是证据，不能单独删。重新处理、订正、覆盖之后状态会回到 pending，
         但它已经有段了，仍然是证据：归入过素材线、又回到 pending 的，再按段数判断。"""
         if rec.in_observation:
             return True

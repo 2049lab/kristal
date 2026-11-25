@@ -570,7 +570,7 @@ def test_mock_story_end_to_end(env):
     assert {"person_id": "p_3", "name": "张三", "confirmed": True} in first["mentions"]
 
 
-# ---------------- 各时区的用户体验一致（concepts · 时间和时区、decisions/0017） ----------------
+# ---------------- 各时区的用户体验一致（concepts · 时间和时区） ----------------
 
 def local_rec(ext, at: datetime, texts, thread=None):
     """一段录音：at 是用户当地的时间（带用户所在地的偏移），句子每隔 20 秒一句。"""
@@ -1562,7 +1562,7 @@ def test_local_queue_separate_pools_do_not_block_each_other():
 
 
 def test_month_not_lost_when_a_day_is_rewritten_during_its_build(env):
-    """竞态（SIT 链路验收里出现过）：月在生成时，某一天正好重写完并给月标脏（revision 不变）。
+    """竞态（链路验收里出现过）：月在生成时，某一天正好重写完并给月标脏（revision 不变）。
     月生成完不能把这次标脏清掉——否则下一次月的 T4 认为“无待重建”，月的目录里永远少这一天。"""
     svc, clock, queue, gen = env
     p = rt(svc)

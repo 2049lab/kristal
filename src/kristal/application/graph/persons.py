@@ -36,7 +36,7 @@ def _overlap(a: list[int], b: list[int]) -> bool:
 
 def _slots(item: Any) -> list[tuple[dict[str, Any], str | None]]:
     """一条原文里每句话的位置和调用方给的说话人标识（sender.id，没给是 None）：
-    没有身份的说话人不写归属（decisions/0016），订正时“同一个说话人的全部话”从原文里找。"""
+    没有身份的说话人不写归属，订正时“同一个说话人的全部话”从原文里找。"""
     payload = item.payload or {}
     out: list[tuple[dict[str, Any], str | None]] = []
     for m in payload.get("messages") or []:

@@ -352,7 +352,7 @@ def test_declared_stages_are_known():
     from kristal.domain.memory.types.life_timeline_prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
     from kristal.application.container import default_registries
     from kristal.infrastructure.llm.mock import MockGenerator
-    # 段内认人的两个阶段（observation.identify.*）不再声明：规则包不配这个策略了（decisions/0016）
+    # 段内认人的两个阶段（observation.identify.*）不再声明：规则包不配这个策略了
     assert _declared() == {"observation.understand.audio", "observation.understand.transcript", "life_timeline.style",
                            "life_timeline.write", "life_timeline.revise", "life_timeline.plan", "life_timeline.assign",
                            "life_timeline.event", "life_timeline.story", "life_timeline.tidy"}

@@ -333,7 +333,7 @@ CREATE TABLE `kristal_memory_versions` (
 	KEY `idx_user` (`account_domain`, `user_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '记忆的版本历史：每改写一次追加一行，mem_memories 只放最新一版';
 
--- ---------------- 社交图谱（人物表，docs/decisions/0011-persons-in-mysql.md、docs/internals/storage.md §2）----------------
+-- ---------------- 社交图谱（人物表，docs/internals/storage.md §2）----------------
 
 CREATE TABLE `kristal_persons` (
 	`person_id` varchar(40) NOT NULL COMMENT '人物代号 p_xxx，永不改变',

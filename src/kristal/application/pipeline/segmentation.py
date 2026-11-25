@@ -213,7 +213,7 @@ class SegmentObservation(TaskHandler):
 
     def _identify(self, profile: ObservationProfile, r: RenderedSegment, material: str, progress: str, d: str, u: str,
                   trace: str) -> None:
-        """段内认人（清洗规则包配了才做，decisions/0015）：这一段里身份没定的人交给规则包的策略按上下文判断，
+        """段内认人（清洗规则包配了才做）：这一段里身份没定的人交给规则包的策略按上下文判断，
         人物服务照办（起名，或并进已认识的人）。没有身份没定的人就不调模型。
         认人是锦上添花：模型失败、落库出错都不影响这一段照常生成（被限速除外，整张任务晚点重来）。"""
         people = self.rt.ctx.people

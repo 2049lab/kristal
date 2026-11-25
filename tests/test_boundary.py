@@ -94,17 +94,21 @@ def test_subdomains_talk_through_services():
     assert not bad, bad
 
 
-INTERNAL_PACKAGES = {"redkms", "redinfra", "events", "pyapollo", "redenv", "redmetrics", "hyx"}
+# 第三方导入只能是 pyproject.toml 里声明过的依赖（核心或可选依赖），numpy 是装了就用的加速
+DECLARED = {"pydantic", "pydantic_settings", "loguru", "dotenv", "httpx", "fastapi", "starlette", "uvicorn",
+            "sqlalchemy", "pymysql", "redis", "boto3", "botocore", "pymilvus", "langfuse", "openai", "pypinyin",
+            "lunar_python", "numpy", "kristal"}
 
 
-def test_no_internal_packages():
-    """只用公网能装到的依赖：内部 SDK（及公网上的同名包）一个都不导入。"""
+def test_only_declared_dependencies():
+    """只用公网能装到、并且在 pyproject.toml 里声明了的依赖：多导入一个包就会在干净环境里装不上或跑不起来。"""
+    import sys
     bad = []
     for f in PKG.rglob("*.py"):
         for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
                 [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else []
-            hit = {n.split(".")[0] for n in names} & INTERNAL_PACKAGES
+            hit = {n.split(".")[0] for n in names} - DECLARED - set(sys.stdlib_module_names) - {"__future__"}
             if hit:
                 bad.append(f"{f.relative_to(PKG)} -> {sorted(hit)}")
     assert not bad, bad

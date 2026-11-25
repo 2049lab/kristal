@@ -64,7 +64,7 @@ def validate_recipes(recipes: dict[str, Any], registry: MemoryModelRegistry) -> 
 
 def resolve(recipe_name: str | None, request_types: list[str] | None, recipes: dict[str, Any],
             registry: MemoryModelRegistry, include_segments: bool | None = None) -> ResolvedRecipe:
-    """请求 → 规则 → 全部类型；每种类型的 limit / params 只来自组合规则（请求里不按类型覆盖，decisions/0010）。"""
+    """请求 → 规则 → 全部类型；每种类型的 limit / params 只来自组合规则（请求里不按类型覆盖）。"""
     name = recipe_name or DEFAULT_RECIPE
     recipe = recipes.get(name)
     if recipe is None:

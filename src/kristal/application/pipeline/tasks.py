@@ -96,7 +96,7 @@ class Dispatcher:
         self.handlers: dict[str, TaskHandler] = {}
 
     def _claim_all(self, tasks: list[Task]) -> list[Task]:
-        """逐个 SET NX 是 n 次往返；经 corvus 代理不能用 pipeline，所以一批较多时并发去重（每进程共用一个小线程池）。"""
+        """逐个 SET NX 是 n 次往返；经 Redis 集群代理不能用 pipeline，所以一批较多时并发去重（每进程共用一个小线程池）。"""
         claim = lambda t: self.dedup.claim(t.dedup, self.config.dedup_ttl, t.trace)  # noqa: E731
         if len(tasks) < PARALLEL_CLAIM_FROM:
             return [t for t in tasks if claim(t)]

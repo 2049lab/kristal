@@ -201,7 +201,7 @@ class MySQLBlobRepo:
         self._external: bool | None = None
 
     def supports_external(self) -> bool:
-        """mem_blobs 有没有 external_key 列（DMS 改表之前代码就能上线：没有这列时不启用登记）。"""
+        """blobs 表有没有 external_key 列（改表之前代码就能上线：没有这列时不启用登记）。"""
         if self._external is None:
             self._external = bool(self.db.fetch_all(f"SHOW COLUMNS FROM {self.t} LIKE 'external_key'"))
         return self._external

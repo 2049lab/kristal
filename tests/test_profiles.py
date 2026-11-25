@@ -270,7 +270,7 @@ def test_people_who_barely_spoke_and_passersby_get_no_profile(env):
     write(svc, recording("q1", 0, texts=("对的。", "那就这么定。")))
     queue.run_until_idle()
     assert not repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile and gen.calls.count("person.profile") == 0
-    # 没名字、没确认过的人：服务自己不建人（decisions/0016），这里是身份比对建出来、调用方按代号写进转写的
+    # 没名字、没确认过的人：服务自己不建人，这里是身份比对建出来、调用方按代号写进转写的
     from kristal.domain.graph.persons import PersonRecord
     ts = "2026-11-10T10:00:00+08:00"
     repo(svc).insert(PersonRecord("p_passerby", "demo", "u_alice", "human", "inferred", ts, ts, confidence=0.55))
@@ -526,19 +526,19 @@ def test_profile_lifecycle_through_the_person_api(env):
 
 
 def test_parse_accepts_section_key_variants():
-    """记忆类型的节键名带前缀：模型只写后半截（experience）或写成标题（人生经历）也认，不然第一次写快照时这一节会丢（SIT 实测）。"""
+    """记忆类型的节键名带前缀：模型只写后半截（experience）或写成标题（人生经历）也认，不然第一次写快照时这一节会丢（实测）。"""
     spec = spec_for(True, "", (("life_timeline_experience", "人生经历：…"),))
     p = {"dims": [{"key": "core", "label": "人物内核"}, {"key": "life_timeline_experience", "label": "人生经历"}]}
     assert spec.parse({"signs": [], "experience": "走过的路"}, p)["values"] == {"life_timeline_experience": "走过的路"}
     assert spec.parse({"signs": [], "人生经历": "走过的路", "core": "内核"}, p)["values"] == \
         {"core": "内核", "life_timeline_experience": "走过的路"}
     assert spec.parse({"signs": [], "life_timeline_experience": "全名"}, p)["values"] == {"life_timeline_experience": "全名"}
-    # 模型把带点的键当成路径、写成嵌套对象（SIT 实测最常见的写法）
+    # 模型把带点的键当成路径、写成嵌套对象（实测最常见的写法）
     assert spec.parse({"signs": [], "life_timeline": {"experience": "嵌套"}}, p)["values"] == {"life_timeline_experience": "嵌套"}
 
 
 def test_empty_section_skipped_by_model_is_retried_once(env):
-    """模型偶尔漏写还空着的项（SIT 实测第一次写本人时漏了“人生经历”）：只针对漏掉的项再调一次，补上。"""
+    """模型偶尔漏写还空着的项（实测第一次写本人时漏了“人生经历”）：只针对漏掉的项再调一次，补上。"""
     svc, clock, queue, gen = env
     orig = Spy.run
 

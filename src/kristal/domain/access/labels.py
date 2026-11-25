@@ -1,4 +1,4 @@
-"""记忆和 Segment 的配料表（concepts §6.5、decisions/0002）。
+"""记忆和 Segment 的配料表（concepts §6.5）。
 
 一类数据 = 权限组 PermissionGroup（写入方, kind/subtype, 密级[, 会话]）；配料表 Label = 用到的权限组集合。
 生成时算好存下（label_id 由内容确定，同一个用户同样的组合永远是同一个 ID）；读取时对这个用户的每个权限组现场判一次，

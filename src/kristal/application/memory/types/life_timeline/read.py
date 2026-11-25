@@ -1,6 +1,6 @@
 """人生叙事的专属接口（docs/api.md §9）：按时间和层级列出、按 ID 或周期取、生产状态。
 
-只读：权限、withheld、票据、渲染都经 MemoryReadService，和上下文包同一套（decisions/0010）。
+只读：权限、withheld、票据、渲染都经 MemoryReadService，和上下文包同一套。
 列表的 withheld 按页统计：每页只报这一页时间段内被挡住的叙事，各页时间段不重叠（api.md §9 规则）。
 """
 

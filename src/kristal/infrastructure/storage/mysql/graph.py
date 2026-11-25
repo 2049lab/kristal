@@ -1,6 +1,6 @@
 """社交图谱仓储的 MySQL 实现（表结构见 mysql/schema.sql“社交图谱”一节）。
 
-- 每条查询都带 (account_domain, user_id)：用户隔离不靠索引、靠查询条件（decisions/0011）；
+- 每条查询都带 (account_domain, user_id)：用户隔离不靠索引、靠查询条件；
 - 批量方法一次 IN 查询（分批 500）；写入能幂等就幂等：本人靠 me_key 唯一键、关系靠 pair_key、归属靠 where_key；
 - 写入的归属不覆盖用户订正：ON DUPLICATE KEY UPDATE 里 person_id、source 按旧值是不是 user 决定（赋值从左到右，source 放最后）。
 """
@@ -51,7 +51,7 @@ class MySQLPersonRepo(PersonRepo):
 
     @property
     def spoken(self) -> bool:
-        """mem_persons 有没有 spoken_names 列（DMS 改表之前代码就能上线：没有这列时读写都跳过它）。"""
+        """persons 表有没有 spoken_names 列（改表之前代码就能上线：没有这列时读写都跳过它）。"""
         if self._spoken is None:
             self._spoken = bool(self.db.fetch_all(f"SHOW COLUMNS FROM {self.tp} LIKE 'spoken_names'"))
         return self._spoken

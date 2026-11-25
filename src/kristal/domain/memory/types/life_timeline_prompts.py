@@ -1,6 +1,6 @@
 """人生叙事的提示词（concepts §6.4“怎么写”，设计说明 docs/internals/life-timeline.md §6）。
 
-第 10 版（2026-11-20，去 AI 味，decisions/0023）。每一章（日、月、年）仍分三步，每一步只做一件事：
+第 10 版（2026-11-20，去 AI 味）。每一章（日、月、年）仍分三步，每一步只做一件事：
 1. 立意（life_timeline.style）：动笔前想清楚这一章写哪件事：先定主线，再据此给素材里的经历分主次、选写法、定段落计划；
 2. 落笔（life_timeline.write）：把这件事讲清楚，写出来要像一个了解{{me}}的人讲给另一个人听；
 3. 修正（life_timeline.revise）：编辑当第一个读者，拿着自动检查（domain/writing_check）的结果改句，可以改标题；

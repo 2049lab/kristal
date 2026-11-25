@@ -1,4 +1,4 @@
-"""人物服务（decisions/0011）：所有人物能力的唯一入口，web 和 worker 共用。
+"""人物服务：所有人物能力的唯一入口，web 和 worker 共用。
 
 - 读：本人建档、按代号批量取（跟随合并）、给模型的人物卡片、按日期取画像快照、规划用的人物表、人物输出；
 - 写入时归属（§4.4）：规则、不调模型，整批一次——一批原文只查一次人物表、一次批量写归属；
@@ -190,7 +190,7 @@ class PersonService:
         return [self.card(p, profile={"core": render(cores[p.person_id], lookup)} if cores[p.person_id] else {})
                 for p in people]
 
-    # ---------------- 段内认人（生产链路调，decisions/0015） ----------------
+    # ---------------- 段内认人（生产链路调） ----------------
     def unresolved(self, d: str, u: str, codes: Iterable[str]) -> list[str]:
         """这些代号里要认的人：服务自己建的、没确认过的（没有名字，或只有转写里的显示名）；
         以及确认过但还没有名字的（用户、调用方给了代号没给名字）——后者只起名，不合并。"""
@@ -376,7 +376,7 @@ class PersonService:
 
     # ---------------- 写入时归属 ----------------
     def attribute(self, items: Sequence[ItemRecord]) -> None:
-        """写入时的说话人、提到的人（规则，不调模型；decisions/0011）。
+        """写入时的说话人、提到的人（规则，不调模型）。
         同一个用户的一批原文：人物表一次查询、归属一次批量写；用户订正过的归属永不被覆盖。"""
         by_user: dict[tuple[str, str], list[ItemRecord]] = {}
         for i in items:
@@ -413,7 +413,7 @@ class PersonService:
 
         def speaker(item: ItemRecord, sender: dict, role: str) -> tuple[PersonRecord, str, float | None] | None:
             """本人、agent 照常归属；其他人只认调用方给的 person_id（素材线上有记下的最新身份时以它为准），
-            没有就不归属、也不建人（decisions/0016）。"""
+            没有就不归属、也不建人。"""
             if role == "user":
                 return me, "imported", None
             if role in ("assistant", "system", "tool"):
@@ -517,7 +517,7 @@ class PersonService:
                 self._cache_put(d, u, app, thread, current)
         mapping = {c: b.person_id for c, b in current.items()}
         # 这条原文总是按当前映射重算：它的归属可能已经被别的文件回填过（多个 worker 处理顺序不定），
-        # 不能因为“它自己声明的和映射一样”就跳过，否则会停在中间状态（SIT 实测）
+        # 不能因为“它自己声明的和映射一样”就跳过，否则会停在中间状态（实测）
         before_self = self._speakers_of(d, u, [item])
         self._attribute_user(d, u, [item], {item.item_id: mapping})
         if self._speakers_of(d, u, [item]) != before_self and item.observation_id:

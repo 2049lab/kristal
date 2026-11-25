@@ -1,6 +1,6 @@
 """mock_data/story.json → 写入请求里的 Item：带身份的转写（participants 的 person_id 由业务方对齐好）。
 
-每句话的时长按字数估（每字 250 毫秒），只是为了让时间轴合理；单测、SIT 验收脚本、flow_check 共用。
+每句话的时长按字数估（每字 250 毫秒），只是为了让时间轴合理；单测、flow_check 共用。
 """
 
 from __future__ import annotations

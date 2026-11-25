@@ -1,6 +1,6 @@
 """上下文包：docs/api.md `POST /v1/context:query`，字段见 data-model ContextPackage / Memory。
 
-通用入口，不承载某一种记忆的参数化查询（decisions/0010）：按层级、按 ID 读某种记忆用它的专属接口（api/memory/types/）。
+通用入口，不承载某一种记忆的参数化查询：按层级、按 ID 读某种记忆用它的专属接口（api/memory/types/）。
 """
 
 from __future__ import annotations

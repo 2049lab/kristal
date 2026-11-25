@@ -294,7 +294,7 @@ class PersonProfiles:
             keys = {x.key for x in missing}
             again = self.generator.run(spec, {**payload, "dims": [x for x in payload["dims"] if x["key"] in keys]}, trace=trace)
             out["values"].update({k: v for k, v in again["values"].items() if k in {x.key for x in missing}})
-        # 去 AI 味的定点改句（decisions/0023）：各项里还有强信号的句子，交给同一阶段的模型只改那几句；改不好就保留原文
+        # 去 AI 味的定点改句：各项里还有强信号的句子，交给同一阶段的模型只改那几句；改不好就保留原文
         texts = {k: v for k, v in out["values"].items() if isinstance(v, str)}   # 只改一段话的项；MBTI 这类结构化的不动
         fixed, info = polish(self.generator, edit_spec(spec.stage, TASTE), texts, trace, titles=())
         out["values"] = {**out["values"], **{k: v for k, v in fixed.items() if v}}

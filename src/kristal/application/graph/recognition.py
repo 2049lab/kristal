@@ -1,4 +1,4 @@
-"""身份比对和外貌声音描述的编排（concepts §8.4、decisions/0011）。
+"""身份比对和外貌声音描述的编排（concepts §8.4）。
 
 比对单异步执行（任务 person.identify，heavy 池，同一用户串行）：
 1. 截代表片段（MediaClipper）存成样本小文件 → 选候选人（本人、有锚点的、最近出现的）→ 签 URL（内网域名）；
@@ -188,7 +188,7 @@ class PersonRecognition:
     def _identify(self, x: Identification, req: dict[str, Any], me: PersonRecord, known: str,
                   trace: str) -> list[dict[str, Any]]:
         """比对一批对象（完整链路）。known：这个场景里已经认出的 key 和名字，放进素材说明里给模型当上下文
-        （转写里 spk1 在叫谁）。已经对应了别的 key 的人照样在候选里：新的 key 可能就是他（decisions/0014）。"""
+        （转写里 spk1 在叫谁）。已经对应了别的 key 的人照样在候选里：新的 key 可能就是他。"""
         d, u = x.account_domain, x.user_id
         default_modality = req.get("modality")
         # 1. 截代表片段，存成样本小文件（全部截，交给模型的每个对象最多 CLIPS_PER_SUBJECT 段）

@@ -399,7 +399,7 @@ def test_item_follows_current_mapping_even_if_it_declares_the_same(env):
 
 @pytest.mark.parametrize("seed", range(30))
 def test_random_processing_order_converges(env, seed):
-    """多个 worker 处理顺序不定（SIT 上一批 27 个文件、前一半声明老周后一半声明王总）：不管什么顺序，
+    """多个 worker 处理顺序不定（实测中一批 27 个文件、前一半声明老周后一半声明王总）：不管什么顺序，
     最后每句 spk1 的话都和这段录音记下的映射一致，没有停在中间状态的文件。"""
     import random
     svc, clock, queue, gen = env

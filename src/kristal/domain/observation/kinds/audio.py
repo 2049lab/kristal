@@ -2,7 +2,7 @@
 
 只有“怎么把一条音频 Item 展开成 Unit”是音频特有的；切段、渲染、理解、摘要全部复用 common 里的通用策略。
 服务不做 ASR、不识别说话人：身份取转写分段的 sender.person_id → participants[].person_id；
-role 为 user 的就是用户本人（{{me}}）；都没有时统一写成“其他人”（decisions/0016）。没有转写的音频不进入观察层。
+role 为 user 的就是用户本人（{{me}}）；都没有时统一写成“其他人”。没有转写的音频不进入观察层。
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ class AudioUnits(UnitExtractor):
 
 def audio_profile(generator: Generator, segmentation: GapDurationSegmentation | None = None) -> ObservationProfile:
     """语音线的清洗规则包。segmentation 可按部署配置调整 GAP / MAX / SILENCE（【初值】）。
-    不配段内认人（identities）：服务不自己判断说话人是谁（decisions/0016）。"""
+    不配段内认人（identities）：服务不自己判断说话人是谁。"""
     return ObservationProfile(
         name="audio", selector="media/*", threads=ItemThread(), units=AudioUnits(),
         segmentation=segmentation or GapDurationSegmentation(), renderer=TimelineRenderer(merge_speaker=True),

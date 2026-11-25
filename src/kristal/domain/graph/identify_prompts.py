@@ -152,7 +152,7 @@ def _identify_parse(out: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
     missing = [k for k in keys if k not in got]
     if missing:
         raise ValueError(f"这些对象没有结果：{missing}")
-    # 几个对象判给同一个人（调用方的说话人分离把一个人拆开了，decisions/0014）：最像的那个照常；
+    # 几个对象判给同一个人（调用方的说话人分离把一个人拆开了）：最像的那个照常；
     # 其余的要自己也达到高档才认成他，只是有点像的当作认不出
     best: dict[str, str] = {}
     for k in keys:

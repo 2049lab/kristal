@@ -1,4 +1,4 @@
-"""人物表（decisions/0011）第 1 步：存储和服务接上之后的专项用例。
+"""人物表第 1 步：存储和服务接上之后的专项用例。
 
 覆盖：代号解析 :resolve、Person 新字段（外貌、声音、画像按维度锁定）、样本上限、用户隔离（每个按代号的接口）、
 写入时归属（批量、订正不被覆盖）、生产链路里的人物卡片（worker 生成的段和叙事里配角有名字）、段的人物索引、
@@ -193,7 +193,7 @@ def stranger(s, pid="p_stranger", name=None, user="u_alice"):
 
 
 def test_write_time_attribution_is_idempotent_and_keeps_corrections(svc):
-    """服务不自己建人、不自己归属（decisions/0016）：没给 person_id 的说话人写入时没有归属、人物表不变；
+    """服务不自己建人、不自己归属：没给 person_id 的说话人写入时没有归属、人物表不变；
     同一条原文重复写、覆盖也一样；用户订正过的归属不会被之后的写入覆盖。"""
     before = {p.person_id for p in svc.ctx.people.repo.list("demo", "u_alice")}
     res = svc.items.write_batch(REC, ItemsBatchRequest(items=[recording("r1")]))["results"][0]
@@ -878,7 +878,7 @@ def scene_req(subjects, thread="rec-1", mode="incremental"):
 
 def test_scene_reuses_known_keys_and_only_identifies_new_ones(svc):
     """同一个场景（thread_id）的多个文件：第一个文件认出 spk1=张三、spk2=新人；第二个文件的 spk1、spk2 直接沿用
-    （不截片段、不调模型），只比新来的 spk3；已经认出的人照样在候选里（新的 key 可能就是他，decisions/0014）。
+    （不截片段、不调模型），只比新来的 spk3；已经认出的人照样在候选里（新的 key 可能就是他）。
     别的场景、mode=full 照常全量比对。"""
     fx = FixedIdentifier(lambda s, c: ("p_3", 0.93) if s.key == "spk1" else (None, 0.1))
     svc.ctx.recognition.identifier = fx
@@ -960,7 +960,7 @@ def test_names_match_by_sound():
 
 
 def test_write_time_attribution_and_search_by_sound(svc):
-    """写入时只有显示名的说话人：服务不按名字、读音归属，也不建人（decisions/0016），哪怕名字和已有的人一模一样。
+    """写入时只有显示名的说话人：服务不按名字、读音归属，也不建人，哪怕名字和已有的人一模一样。
     人物列表按拼音、听错的写法也能搜到；spoken_names 可以写、读、合并时并过去。"""
     from kristal.api.capture.items import ItemsBatchRequest
     gl = svc.persons.create(AS, PersonCreateRequest(name="格兰", spoken_names=["Gran"]))["person"]
@@ -1022,7 +1022,7 @@ def test_hint_identifier_matches_spoken_names(svc):
     assert (out["status"], out["person_id"]) == ("matched", gl)
 
 
-# ---------------- 段内认人：按上下文起名、并进已认识的人（decisions/0015） ----------------
+# ---------------- 段内认人：按上下文起名、并进已认识的人 ----------------
 # 0016 之后默认的规则包都不配这个策略（服务不自己认人）；策略实现还在，下面几条把它配回去测，保证以后要恢复时是好的。
 
 def _called(name: str, ext: str = "call-1", s3=None):
@@ -1113,7 +1113,7 @@ def test_identity_guards_and_user_names_are_kept(svc):
 
 
 def test_speakers_without_identity_are_others_and_nobody_is_created(env):
-    """默认（decisions/0016）：没有身份的说话人不建人、不认人；段里统一写成“其他人”，不进段的人物表，叙事照常生成。
+    """默认：没有身份的说话人不建人、不认人；段里统一写成“其他人”，不进段的人物表，叙事照常生成。
     调用方给的代号不存在时同样按“其他人”处理，不让不存在的代号进段。录音和转写两条线都一样。"""
     s, clock, queue, gen = env
     before = {p.person_id for p in s.ctx.people.repo.list("demo", "u_alice")}

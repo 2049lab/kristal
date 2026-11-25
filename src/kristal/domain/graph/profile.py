@@ -97,7 +97,7 @@ _SENTENCE_END = re.compile(r"[。！？；](?:[”’」』）)])?")
 _FULL_DATE = re.compile(r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 # 边界只看 ASCII（\w 会把汉字也算进去，“和2026-11-09都”就转不了）；版本号、id 里的不动
 _ISO_DATE = re.compile(r"(?<![A-Za-z0-9_.-])(\d{4})-(\d{1,2})-(\d{1,2})(?![A-Za-z0-9_.-])")
-_CJK = r"[\u4e00-\u9fff，。、；：！？“”（）]"
+_CJK = r"[\u4e00-\u9fff，。、；：！？“”]"
 _CODE_SPACES = re.compile(rf"(?<={_CJK})[ \t]+(?=\{{\{{)|(?<=\}}\}})[ \t]+(?={_CJK})")
 
 

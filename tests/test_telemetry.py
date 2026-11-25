@@ -140,7 +140,7 @@ def test_langfuse_trace_id_follows_trace_id_value(fake_langfuse):
     assert langfuse.trace_id_of(hexid) == hexid
     other = langfuse.trace_id_of("wearable-1")
     assert other == langfuse.trace_id_of("wearable-1") and len(other) == 32 and other != hexid
-    assert langfuse.environment_name("SIT") == "sit" and langfuse.environment_name("langfuse") == "env-langfuse"
+    assert langfuse.environment_name("Staging") == "staging" and langfuse.environment_name("langfuse") == "env-langfuse"
     with trace.bind(trace_id=hexid, flow="T4 生成记忆", user="demo:u1", task={"name": "memory.build"}):
         with langfuse.observe("life_timeline.day.write", model="m", input=[
                 {"role": "user", "content": "听 https://x/a.wav?X-Amz-Signature=zz"}], metadata={"stage": "s"}) as o:

@@ -1,8 +1,8 @@
-"""MySQL（RedHub）连接层：SQLAlchemy Core 引擎 + PyMySQL，不用 ORM。
+"""MySQL 连接层：SQLAlchemy Core 引擎 + PyMySQL，不用 ORM。
 
 - 懒加载：构造不触网，第一次执行 SQL 才建连接池。
 - 表名一律经 table() 拼前缀（kristal_），不在 SQL 里手写表名，避免和同库其他业务撞名。
-- RedHub 代理的坑（来自 personos 的实测）：
+- 经数据库代理时常见的坑：
   - 占位符用 %s（pymysql 客户端插值），SQL 文本里的字面 % 要写成 %%，如 LIKE '%%foo%%'；
   - 代理会静默挂断空闲连接：pool_pre_ping 借出前探活，pool_recycle 定期换新，read/write_timeout 防半死连接卡住线程；
   - 代理对二进制不安全：BLOB 走 hex 文本，写 UNHEX(%s) + blob_param()，读 HEX(col) + blob_of()。

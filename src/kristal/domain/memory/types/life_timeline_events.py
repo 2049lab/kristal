@@ -57,7 +57,7 @@ def from_ms(v: int) -> datetime:
 
 @dataclass
 class LifeEvent:
-    """mem_life_events 的一行：身份和状态。梗概、影响度、转折点在 event:<id> 那条记忆里。"""
+    """life_events 表的一行：身份和状态。梗概、影响度、转折点在 event:<id> 那条记忆里。"""
 
     event_id: str
     account_domain: str
@@ -99,7 +99,7 @@ class LifeEvent:
 
 @dataclass
 class EventEntry:
-    """mem_life_event_entries 的一行：一段对一个事件的记录。段作废时删掉它的全部记录。"""
+    """life_event_entries 表的一行：一段对一个事件的记录。段作废时删掉它的全部记录。"""
 
     segment_id: str
     event_id: str
@@ -158,7 +158,7 @@ class LooseTopic:
 
 @dataclass
 class LifeChapterLink:
-    """mem_life_event_chapters 的一行：人生叙事的一章写到了哪个事件、什么分量（立意时判定）。"""
+    """life_event_chapters 表的一行：人生叙事的一章写到了哪个事件、什么分量（立意时判定）。"""
 
     memory_id: str
     event_id: str

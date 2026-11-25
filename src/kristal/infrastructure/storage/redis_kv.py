@@ -149,7 +149,7 @@ class RedisCounter:
         self.r = r
 
     def incr(self, key: str, ttl_seconds: int, amount: int = 1) -> int:
-        # 不用 pipeline：经 corvus 代理时 pipeline 里的命令不保证路由到同一个 key 所在的节点（SIT 实测）
+        # 不用 pipeline：经 Redis 集群代理时 pipeline 里的命令不保证路由到同一个 key 所在的节点（实测）
         k = self.r.key("count", key)
         n = self.r.client.incrby(k, amount)
         self.r.client.expire(k, ttl_seconds)
