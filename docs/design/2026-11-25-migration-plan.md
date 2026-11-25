@@ -1,6 +1,6 @@
 # Proposal: Migrating the internal memory server into Kristal
 
-- Status: In review
+- Status: Accepted
 - Author: Lin Dong
 - Date: 2026-11-25
 - Problem: Kristal's framework code lives in an internal service (`personal-context-mem-server`) that depends on

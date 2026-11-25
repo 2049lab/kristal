@@ -11,6 +11,6 @@ Kristal is pre-alpha; the framework is being migrated from an internal system. C
 
 `design/` holds proposals and `archive/` holds outdated docs; neither is a basis for implementation (see [AGENTS.md](../AGENTS.md#2-documentation)).
 
-## Proposals in review
+## Accepted proposals
 
 - [Migrating the internal memory server into Kristal](design/2026-11-25-migration-plan.md)
