@@ -92,3 +92,19 @@ def test_subdomains_talk_through_services():
         if any(m.startswith("domain.observation.kinds") for m in _modules(f)):
             bad.append(f"{f.relative_to(PKG)} 依赖了观察层的具体规则包")
     assert not bad, bad
+
+
+INTERNAL_PACKAGES = {"redkms", "redinfra", "events", "pyapollo", "redenv", "redmetrics", "hyx"}
+
+
+def test_no_internal_packages():
+    """只用公网能装到的依赖：内部 SDK（及公网上的同名包）一个都不导入。"""
+    bad = []
+    for f in PKG.rglob("*.py"):
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else []
+            hit = {n.split(".")[0] for n in names} & INTERNAL_PACKAGES
+            if hit:
+                bad.append(f"{f.relative_to(PKG)} -> {sorted(hit)}")
+    assert not bad, bad
