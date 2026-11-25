@@ -2,7 +2,7 @@
 
     python scripts/read_bench.py --base http://127.0.0.1:8000 --ak ak_mock_assistant --user u_alice [--threads 16] [--seconds 30]
 
-服务端用 relaxed 认证时只要 AK；strict 时加 --sk，用 KristalClient 签名。
+请求不签名：压测的服务端要用宽松认证（KRISTAL_AUTH_MODE=relaxed）。
 """
 
 from __future__ import annotations
