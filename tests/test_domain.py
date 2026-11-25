@@ -1,9 +1,9 @@
 """领域层：范围匹配、读取判定、权限设置替换规则。"""
 
-from mem_server.domain.access.reading import Decision, ReadContext, judge_item, view_item
-from mem_server.domain.models import App, ItemRecord, PermissionRecord
-from mem_server.domain.access.permissions import plan_setting
-from mem_server.domain.scopes import scope_matches, scope_within, scopes_overlap
+from kristal.domain.access.reading import Decision, ReadContext, judge_item, view_item
+from kristal.domain.models import App, ItemRecord, PermissionRecord
+from kristal.domain.access.permissions import plan_setting
+from kristal.domain.scopes import scope_matches, scope_within, scopes_overlap
 
 WATCH = App("watch", "手表", "o", "d", [], "first_party")
 MAC = App("macos-assistant", "Mac 助理", "o", "d", ["event/health.*"], "first_party")
@@ -24,9 +24,9 @@ def test_enums_match_api_literals():
     """domain 的枚举和 api 层对外协议的 Literal 取值必须一致，改一边忘了另一边时这里报错。"""
     from typing import get_args
 
-    from mem_server.api import common, objects
-    from mem_server.api.platform import admin
-    from mem_server.domain.models import AppStatus, Kind, Stage, Trust, Visibility, VisibilitySource
+    from kristal.api import common, objects
+    from kristal.api.platform import admin
+    from kristal.domain.models import AppStatus, Kind, Stage, Trust, Visibility, VisibilitySource
 
     def lit(annotation):
         return {a for a in get_args(annotation) if isinstance(a, str)} or {
@@ -40,9 +40,9 @@ def test_enums_match_api_literals():
     assert lit(objects.AppIn.model_fields["status"].annotation) == set(AppStatus)
     assert lit(admin.AppPatchRequest.model_fields["trust"].annotation) == set(Trust)
     assert lit(admin.AppPatchRequest.model_fields["status"].annotation) == set(AppStatus)
-    from mem_server.api.memory import context
-    from mem_server.api.memory.types import life_timeline
-    from mem_server.domain.models import LifeLevel, MemoryType
+    from kristal.api.memory import context
+    from kristal.api.memory.types import life_timeline
+    from kristal.domain.models import LifeLevel, MemoryType
     assert set(get_args(life_timeline.LifeLevelName)) == set(LifeLevel)
     assert set(get_args(context.MemoryTypeName)) == set(MemoryType)
 
@@ -50,8 +50,8 @@ def test_enums_match_api_literals():
 def test_life_timeline_period_to_unit():
     import pytest
 
-    from mem_server.domain.errors import DomainError
-    from mem_server.domain.memory.types.life_timeline import unit_of_period
+    from kristal.domain.errors import DomainError
+    from kristal.domain.memory.types.life_timeline import unit_of_period
     assert [unit_of_period(p) for p in ("2026", "2026-11", "2026-11-09")] == [
         "year:2026", "month:2026-11", "day:2026-11-09"]
     for bad in ("26", "2026-1", "2026-13", "2026-02-30", "2026/11", "2026-11-9", "", "day:2026"):
@@ -63,7 +63,7 @@ def test_life_timeline_period_to_unit():
 def test_enum_fields_coerced_and_validated():
     import pytest
 
-    from mem_server.domain.models import Kind, Stage, StageStatus, Trust, Visibility, VisibilitySource
+    from kristal.domain.models import Kind, Stage, StageStatus, Trust, Visibility, VisibilitySource
 
     rec = item(visibility="once")
     assert rec.kind is Kind.EVENT and rec.visibility is Visibility.ONCE
@@ -153,8 +153,8 @@ def test_plan_setting_replacement():
 
 def test_latest_at_uses_the_newest_content_of_the_item():
     """车道看最新内容的发生时间：几个月前开始的会话今天接着聊，按最后一条消息算。"""
-    from mem_server.domain import timeutil
-    from mem_server.domain.capture.timing import latest_at
+    from kristal.domain import timeutil
+    from kristal.domain.capture.timing import latest_at
     t = timeutil.parse
     conv = {"messages": [{"id": "m1", "at": "2026-08-01T10:00:00+08:00"}, {"id": "m2", "at": "2026-11-11T09:00:00+08:00"},
                          {"id": "m3", "at": "不是时间"}]}
@@ -167,7 +167,7 @@ def test_latest_at_uses_the_newest_content_of_the_item():
 
 def test_auto_created_me_renders_as_user_in_third_person():
     """自动建档的用户本人没有名字：人生叙事（旁观者视角）里显示“你”，段这类第一人称的记录里仍是“我”；有名字时显示名字。"""
-    from mem_server.domain.graph.persons import PersonRecord, render
+    from kristal.domain.graph.persons import PersonRecord, render
     me = PersonRecord("p_me", "d", "u", "user", "user", "t", "t")
     lookup = lambda code: me if code == "me" else None  # noqa: E731
     assert render("{{me}}走进会议室", lookup, third_person=True) == "你走进会议室"

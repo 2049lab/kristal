@@ -1,7 +1,7 @@
 """人生事件线（internals/life-events.md）：规则、归事件的解析校验、仓储契约（内存 + MySQL）、
 生产链路端到端（写入 → T2 → T3 → 归事件 → 事件梗概）、幂等、段作废、权限、并发。
 
-MySQL 的仓储用例只在 MEM_SERVER_TEST_MYSQL=1 时跑（连 SIT）；每个用例用随机账号域，结束时 delete_user 并核对零残留。
+MySQL 的仓储用例只在 KRISTAL_TEST_MYSQL=1 时跑（连 SIT）；每个用例用随机账号域，结束时 delete_user 并核对零残留。
 """
 
 from __future__ import annotations
@@ -14,20 +14,20 @@ from pathlib import Path
 
 import pytest
 
-from mem_server.api.capture.items import ItemsBatchRequest, SetVisibilityRequest
-from mem_server.api.common import Caller
-from mem_server.api.memory.types.life_timeline import LifeEventsGetRequest, LifeEventsListRequest, LifeTimelineGetRequest
-from mem_server.application.container import build_services
-from mem_server.domain.memory.types.life_timeline_event_prompts import ASSIGN
-from mem_server.domain.memory.types.life_timeline_events import (CONSUMER, AssignResult, EventEntry, EventLink,
+from kristal.api.capture.items import ItemsBatchRequest, SetVisibilityRequest
+from kristal.api.common import Caller
+from kristal.api.memory.types.life_timeline import LifeEventsGetRequest, LifeEventsListRequest, LifeTimelineGetRequest
+from kristal.application.container import build_services
+from kristal.domain.memory.types.life_timeline_event_prompts import ASSIGN
+from kristal.domain.memory.types.life_timeline_events import (CONSUMER, AssignResult, EventEntry, EventLink,
                                                                  LifeEvent, LooseTopic, attention, can_transition,
                                                                  event_unit, link_key)
-from mem_server.domain.models import (EventCategory, EventLinkKind, EventNature, EventOutcome, EventStatus, Lane,
+from kristal.domain.models import (EventCategory, EventLinkKind, EventNature, EventOutcome, EventStatus, Lane,
                                       LooseReason)
-from mem_server.domain.observation.kinds.common import GapDurationSegmentation
-from mem_server.infrastructure.llm.mock import MockGenerator
-from mem_server.infrastructure.memory.life_events import MemoryLifeEventRepo
-from mem_server.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+from kristal.domain.observation.kinds.common import GapDurationSegmentation
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.memory.life_events import MemoryLifeEventRepo
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
 
 ROOT = Path(__file__).resolve().parents[1]
 BEIJING = timezone(timedelta(hours=8))
@@ -109,14 +109,14 @@ def test_assign_parse_hard_checks():
 
 def _mysql():
     from dotenv import dotenv_values
-    from mem_server.infrastructure.clients.mysql import MySQL
+    from kristal.infrastructure.clients.mysql import MySQL
     env = dotenv_values(ROOT / ".env")
-    return MySQL(host=env["MEM_SERVER_MYSQL_HOST"], port=int(env.get("MEM_SERVER_MYSQL_PORT") or 3306),
-                 user=env["MEM_SERVER_MYSQL_USER"], password=env["MEM_SERVER_MYSQL_PASSWORD"],
-                 database=env["MEM_SERVER_MYSQL_DATABASE"], pool_size=2, max_overflow=2)
+    return MySQL(host=env["KRISTAL_MYSQL_HOST"], port=int(env.get("KRISTAL_MYSQL_PORT") or 3306),
+                 user=env["KRISTAL_MYSQL_USER"], password=env["KRISTAL_MYSQL_PASSWORD"],
+                 database=env["KRISTAL_MYSQL_DATABASE"], pool_size=2, max_overflow=2)
 
 
-REPOS = ["memory"] + (["mysql"] if os.environ.get("MEM_SERVER_TEST_MYSQL") == "1" else [])
+REPOS = ["memory"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
 
 
 @pytest.fixture(params=REPOS)
@@ -125,7 +125,7 @@ def repo(request):
     if request.param == "memory":
         yield MemoryLifeEventRepo(), d, u
         return
-    from mem_server.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
+    from kristal.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
     db = _mysql()
     r = MySQLLifeEventRepo(db)
     try:
@@ -178,7 +178,7 @@ def test_repo_apply_query_and_remove(repo):
     assert [x.segment_id for x in r.entries_of(d, u, ["evt_1", "evt_2"])] == ["seg_a"]
     assert r.links_of(d, u, ["evt_1"]) == [] and r.loose(d, u) == []
     # 关系整行存取：状态、失效日期、历史
-    from mem_server.domain.models import LinkStatus
+    from kristal.domain.models import LinkStatus
     ended = EventLink(key, d, u, f, t, EventLinkKind.CAUSES, "因为", ["seg_a"], "tidy:x", date(2026, 11, 8), 1,
                       LinkStatus.ENDED, date(2026, 11, 20), [{"day": "2026-11-20", "op": "ended", "kind": "causes",
                                                               "reason": "不再相关", "origin": "tidy:x"}], 5)
@@ -294,7 +294,7 @@ def test_overwrite_moves_entries_and_empty_event_is_deleted(env):
     now = {x.segment_id for x in p.life_events.entries_of(D, U, [ev.event_id])}
     assert now and not (now & old) and len([e for e in p.life_events.candidates(D, U, 0, 10) if not e.deleted]) == 1
     # 只作废、不新增：直接从素材线上作废这一段
-    from mem_server.domain.observation.repositories import CommitBatch
+    from kristal.domain.observation.repositories import CommitBatch
     [seg] = p.segments.get_many(D, U, sorted(now))
     obs = p.observations.get(D, U, seg.observation_id)
     p.segments.commit(CommitBatch(obs, [], [seg]))
@@ -321,7 +321,7 @@ def test_events_permissions_and_withheld(env):
     assert other["events"] == [] and not other["complete"] and other["withheld"][0]["subtype"] == "recording.call"
     got = svc.life_events.get(AS, LifeEventsGetRequest(event_ids=[ev.event_id]))
     assert got["events"] == [] and got["withheld"]
-    from mem_server.api.access.authorization import ApproveRequest, TicketReadRequest
+    from kristal.api.access.authorization import ApproveRequest, TicketReadRequest
     w = got["withheld"][0]
     svc.authorization.approve(AS, ApproveRequest.model_validate({"level": "once", "grants": [{"ticket": w["ticket"], "all": True}]}))
     back = svc.authorization.ticket_read(AS, w["ticket"], TicketReadRequest())
@@ -339,7 +339,7 @@ def test_concurrent_assign_does_not_duplicate(env):
     for _ in range(5):
         queue.run_until_idle()
     p = svc.ctx.pipeline
-    from mem_server.domain.ports import Task
+    from kristal.domain.ports import Task
     p.cursors._c[(D, U, CONSUMER)] = 0  # noqa: SLF001
     task = Task("life_timeline.assign", {"account_domain": D, "user_id": U}, "x", Lane.RT, "t")
     errors = []
@@ -377,7 +377,7 @@ def test_visibility_tightened_updates_event_label(env):
 # ---------------------------------------------------------------- 第 2 步：事件叙事、整理
 
 def _run_tidy(p, queue):
-    from mem_server.domain.ports import Task
+    from kristal.domain.ports import Task
     p.dispatcher.handle(Task("life_timeline.tidy", {"account_domain": D, "user_id": U}, "tidy", Lane.BULK, "t"))
     queue.run_until_idle()
 
@@ -403,7 +403,7 @@ def test_story_written_above_threshold_only(env):
 
 def _seed_two(p, title_b="同一件事", cat_b=EventCategory.WORK, attention_b=0.2):
     """两段、两个事件（绕开归事件直接写）：A 有两段记录，B 一段。"""
-    from mem_server.domain.memory.types.life_timeline_events import refresh
+    from kristal.domain.memory.types.life_timeline_events import refresh
     segs = sorted(p.segments.between(D, U, START - timedelta(days=1), START + timedelta(days=1)), key=lambda s: s.start_at)
     now = int(START.timestamp() * 1000)
     a = _event("evt_a", D, U, now, now)
@@ -460,7 +460,7 @@ def test_tidy_guards_and_version_conflict(env):
     p.life_events.delete_user(D, U)
     _seed_two(p)
     queue.run_until_idle()
-    from mem_server.application.memory.types.life_timeline import tidy as tidy_mod
+    from kristal.application.memory.types.life_timeline import tidy as tidy_mod
     orig = tidy_mod.TidyEvents._apply
 
     def racing(self, d, u, *args):
@@ -499,7 +499,7 @@ def test_tidy_demote_guard_and_dormant(env):
 
 def test_events_view_never_uses_the_future():
     """写 11-09 那一章：前情只到 11-08，11-10 的记录、11-10 才成立的关系、11-10 的状态变化都看不到；按关系排成链。"""
-    from mem_server.domain.memory.types.life_timeline_events import events_view
+    from kristal.domain.memory.types.life_timeline_events import events_view
     e1 = _event("e1", "d", "u", 3, 1)
     e1.status_log = [{"day": "2026-11-08", "status": "active", "outcome": None},
                      {"day": "2026-11-10", "status": "ended", "outcome": "achieved"}]
@@ -541,7 +541,7 @@ def test_day_narrative_reads_events_and_links_chapters(env):
     assert got["data"]["events"][0]["event_id"] == ev.event_id and got["data"]["events"][0]["title"]
     chapters = svc.life_events.get(REC, LifeEventsGetRequest(event_ids=[ev.event_id]))["events"][0]["chapters"]
     assert {c["period"] for c in chapters} >= {"2026-11-10", "2026-11-11"} and all(c["title"] for c in chapters)
-    from mem_server.api.memory.types.life_timeline import LifeTimelineStatusRequest
+    from kristal.api.memory.types.life_timeline import LifeTimelineStatusRequest
     st = svc.life_timeline.status(REC, LifeTimelineStatusRequest(periods=["2026-11-11"]))["units"][0]
     assert st["waiting_events"] is False and st["state"] == "ready"
     rows = p.life_events.chapters_of_events(D, U, [ev.event_id])
@@ -553,7 +553,7 @@ def test_day_waits_for_event_assignment(env):
     svc, clock, queue, gen = env
     write(svc, recording("w-0", 0))
     p = svc.ctx.pipeline
-    from mem_server.api.memory.types.life_timeline import LifeTimelineStatusRequest
+    from kristal.api.memory.types.life_timeline import LifeTimelineStatusRequest
     while p.segments.latest_revision(D, U) == 0:  # 等尾部静默期满、段闭合（T3 随即投出：日叙事 60 秒后、归事件 120 秒后）
         queue.drain()
         clock.advance(30)
@@ -635,7 +635,7 @@ def test_merge_moves_chapter_links(env):
     write(svc, recording("r-0", 0), recording("r-1", 20, thread="m2", texts=("另一段。",)))
     queue.run_until_idle()
     p = svc.ctx.pipeline
-    from mem_server.domain.memory.types.life_timeline_events import LifeChapterLink
+    from kristal.domain.memory.types.life_timeline_events import LifeChapterLink
     day = p.memories.get(D, U, "life_timeline", "day:2026-11-10")
     p.life_events.delete_user(D, U)
     _seed_two(p)
@@ -650,8 +650,8 @@ def test_context_query_recalls_events(env):
     svc, clock, queue, gen = env
     write(svc, recording("q-0", 0))
     queue.run_until_idle()
-    from mem_server.api.memory.context import ContextQueryRequest
-    from mem_server.api.objects import AppProfile
+    from kristal.api.memory.context import ContextQueryRequest
+    from kristal.api.objects import AppProfile
     svc.config.put_profile(REC, AppProfile.model_validate({"context_recipes": {"ev": {
         "types": {"life_timeline": {"limit": 5, "params": {"levels": ["event"]}}}}}}))
     pkg = svc.context.query(REC, ContextQueryRequest.model_validate({"recipe": "ev", "time_range": {
@@ -663,7 +663,7 @@ def test_context_query_recalls_events(env):
 # ---------------------------------------------------------------- 标题：不写会变的细节；归事件、整理可以改名
 
 def test_title_rule_in_prompts_and_card_never_renames():
-    from mem_server.domain.memory.types.life_timeline_event_prompts import EVENT, TIDY
+    from kristal.domain.memory.types.life_timeline_event_prompts import EVENT, TIDY
     for spec in (ASSIGN, TIDY):   # 事件标题的规则只写在 TITLE_RULE 一处，归事件、整理都带上（措辞以提示词为准，这里不断言）
         assert "【事件的标题起名规范】" in spec.system
     assert "renames" in ASSIGN.system and '"title"' not in EVENT.system.split("只输出一个 JSON 对象")[1]
@@ -736,7 +736,7 @@ def test_item_deny_on_prior_or_context_segment_blocks_the_narrative(env):
     seg10 = [s.segment_id for s in p.segments.using_items(D, U, [r10["item_id"]])]
     assert seg10 and set(seg10) <= {s for s, _ in day11.sources}  # 前一天的段以权重 0 记进来源
     assert all(w == 0.0 for s, w in day11.sources if s in seg10)
-    from mem_server.api.access.authorization import PermissionPutRequest
+    from kristal.api.access.authorization import PermissionPutRequest
     assert len(svc.life_timeline.get(AS, LifeTimelineGetRequest(periods=["2026-11-10", "2026-11-11"]))["memories"]) == 2
     svc.authorization.put_permission(REC, PermissionPutRequest.model_validate({
         "owner_app_id": "recorder", "target": {"item_ids": [r10["item_id"]]}, "grantee_app_id": "assistant", "level": "deny"}))
@@ -752,8 +752,8 @@ def _lk(frm, to, kind, ev, day, origin="assign:x"):
 
 
 def test_link_lifecycle_rules():
-    from mem_server.domain.memory.types.life_timeline_events import add_link, apply_link_op, drop_evidence
-    from mem_server.domain.models import LinkStatus
+    from kristal.domain.memory.types.life_timeline_events import add_link, apply_link_op, drop_evidence
+    from kristal.domain.models import LinkStatus
     ex: dict = {}
     a = add_link(ex, _lk("e1", "e2", EventLinkKind.ENABLES, "s1", date(2026, 11, 9)), 10)
     assert a.history[0]["op"] == "created" and a.status is LinkStatus.ACTIVE
@@ -824,7 +824,7 @@ def test_tidy_changes_retracts_and_ends_links_and_reads_respect_them(env):
     clock.set(START + timedelta(days=2))
     _run_tidy(p, queue)
     gen.overrides = {}
-    from mem_server.domain.models import LinkStatus
+    from kristal.domain.models import LinkStatus
     now = {l.kind: l for l in p.life_events.links_of(D, U, ["evt_a"])}
     assert EventLinkKind.CONTINUES not in now  # 改成“属于”，和已有的“属于”合成一条
     assert now[EventLinkKind.PART_OF].history[-1]["op"] == "changed"
@@ -833,7 +833,7 @@ def test_tidy_changes_retracts_and_ends_links_and_reads_respect_them(env):
     got = svc.life_events.get(REC, LifeEventsGetRequest(event_ids=["evt_a"]))["events"][0]["links"]
     kinds = {(x["kind"], x["status"]) for x in got}
     assert ("causes", "retracted") not in kinds and ("conflicts", "ended") in kinds and ("part_of", "active") in kinds
-    from mem_server.domain.memory.types.life_timeline_events import events_view
+    from kristal.domain.memory.types.life_timeline_events import events_view
     evs = p.life_events.get_many(D, U, ["evt_a", "evt_b"])
     xs = p.life_events.entries_of(D, U, ["evt_a", "evt_b"])
     ls = p.life_events.links_of(D, U, ["evt_a"])
@@ -852,7 +852,7 @@ def _lk2(p, frm, to, kind, sid):
 # ---------------------------------------------------------------- 人生快照：基础部分 + 人生叙事负责的节（模型写 / 代码算）、版本
 
 def test_snapshot_has_basic_and_life_timeline_sections_and_versions(env):
-    from mem_server.api.graph.persons import SnapshotsListRequest
+    from kristal.api.graph.persons import SnapshotsListRequest
     svc, clock, queue, gen = env
     clock.set(START + timedelta(days=3))
     write(svc, recording("d10", 0), recording("d11", 24 * 60, thread="t11", texts=("接着昨天的事往下推。",)))
@@ -893,8 +893,8 @@ def test_snapshot_has_basic_and_life_timeline_sections_and_versions(env):
 
 def test_ongoing_is_computed_by_code_as_of_the_day(env):
     """“正在经历的事”不调模型，从事件线按日期算：那天之前没有的事件不列；结束了的不列；满 30 天没有记录的不列。"""
-    from mem_server.domain.memory.base import ProfileSubject
-    from mem_server.domain.memory.model import UserKey
+    from kristal.domain.memory.base import ProfileSubject
+    from kristal.domain.memory.model import UserKey
     svc, clock, queue, gen = env
     write(svc, recording("o-0", 0))
     queue.run_until_idle()

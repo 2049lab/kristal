@@ -1,6 +1,6 @@
 """社交图谱仓储的契约用例：内存和 MySQL 两个实现跑同一套（decisions/0011）。
 
-MySQL 的只在 MEM_SERVER_TEST_MYSQL=1 时跑（连 SIT，读 .env 的连接信息）；每个用例用随机账号域，
+MySQL 的只在 KRISTAL_TEST_MYSQL=1 时跑（连 SIT，读 .env 的连接信息）；每个用例用随机账号域，
 结束时 delete_user 清理并核对零残留。用户隔离、并发创建本人、用户订正不被写入覆盖都在这里验证。
 """
 
@@ -13,10 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from mem_server.domain.graph.persons import (AttributionRecord, PersonRecord, RelationRecord, SampleRecord, me_key,
+from kristal.domain.graph.persons import (AttributionRecord, PersonRecord, RelationRecord, SampleRecord, me_key,
                                              stable_id)
-from mem_server.domain.graph.repositories import ProfileSnapshot, SegmentPerson
-from mem_server.infrastructure.memory.graph import MemoryPersonRepo
+from kristal.domain.graph.repositories import ProfileSnapshot, SegmentPerson
+from kristal.infrastructure.memory.graph import MemoryPersonRepo
 
 ROOT = Path(__file__).resolve().parents[1]
 TS = "2026-11-12T10:00:00+08:00"
@@ -24,16 +24,16 @@ TS = "2026-11-12T10:00:00+08:00"
 
 def _mysql_repo():
     from dotenv import dotenv_values
-    from mem_server.infrastructure.clients.mysql import MySQL
-    from mem_server.infrastructure.storage.mysql.graph import MySQLPersonRepo
+    from kristal.infrastructure.clients.mysql import MySQL
+    from kristal.infrastructure.storage.mysql.graph import MySQLPersonRepo
     env = dotenv_values(ROOT / ".env")
-    db = MySQL(host=env["MEM_SERVER_MYSQL_HOST"], port=int(env.get("MEM_SERVER_MYSQL_PORT") or 3306),
-               user=env["MEM_SERVER_MYSQL_USER"], password=env["MEM_SERVER_MYSQL_PASSWORD"],
-               database=env["MEM_SERVER_MYSQL_DATABASE"], pool_size=4, max_overflow=4)
+    db = MySQL(host=env["KRISTAL_MYSQL_HOST"], port=int(env.get("KRISTAL_MYSQL_PORT") or 3306),
+               user=env["KRISTAL_MYSQL_USER"], password=env["KRISTAL_MYSQL_PASSWORD"],
+               database=env["KRISTAL_MYSQL_DATABASE"], pool_size=4, max_overflow=4)
     return MySQLPersonRepo(db), db
 
 
-REPOS = ["memory"] + (["mysql"] if os.environ.get("MEM_SERVER_TEST_MYSQL") == "1" else [])
+REPOS = ["memory"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
 
 
 @pytest.fixture(params=REPOS)
@@ -281,12 +281,12 @@ def test_dirty_clear_is_compare_and_delete_on_stamp(kind):
     """脏标记（不属于人物表，但链路验收时暴露的竞态，同样内存 / MySQL 两份实现）：
     月在生成期间，某一天重写完又给月标脏——revision 不变（素材没变），只有戳变。月生成完按读到的戳清除：戳对不上不删，
     下一次 T4 还会重建，新写的那天不会漏进不了月的目录。"""
-    from mem_server.infrastructure.memory.pipeline import MemoryDirtyRepo
+    from kristal.infrastructure.memory.pipeline import MemoryDirtyRepo
     d, u = "t" + secrets.token_hex(4), "ua"
     if kind == "memory":
         repo, db = MemoryDirtyRepo(), None
     else:
-        from mem_server.infrastructure.storage.mysql.pipeline import MySQLDirtyRepo
+        from kristal.infrastructure.storage.mysql.pipeline import MySQLDirtyRepo
         _, db = _mysql_repo()
         repo = MySQLDirtyRepo(db)
     try:
@@ -337,7 +337,7 @@ def test_redirect_is_an_atomic_claim(env):
 
 def test_speaker_bindings_round_trip_overwrite_and_isolation(env):
     """说话人映射：按素材线读、按 binding_key 覆盖（version、person_id 可改回 NULL）、用户隔离、注销清理。"""
-    from mem_server.domain.graph.bindings import SpeakerBinding, binding_key
+    from kristal.domain.graph.bindings import SpeakerBinding, binding_key
     repo, d, (ua, ub) = env
 
     def b(u, thread, cluster, pid, declared=True, version=1):

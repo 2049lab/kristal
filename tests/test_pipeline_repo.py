@@ -4,7 +4,7 @@
 - 用户现在的时区 = 最近一段的时区；
 - 素材线尾部落在哪几天（tail_days）存取一致，加列之前的行读出来是“不知道”。
 
-MySQL 的只在 MEM_SERVER_TEST_MYSQL=1 时跑（连 SIT，读 .env）；每个用例用随机账号域，结束时 delete_user 清理并核对零残留。
+MySQL 的只在 KRISTAL_TEST_MYSQL=1 时跑（连 SIT，读 .env）；每个用例用随机账号域，结束时 delete_user 清理并核对零残留。
 """
 
 from __future__ import annotations
@@ -16,12 +16,12 @@ from pathlib import Path
 
 import pytest
 
-from mem_server.domain import timeutil
-from mem_server.domain.access.labels import Label, PermissionGroup
-from mem_server.domain.observation.model import Observation, Segment, UnitRef
-from mem_server.domain.observation.repositories import CommitBatch
-from mem_server.infrastructure.memory.capture import MemoryItemRepo
-from mem_server.infrastructure.memory.pipeline import MemoryObservationRepo, MemorySegmentRepo
+from kristal.domain import timeutil
+from kristal.domain.access.labels import Label, PermissionGroup
+from kristal.domain.observation.model import Observation, Segment, UnitRef
+from kristal.domain.observation.repositories import CommitBatch
+from kristal.infrastructure.memory.capture import MemoryItemRepo
+from kristal.infrastructure.memory.pipeline import MemoryObservationRepo, MemorySegmentRepo
 
 ROOT = Path(__file__).resolve().parents[1]
 G = PermissionGroup("glasses", "media", "recording.meeting", "app")
@@ -29,14 +29,14 @@ G = PermissionGroup("glasses", "media", "recording.meeting", "app")
 
 def _mysql():
     from dotenv import dotenv_values
-    from mem_server.infrastructure.clients.mysql import MySQL
+    from kristal.infrastructure.clients.mysql import MySQL
     env = dotenv_values(ROOT / ".env")
-    return MySQL(host=env["MEM_SERVER_MYSQL_HOST"], port=int(env.get("MEM_SERVER_MYSQL_PORT") or 3306),
-                 user=env["MEM_SERVER_MYSQL_USER"], password=env["MEM_SERVER_MYSQL_PASSWORD"],
-                 database=env["MEM_SERVER_MYSQL_DATABASE"], pool_size=2, max_overflow=2)
+    return MySQL(host=env["KRISTAL_MYSQL_HOST"], port=int(env.get("KRISTAL_MYSQL_PORT") or 3306),
+                 user=env["KRISTAL_MYSQL_USER"], password=env["KRISTAL_MYSQL_PASSWORD"],
+                 database=env["KRISTAL_MYSQL_DATABASE"], pool_size=2, max_overflow=2)
 
 
-REPOS = ["memory"] + (["mysql"] if os.environ.get("MEM_SERVER_TEST_MYSQL") == "1" else [])
+REPOS = ["memory"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
 
 
 @pytest.fixture(params=REPOS)
@@ -46,7 +46,7 @@ def env(request):
         obs = MemoryObservationRepo()
         yield obs, MemorySegmentRepo(obs, MemoryItemRepo()), domain, user, None
         return
-    from mem_server.infrastructure.storage.mysql.pipeline import MySQLObservationRepo, MySQLSegmentRepo
+    from kristal.infrastructure.storage.mysql.pipeline import MySQLObservationRepo, MySQLSegmentRepo
     db = _mysql()
     obs, segs = MySQLObservationRepo(db), MySQLSegmentRepo(db)
     try:

@@ -7,7 +7,7 @@ delivery：P 个生产者线程对 K 个热点对象（二八分布）发 N 个�
 处理器模拟耗时 W 毫秒。核对：每个对象最后处理到的版本 = 最后一个信号的版本（不丢更新）；同一对象从不并发执行（锁）；
 去重把多少信号合并掉；投递和追平的延迟、吞吐。所有 Redis 键带随机前缀，结束时删除。
 
-persons：人物表的并发和隔离（SIT 真实基建：MySQL + Redis + OSS + 消息队列 + 多个 mem-worker 进程，mock 模型）。
+persons：人物表的并发和隔离（SIT 真实基建：MySQL + Redis + OSS + 消息队列 + 多个 kristal-worker 进程，mock 模型）。
 U 个用户同时跑整条使用链路，每个用户内部同时进行：写三天的录音、两张身份比对单、反方向同时合并、
 订正和覆盖写入同一条原文、读（人物列表、:resolve、上下文包）。跑完从 MySQL 核对账本：每个用户一个本人、
 重定向只有一跳且没有环、归属 / 样本 / 段的人物索引 / 画像快照只指向自己的人物、用户订正的归属没被写入覆盖、
@@ -16,7 +16,7 @@ U 个用户同时跑整条使用链路，每个用户内部同时进行：写三
 pipeline：U 个用户各写入 mock 故事（多文件、乱序、覆盖），外加一个热点素材线被 H 个线程同时写入不同文件；
 R 个读线程在写入期间不停读上下文包。核对：每个用户的段数、revision 连续、游标追平、没有脏标记、日 / 月 / 年都在、
 原文都 done，读请求零错误；统计读写延迟和叙事生成次数（防抖效果）。
---build-llm-ms 让叙事（T4）的模型调用变慢；--heavy-workers N 把 T4 分到单独的 N 个线程（模拟 heavy 组 mem-worker，
+--build-llm-ms 让叙事（T4）的模型调用变慢；--heavy-workers N 把 T4 分到单独的 N 个线程（模拟 heavy 组 kristal-worker，
 pipeline.md §4.1），0 表示不分池、所有任务共用 --workers 个线程。统计每类任务从到期到开始执行的排队时间，
 对比两种配置下 T1–T3 是否被 T4 挤占。
 """
@@ -62,13 +62,13 @@ class Report:
 
 # ===================================================================== delivery
 def delivery(args) -> int:
-    from mem_server.application.pipeline.tasks import Dispatcher, TaskHandler
-    from mem_server.domain.models import Lane
-    from mem_server.domain.ports import Task
-    from mem_server.infrastructure.storage.redis_kv import RedisCounter, RedisDedup, RedisLocker
-    from mem_server.infrastructure.tasks.mq import MQTaskQueue
-    from mem_server.starter.config import Settings
-    from mem_server.starter.infra import build_infra, export_platform_env
+    from kristal.application.pipeline.tasks import Dispatcher, TaskHandler
+    from kristal.domain.models import Lane
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.storage.redis_kv import RedisCounter, RedisDedup, RedisLocker
+    from kristal.infrastructure.tasks.mq import MQTaskQueue
+    from kristal.starter.config import Settings
+    from kristal.starter.infra import build_infra, export_platform_env
 
     export_platform_env()
     infra = build_infra(Settings())
@@ -189,17 +189,17 @@ def delivery(args) -> int:
 
 # ===================================================================== pipeline
 def pipeline(args) -> int:
-    from mem_server.api.capture.items import ItemsBatchRequest
-    from mem_server.api.common import Caller
-    from mem_server.api.memory.context import ContextQueryRequest
-    from mem_server.application.container import assemble, memory_context, memory_pipeline
-    from mem_server.domain.observation.kinds.common import GapDurationSegmentation
-    from mem_server.domain.models import BlobRecord
-    from mem_server.domain.observation.model import Observation
-    from mem_server.infrastructure.llm.mock import MockGenerator
-    from mem_server.infrastructure.mock.seed import load_seed
-    from mem_server.infrastructure.mock.story import load_story, story_item
-    from mem_server.infrastructure.tasks.local import LocalTaskQueue, SystemClock
+    from kristal.api.capture.items import ItemsBatchRequest
+    from kristal.api.common import Caller
+    from kristal.api.memory.context import ContextQueryRequest
+    from kristal.application.container import assemble, memory_context, memory_pipeline
+    from kristal.domain.observation.kinds.common import GapDurationSegmentation
+    from kristal.domain.models import BlobRecord
+    from kristal.domain.observation.model import Observation
+    from kristal.infrastructure.llm.mock import MockGenerator
+    from kristal.infrastructure.mock.seed import load_seed
+    from kristal.infrastructure.mock.story import load_story, story_item
+    from kristal.infrastructure.tasks.local import LocalTaskQueue, SystemClock
 
     class SlowMock(MockGenerator):  # 模拟模型耗时：让并发、防抖在真实的时间尺度上发生
         def run(self, spec, payload, *, trace="-"):
@@ -287,10 +287,10 @@ def pipeline(args) -> int:
 
     # --chaos：模拟“队列积压 + 消息重投”。巡检把每条没做完的原文、每个没追平的用户、每个脏单元都当成“信号丢了”
     # 反复补发（阈值为 0），同时对随机原文重复投递 T1 / T2 / T3。结果必须和没有这些干扰时完全一样
-    from mem_server.application.pipeline.sweeper import SweepConfig, Sweeper
-    from mem_server.domain.models import Lane
-    from mem_server.domain.sharding import shard_of
-    from mem_server.infrastructure.memory.pipeline import MemoryLocker
+    from kristal.application.pipeline.sweeper import SweepConfig, Sweeper
+    from kristal.domain.models import Lane
+    from kristal.domain.sharding import shard_of
+    from kristal.infrastructure.memory.pipeline import MemoryLocker
 
     class MemorySweepSource:
         def __init__(self):
@@ -440,34 +440,34 @@ def persons(args) -> int:
     import httpx
     from fastapi.testclient import TestClient
 
-    from mem_server.api.objects import AppIn
-    from mem_server.api.platform.admin import UserDeleteRequest
-    from mem_server.starter.web.app import create_app
-    from mem_server.starter.config import Settings
-    from mem_server.starter.infra import export_platform_env
+    from kristal.api.objects import AppIn
+    from kristal.api.platform.admin import UserDeleteRequest
+    from kristal.starter.web.app import create_app
+    from kristal.starter.config import Settings
+    from kristal.starter.infra import export_platform_env
 
     rep = Report()
     log_dir = ROOT / "logs" / "load_test" / "persons" / time.strftime("%Y%m%d-%H%M%S")  # 每次运行一个目录：worker 日志不被下一次覆盖
     log_dir.mkdir(parents=True, exist_ok=True)
     export_platform_env()
-    os.environ.update({"MEM_SERVER_STORAGE": "mysql", "MEM_SERVER_PIPELINE": "mq", "MEM_SERVER_LLM_PROVIDER": "mock",
-                       "MEM_SERVER_PIPELINE_SILENCE_SECONDS": "3", "MEM_SERVER_PIPELINE_DEBOUNCE_SECONDS": "3",
-                       "MEM_SERVER_PIPELINE_CORRECTION_DEBOUNCE_SECONDS": "3",
-                       "MEM_SERVER_PIPELINE_PROFILE_DELAY_SECONDS": "3", "MEM_SERVER_LOG_DIR": str(log_dir)})
+    os.environ.update({"KRISTAL_STORAGE": "mysql", "KRISTAL_PIPELINE": "mq", "KRISTAL_LLM_PROVIDER": "mock",
+                       "KRISTAL_PIPELINE_SILENCE_SECONDS": "3", "KRISTAL_PIPELINE_DEBOUNCE_SECONDS": "3",
+                       "KRISTAL_PIPELINE_CORRECTION_DEBOUNCE_SECONDS": "3",
+                       "KRISTAL_PIPELINE_PROFILE_DELAY_SECONDS": "3", "KRISTAL_LOG_DIR": str(log_dir)})
     s = Settings(mock_data_dir=None)
     app = create_app(s)
     c = TestClient(app, base_url="http://testserver" + s.base_path)
     svc, db = app.state.services, app.state.infra.mysql
     servers: list = []
     if args.embedded:
-        # 线上的形态：N 个 mem-server 进程，每个都对外提供接口、也在进程内消费任务；请求轮流打到各个实例
+        # 线上的形态：N 个 kristal 进程，每个都对外提供接口、也在进程内消费任务；请求轮流打到各个实例
         for i in range(args.embedded):
             port = 8781 + i
             out = open(log_dir / f"worker-{i}.out", "w")
-            servers.append(subprocess.Popen([sys.executable, "-m", "mem_server.starter.main"], cwd=ROOT,
-                                            env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "MEM_SERVER_PORT": str(port),
-                                                 "MEM_SERVER_HOST": "127.0.0.1", "MEM_SERVER_WORKER_LANES": "",
-                                                 "MEM_SERVER_PUBLIC_BASE_URL": f"http://127.0.0.1:{port}"},
+            servers.append(subprocess.Popen([sys.executable, "-m", "kristal.starter.main"], cwd=ROOT,
+                                            env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "KRISTAL_PORT": str(port),
+                                                 "KRISTAL_HOST": "127.0.0.1", "KRISTAL_WORKER_LANES": "",
+                                                 "KRISTAL_PUBLIC_BASE_URL": f"http://127.0.0.1:{port}"},
                                             stdout=out, stderr=subprocess.STDOUT))
         bases = [f"http://127.0.0.1:{8781 + i}{s.base_path}" for i in range(args.embedded)]
         for b in bases:
@@ -534,13 +534,13 @@ def persons(args) -> int:
 
     try:
         for i in range(0 if args.embedded else args.workers):  # 一半 main 一半 heavy；--embedded 时不另起 worker
-            group = {"MEM_SERVER_WORKER_LANES": "heavy-rt,heavy-bulk" if i % 2 else "rt,bulk"}
+            group = {"KRISTAL_WORKER_LANES": "heavy-rt,heavy-bulk" if i % 2 else "rt,bulk"}
             out = open(log_dir / f"worker-{i}.out", "w")
-            workers.append(subprocess.Popen([sys.executable, "-m", "mem_server.starter.worker"], cwd=ROOT,
+            workers.append(subprocess.Popen([sys.executable, "-m", "kristal.starter.worker"], cwd=ROOT,
                                             env={**os.environ, "PYTHONPATH": str(ROOT / "src"), **group},
                                             stdout=out, stderr=subprocess.STDOUT))
         time.sleep(8)
-        rep.check("mem-server 实例启动（进程内消费）" if args.embedded else "mem-worker 启动",
+        rep.check("kristal 实例启动（进程内消费）" if args.embedded else "kristal-worker 启动",
                   all(w.poll() is None for w in workers + servers), f"{len(workers) or len(servers)} 个")
         audio = wav(12)
         state: dict[str, dict] = {}
@@ -781,13 +781,13 @@ def main() -> int:
     p.add_argument("--chaos-seconds", type=float, default=5)
     q = sub.add_parser("persons")
     q.add_argument("--users", type=int, default=12)
-    q.add_argument("--workers", type=int, default=4, help="mem-worker 进程数，一半 main 一半 heavy")
+    q.add_argument("--workers", type=int, default=4, help="kristal-worker 进程数，一半 main 一半 heavy")
     q.add_argument("--embedded", type=int, default=0,
-                   help="线上的形态：起 N 个 mem-server 进程（接口 + 进程内消费），请求轮流打到各实例，不另起 mem-worker")
+                   help="线上的形态：起 N 个 kristal 进程（接口 + 进程内消费），请求轮流打到各实例，不另起 kristal-worker")
     q.add_argument("--reads", type=int, default=10, help="每个用户第一轮里读几轮")
     q.add_argument("--timeout", type=int, default=600)
     args = ap.parse_args()
-    os.environ.setdefault("MEM_SERVER_LOG_DIR", str(ROOT / "logs" / "load_test"))
+    os.environ.setdefault("KRISTAL_LOG_DIR", str(ROOT / "logs" / "load_test"))
     from loguru import logger
     logger.remove()  # 压测时只看结果；业务日志太多会拖慢测量
     logger.add(sys.stderr, level="WARNING")

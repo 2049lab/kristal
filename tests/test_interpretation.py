@@ -13,19 +13,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from mem_server.api.common import Caller
-from mem_server.api.graph.persons import SnapshotsListRequest
-from mem_server.domain.graph.interpretation.base import Brief, InterpretationPiece, PieceState, levels
-from mem_server.domain.graph.interpretation.growth import Growth
-from mem_server.domain.graph.interpretation.letter import Letter
-from mem_server.domain.graph.interpretation.parallel import Parallel
-from mem_server.domain.graph.interpretation.registry import PIECES, STAGES
-from mem_server.domain.graph.repositories import ProfileSnapshot
-from mem_server.domain.memory.base import InterpretationMaterial, ProfileSubject
-from mem_server.domain.memory.model import UserKey
-from mem_server.domain.memory.types.life_timeline_events import LifeEvent, LooseTopic
-from mem_server.domain.models import EventCategory, EventNature, EventStatus, LooseReason
-from mem_server.domain.ports import GenerationError
+from kristal.api.common import Caller
+from kristal.api.graph.persons import SnapshotsListRequest
+from kristal.domain.graph.interpretation.base import Brief, InterpretationPiece, PieceState, levels
+from kristal.domain.graph.interpretation.growth import Growth
+from kristal.domain.graph.interpretation.letter import Letter
+from kristal.domain.graph.interpretation.parallel import Parallel
+from kristal.domain.graph.interpretation.registry import PIECES, STAGES
+from kristal.domain.graph.repositories import ProfileSnapshot
+from kristal.domain.memory.base import InterpretationMaterial, ProfileSubject
+from kristal.domain.memory.model import UserKey
+from kristal.domain.memory.types.life_timeline_events import LifeEvent, LooseTopic
+from kristal.domain.models import EventCategory, EventNature, EventStatus, LooseReason
+from kristal.domain.ports import GenerationError
 
 import test_profiles
 from test_profiles import me_id, recording, repo, talk, write
@@ -153,7 +153,7 @@ def test_parallel_needs_a_real_juncture_and_ignores_daily_rewording():
 
 
 def test_moment_gives_natural_time_holidays_and_solar_terms():
-    from mem_server.domain.graph.interpretation.moment import moment
+    from kristal.domain.graph.interpretation.moment import moment
     m = moment(datetime(2026, 2, 18, 7, 5))
     assert "2026 年 2 月 18 日，星期三，农历正月初二" in m and "早上 7 点 5 分" in m
     assert "昨天是春节" in m and "距离元宵节还有一周多(3 月 3 日，星期二，13 天)" in m and "今天就是雨水" in m
@@ -291,7 +291,7 @@ def test_unchanged_material_writes_nothing_and_failures_retry_only_the_failed_pi
 # ---------------------------------------------------------------- 人生叙事的供料
 
 def test_life_timeline_supplies_views_only_for_the_user():
-    from mem_server.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
     m = object.__new__(LifeTimelineModel)
     topics = [LooseTopic("s1", 0, "demo", "u_alice", date(2026, 11, 3), "钱要慢慢攒，不能赌", "me", LooseReason.OPINION, created_ms=1),
               LooseTopic("s2", 0, "demo", "u_alice", date(2026, 11, 4), "他觉得创业太累", "others", LooseReason.OPINION, created_ms=2),
@@ -307,7 +307,7 @@ def test_life_timeline_supplies_views_only_for_the_user():
 
 
 def test_life_timeline_juncture_cards_need_a_turn_or_an_outcome():
-    from mem_server.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
     m = object.__new__(LifeTimelineModel)
     ms = int(datetime(2026, 9, 1, tzinfo=timezone.utc).timestamp() * 1000)
     quit_job = LifeEvent("e1", "demo", "u_alice", "辞职去做交易", EventNature.PURSUIT, EventCategory.WORK, EventStatus.ENDED,
@@ -401,7 +401,7 @@ def test_empty_never_overwrites_and_empty_days_leave_no_row(env):
 
 def test_current_interpretation_takes_each_item_from_its_own_latest_day(env):
     """GET 的三项各自取最近一次写出内容的那一天：成长 11-15 写的、来信 11-20 写的，都返回，各带 based_on。"""
-    from mem_server.domain.graph.repositories import InterpretationRecord
+    from kristal.domain.graph.repositories import InterpretationRecord
     svc, clock, queue, gen = env
     me = me_id(svc)
     item = lambda text, day: {"value": text, "updated_at": f"{day}T22:00:00+08:00", "run_at": "", "fingerprint": "f",  # noqa: E731

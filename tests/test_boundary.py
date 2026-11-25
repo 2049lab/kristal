@@ -4,7 +4,7 @@ import ast
 import re
 from pathlib import Path
 
-PKG = Path(__file__).resolve().parents[1] / "src" / "mem_server"
+PKG = Path(__file__).resolve().parents[1] / "src" / "kristal"
 RULES = {
     "domain": {"api", "application", "infrastructure", "starter"},
     "api": {"application", "infrastructure", "starter"},
@@ -24,7 +24,7 @@ def _imports(path: Path) -> set[str]:
         if node.level:
             base = pkg[: len(pkg) - node.level + 1]
             parts = base + (node.module.split(".") if node.module else [])
-        elif node.module and node.module.startswith("mem_server."):
+        elif node.module and node.module.startswith("kristal."):
             parts = node.module.split(".")[1:]
         else:
             continue
@@ -44,7 +44,7 @@ def test_layer_dependencies():
 
 
 def _modules(path: Path) -> set[str]:
-    """返回被导入的完整模块路径（去掉 mem_server. 前缀），相对导入同样解析。"""
+    """返回被导入的完整模块路径（去掉 kristal. 前缀），相对导入同样解析。"""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     pkg = list(path.relative_to(PKG).parent.parts)
     out = set()
@@ -53,7 +53,7 @@ def _modules(path: Path) -> set[str]:
             continue
         if node.level:
             parts = pkg[: len(pkg) - node.level + 1] + (node.module.split(".") if node.module else [])
-        elif node.module and node.module.startswith("mem_server."):
+        elif node.module and node.module.startswith("kristal."):
             parts = node.module.split(".")[1:]
         else:
             continue

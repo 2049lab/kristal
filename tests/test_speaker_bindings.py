@@ -8,16 +8,16 @@ from datetime import timedelta
 
 import pytest
 
-from mem_server.api.graph.persons import AssignRequest, PersonCreateRequest
-from mem_server.domain.errors import DomainError
-from mem_server.domain.graph.bindings import ABSENT, SpeakerBinding, binding_key, decide, declared_speakers
-from mem_server.domain.observation.model import Observation
-from mem_server.infrastructure.memory.graph import MemoryPersonRepo
+from kristal.api.graph.persons import AssignRequest, PersonCreateRequest
+from kristal.domain.errors import DomainError
+from kristal.domain.graph.bindings import ABSENT, SpeakerBinding, binding_key, decide, declared_speakers
+from kristal.domain.observation.model import Observation
+from kristal.infrastructure.memory.graph import MemoryPersonRepo
 
-from mem_server.application.container import build_services
-from mem_server.domain.observation.kinds.common import GapDurationSegmentation
-from mem_server.infrastructure.llm.mock import MockGenerator
-from mem_server.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+from kristal.application.container import build_services
+from kristal.domain.observation.kinds.common import GapDurationSegmentation
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
 
 from test_pipeline import BEIJING, REC, ROOT, START, rt, write
 
@@ -75,7 +75,7 @@ def test_declared_speakers_conversation_and_media():
 
 
 def test_person_id_must_be_string_or_null():
-    from mem_server.domain.capture.validation import validate_payload
+    from kristal.domain.capture.validation import validate_payload
     base = {"id": "m1", "role": "participant", "at": "2026-11-10T10:00:00+08:00", "content": [{"type": "text", "text": "x"}]}
     validate_payload("conversation", {"messages": [{**base, "sender": {"id": "s", "person_id": None}}]}, base["at"])
     with pytest.raises(DomainError) as e:
@@ -340,7 +340,7 @@ def test_conversation_participants_table_and_message_override():
 
 
 def test_conversation_participants_validation():
-    from mem_server.domain.capture.validation import validate_payload
+    from kristal.domain.capture.validation import validate_payload
     at = "2026-11-10T10:00:00+08:00"
     m = {"id": "m1", "role": "participant", "at": at, "content": [{"type": "text", "text": "x"}], "sender": {"id": "spk9"}}
     for parts, path in [([{"id": "spk1"}], "messages[0].sender.id"),                 # sender.id 不在表里

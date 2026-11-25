@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from mem_server.infrastructure import signing
-from mem_server.starter.web.app import create_app
-from mem_server.starter.config import Settings
+from kristal.infrastructure import signing
+from kristal.starter.web.app import create_app
+from kristal.starter.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 AS = {"X-App-Key": "ak_mock_assistant", "X-User-Id": "u_alice"}
@@ -65,7 +65,7 @@ def test_xray_trace_id_and_log_file(client, tmp_path):
     assert re.fullmatch(r"[0-9a-f]{32}", bad.headers["xrayTraceId"])
     assert client.post("/v1/items:batch", headers=AS, json={"items": "x"}).status_code == 400
     time.sleep(0.2)
-    text = (tmp_path / "logs" / "mem-server.log").read_text()
+    text = (tmp_path / "logs" / "kristal.log").read_text()
     mine = [ln for ln in text.splitlines() if "xrayTraceId=sayver-trace.1:abc" in ln]
     assert any("收到请求" in ln and '"x-signature":"***"' in ln for ln in mine)
     assert any("返回响应" in ln and '"item_id":"itm_101"' in ln and "张三" in ln for ln in mine)  # 出参完整，含正文

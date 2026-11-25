@@ -3,14 +3,14 @@
 
 import re
 
-from mem_server.domain.graph import identify_prompts as ip
-from mem_server.domain.graph import profile as prof
-from mem_server.domain.graph.profile_prompts import spec_for
-from mem_server.domain.memory.base import ProfileSubject
-from mem_server.domain.memory.types import life_timeline_event_prompts as ep
-from mem_server.domain.memory.types import life_timeline_prompts as lp
-from mem_server.domain.memory.types.life_timeline import LifeTimelineModel
-from mem_server.domain.observation.understanding import UNDERSTAND
+from kristal.domain.graph import identify_prompts as ip
+from kristal.domain.graph import profile as prof
+from kristal.domain.graph.profile_prompts import spec_for
+from kristal.domain.memory.base import ProfileSubject
+from kristal.domain.memory.types import life_timeline_event_prompts as ep
+from kristal.domain.memory.types import life_timeline_prompts as lp
+from kristal.domain.memory.types.life_timeline import LifeTimelineModel
+from kristal.domain.observation.understanding import UNDERSTAND
 
 DOTTED = re.compile(r"(?<![A-Za-z0-9_/$\[])[a-z_]{2,}\.[a-z_]{2,}(?![A-Za-z0-9_(])")
 

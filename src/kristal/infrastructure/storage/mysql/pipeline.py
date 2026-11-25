@@ -1,0 +1,550 @@
+"""生产链路仓储的 MySQL 实现：Observation、Segment（+ 来源、revision 日志、用户 revision）、配料表、游标、
+脏标记、记忆（+ 来源）。表结构见 db.sql；并发正确性靠事务、行锁和条件更新（internals/pipeline.md §3.2）。"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Sequence
+
+from kristal.domain import timeutil
+from kristal.domain.access.labels import Label, PermissionGroup
+from kristal.domain.memory.model import MemoryRecord
+from kristal.domain.memory.repositories import SourceItem
+from kristal.domain.observation.model import Observation, ObservationState, Segment, SegmentChange, UnitRef
+from kristal.domain.observation.repositories import CommitBatch
+from kristal.domain.sharding import shard_of
+from kristal.infrastructure.clients.mysql import MySQL
+
+from .common import chunks, dumps, from_ms, is_duplicate, key_hash, loads, ms, now_ms, placeholders
+
+
+def _label(groups_json: str | None) -> Label:
+    return Label.of(PermissionGroup.parse(k) for k in loads(groups_json, []))
+
+
+class MySQLObservationRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t = db.table("observations")
+
+    def open_of_user(self, domain: str, user: str) -> list[Observation]:
+        return [self._obs(r) for r in self.db.fetch_all(
+            f"SELECT * FROM {self.t} WHERE account_domain=%s AND user_id=%s AND pending IS NOT NULL "
+            f"AND pending NOT IN ('', '[]')", (domain, user))]
+
+    @staticmethod
+    def _obs(r: dict[str, Any]) -> Observation:
+        return Observation(r["observation_id"], r["account_domain"], r["user_id"], r["owner_app_id"], r["kind"],
+                           r["subtype"], r["thread_id"], r["profile"], from_ms(r["start_ms"]), from_ms(r["end_ms"]),
+                           ObservationState.from_dict(loads(r["state"], {})),
+                           [UnitRef.from_dict(d) for d in loads(r["pending"], [])], from_ms(r["last_arrival_ms"]),
+                           int(r["version"]), tail_days=loads(r.get("tail_days"), None))
+
+    def upsert(self, o: Observation) -> Observation:
+        try:
+            self.db.execute(
+                f"INSERT INTO {self.t} (observation_id, account_domain, user_id, owner_app_id, kind, subtype, thread_id, "
+                f"profile, state, pending, tail_days, version, shard, created_ms, updated_ms) "
+                f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,%s,%s,%s)",
+                (o.observation_id, o.account_domain, o.user_id, o.owner_app_id, str(o.kind), o.subtype, o.thread_id,
+                 o.profile, dumps(o.state.to_dict()), "[]", "[]", shard_of(o.account_domain, o.user_id), now_ms(),
+                 now_ms()))
+        except Exception as e:  # noqa: BLE001  别的实例先建好了：用已有的
+            if not is_duplicate(e):
+                raise
+        return self.get(o.account_domain, o.user_id, o.observation_id)
+
+    def get(self, domain: str, user: str, observation_id: str) -> Observation | None:
+        r = self.db.fetch_one(f"SELECT * FROM {self.t} WHERE observation_id=%s AND account_domain=%s AND user_id=%s",
+                              (observation_id, domain, user))
+        return self._obs(r) if r else None
+
+    def delete_user(self, domain: str, user: str) -> None:
+        self.db.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
+
+
+_SEG_COLS = ("segment_id, segment_key, account_domain, user_id, observation_id, owner_app_id, kind, subtype, start_ms, "
+             "end_ms, utc_offset, entries, text, data, title, summary, tags, attachments, sources, persons, unit_refs, "
+             "label_id, visibility, revision, supersedes, superseded, created_at, local_day")
+_N_SEG = len(_SEG_COLS.split(","))  # 插入的占位符个数跟着列走
+_SEG_HEAVY = {"entries", "text", "data", "attachments", "unit_refs", "understanding"}  # 只要段的标题、时间、来源时不取（正文可能很长）
+
+
+class MySQLSegmentRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t, self.ts, self.tl = db.table("segments"), db.table("segment_sources"), db.table("segment_log")
+        self.tr, self.to, self.ti = db.table("user_revisions"), db.table("observations"), db.table("items")
+        self.tlab = db.table("permission_labels")
+        self._und: bool | None = None
+
+    @property
+    def has_understanding(self) -> bool:
+        """mem_segments 有没有 understanding 列（2026-11-17 加的；DMS 改表之前代码就能上线：没有这列时读写都跳过它）。"""
+        if self._und is None:
+            self._und = bool(self.db.fetch_all(f"SHOW COLUMNS FROM {self.t} LIKE 'understanding'"))
+        return self._und
+
+    @property
+    def cols(self) -> str:
+        return _SEG_COLS + (", understanding" if self.has_understanding else "")
+
+    def _select(self, where: str, light: bool = False) -> str:
+        cols = ", ".join(f"NULL AS {c}" if light and c in _SEG_HEAVY else f"s.{c}"
+                         for c in (x.strip() for x in self.cols.split(",")))
+        return (f"SELECT {cols}, l.`groups` AS label_groups FROM {self.t} s LEFT JOIN {self.tlab} l ON "
+                f"l.account_domain=s.account_domain AND l.user_id=s.user_id AND l.label_id=s.label_id WHERE {where}")
+
+    @staticmethod
+    def _seg(r: dict[str, Any]) -> Segment:
+        persons = loads(r["persons"], {})
+        return Segment(r["segment_id"], r["segment_key"], r["account_domain"], r["user_id"], r["observation_id"],
+                       r["owner_app_id"], r["kind"], r["subtype"], from_ms(r["start_ms"]), from_ms(r["end_ms"]),
+                       r["utc_offset"], loads(r["entries"], []), r["text"] or "", loads(r["data"], {}), r["title"],
+                       r["summary"] or "", loads(r["tags"], []), loads(r["attachments"], []), loads(r["sources"], []),
+                       persons.get("codes", []), r["label_id"], _label(r.get("label_groups")),
+                       [UnitRef.from_dict(d) for d in loads(r["unit_refs"], [])], persons.get("hints", {}),
+                       int(r["revision"]), loads(r["supersedes"], []), bool(r["superseded"]), r["created_at"],
+                       loads(r.get("understanding"), {}) or {})
+
+    def commit(self, batch: CommitBatch) -> list[SegmentChange]:
+        o = batch.observation
+        d, u = o.account_domain, o.user_id
+        changes: list[SegmentChange] = []
+        # 建行放在事务外（单独提交）：INSERT IGNORE 撞到已有的行会留一把共享锁，放在事务里的话，同一个用户的两条素材线
+        # 同时提交就各拿一把共享锁、又都等对方放手去升级成排他锁，必然死锁（SIT 实测 8 并发 240 次提交死锁 190 次）
+        self.db.execute(f"INSERT IGNORE INTO {self.tr} (account_domain, user_id, revision, shard) VALUES (%s,%s,0,%s)",
+                        (d, u, shard_of(d, u)))
+        with self.db.transaction() as tx:
+            # 行锁分配 revision：后一个提交者要等前一个提交完才拿到锁，所以提交顺序 = revision 顺序
+            rev = int(tx.fetch_one(f"SELECT revision FROM {self.tr} WHERE account_domain=%s AND user_id=%s FOR UPDATE",
+                                   (d, u))["revision"])
+            for s in batch.new_segments:
+                n = tx.execute(
+                    f"INSERT IGNORE INTO {self.t} ({self.cols}) VALUES ({placeholders(_N_SEG + self.has_understanding)})",
+                    (s.segment_id, s.segment_key, d, u, s.observation_id, s.owner_app_id, str(s.kind), s.subtype,
+                     ms(s.start_at), ms(s.end_at), s.utc_offset, dumps(s.entries), s.text, dumps(s.data), s.title[:255],
+                     s.summary, dumps(s.tags), dumps(s.attachments), dumps(s.sources),
+                     dumps({"codes": s.persons, "hints": s.person_hints}), dumps([r.to_dict() for r in s.unit_refs]),
+                     s.label_id, str(s.visibility), rev + 1, dumps(s.supersedes), 0, s.created_at,
+                     s.local_day.isoformat(), *((dumps(s.understanding) if s.understanding else None,)
+                                                if self.has_understanding else ())))
+                if not n:
+                    # 同样的段已经提交过：幂等；但如果它已经作废（说话人改了又改回、密级变严又变宽），复活它并记一条 add
+                    if not tx.execute(f"UPDATE {self.t} SET superseded=0, revision=%s WHERE segment_key=%s AND "
+                                      f"account_domain=%s AND user_id=%s AND superseded=1", (rev + 1, s.segment_key, d, u)):
+                        continue
+                    rev += 1
+                    tx.execute(f"INSERT INTO {self.tl} (account_domain, user_id, revision, segment_id, op, start_ms, "
+                               f"utc_offset, kind, subtype) VALUES (%s,%s,%s,%s,'add',%s,%s,%s,%s)",
+                               (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype))
+                    changes.append(SegmentChange(rev, s.segment_id, SegmentChange.ADD, s.start_at, s.utc_offset,
+                                                 s.kind, s.subtype))
+                    continue
+                rev += 1
+                for src in s.sources:
+                    tx.execute(f"INSERT IGNORE INTO {self.ts} (segment_id, item_id, account_domain, user_id, item_version) "
+                               f"VALUES (%s,%s,%s,%s,%s)", (s.segment_id, src["item_id"], d, u, src["item_version"]))
+                tx.execute(f"INSERT INTO {self.tl} (account_domain, user_id, revision, segment_id, op, start_ms, utc_offset, "
+                           f"kind, subtype) VALUES (%s,%s,%s,%s,'add',%s,%s,%s,%s)",
+                           (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype))
+                changes.append(SegmentChange(rev, s.segment_id, SegmentChange.ADD, s.start_at, s.utc_offset, s.kind,
+                                             s.subtype))
+            for s in batch.superseded:
+                if not tx.execute(f"UPDATE {self.t} SET superseded=1 WHERE segment_id=%s AND superseded=0", (s.segment_id,)):
+                    continue
+                rev += 1
+                tx.execute(f"INSERT INTO {self.tl} (account_domain, user_id, revision, segment_id, op, start_ms, utc_offset, "
+                           f"kind, subtype) VALUES (%s,%s,%s,%s,'remove',%s,%s,%s,%s)",
+                           (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype))
+                changes.append(SegmentChange(rev, s.segment_id, SegmentChange.REMOVE, s.start_at, s.utc_offset, s.kind,
+                                             s.subtype))
+            tx.execute(f"UPDATE {self.tr} SET revision=%s WHERE account_domain=%s AND user_id=%s", (rev, d, u))
+            tx.execute(f"UPDATE {self.to} SET start_ms=%s, end_ms=%s, state=%s, pending=%s, tail_days=%s, "
+                       f"last_arrival_ms=%s, version=version+1, updated_ms=%s WHERE observation_id=%s",
+                       (ms(o.start_at), ms(o.end_at), dumps(o.state.to_dict()), dumps([r.to_dict() for r in o.pending]),
+                        None if o.tail_days is None else dumps(o.tail_days), ms(o.last_arrival_at), now_ms(),
+                        o.observation_id))
+            for p in batch.items:
+                tx.execute(f"UPDATE {self.ti} SET received_version=GREATEST(received_version, %s), segmenting_status=%s, "
+                           f"observation_id=%s, touched_ms=%s WHERE item_id=%s",
+                           (p.received_version, str(p.segmenting), p.observation_id, now_ms(), p.item_id))
+        return changes
+
+    def get_many(self, domain: str, user: str, segment_ids: Sequence[str], light: bool = False) -> list[Segment]:
+        out = []
+        for part in chunks(list(dict.fromkeys(segment_ids))):
+            out += [self._seg(r) for r in self.db.fetch_all(self._select(
+                f"s.account_domain=%s AND s.user_id=%s AND s.segment_id IN ({placeholders(len(part))})", light),
+                (domain, user, *part))]
+        return out
+
+    def of_observation(self, domain: str, user: str, observation_id: str, lo: datetime, hi: datetime) -> list[Segment]:
+        return [self._seg(r) for r in self.db.fetch_all(self._select(
+            "s.observation_id=%s AND s.superseded=0 AND s.start_ms <= %s AND s.end_ms >= %s AND s.account_domain=%s "
+            "AND s.user_id=%s ORDER BY s.start_ms"), (observation_id, ms(hi), ms(lo), domain, user))]
+
+    def using_items(self, domain: str, user: str, item_ids: Sequence[str]) -> list[Segment]:
+        ids: list[str] = []
+        for part in chunks(list(item_ids)):
+            ids += [r["segment_id"] for r in self.db.fetch_all(
+                f"SELECT segment_id FROM {self.ts} WHERE item_id IN ({placeholders(len(part))}) AND account_domain=%s "
+                f"AND user_id=%s", (*part, domain, user))]
+        return [s for s in self.get_many(domain, user, ids) if not s.superseded]
+
+    def between(self, domain: str, user: str, lo: datetime, hi: datetime) -> list[Segment]:
+        return [self._seg(r) for r in self.db.fetch_all(self._select(
+            "s.account_domain=%s AND s.user_id=%s AND s.start_ms >= %s AND s.start_ms < %s AND s.superseded=0 "
+            "ORDER BY s.start_ms"), (domain, user, ms(lo), ms(hi)))]
+
+    def on_day(self, domain: str, user: str, day: date) -> list[Segment]:
+        segs = [self._seg(r) for r in self.db.fetch_all(self._select(
+            "s.account_domain=%s AND s.user_id=%s AND s.local_day=%s AND s.superseded=0"), (domain, user, day))]
+        # 加 local_day 列之前写的行（回填前为空）：按开始时间在“这一天可能的全部时刻”里找，再按各自的时区精确筛
+        lo, hi = timeutil.any_zone_window(day)
+        segs += [s for s in (self._seg(r) for r in self.db.fetch_all(self._select(
+            "s.account_domain=%s AND s.user_id=%s AND s.start_ms >= %s AND s.start_ms < %s AND s.local_day IS NULL "
+            "AND s.superseded=0"), (domain, user, ms(lo), ms(hi)))) if s.local_day == day]
+        return sorted(segs, key=lambda s: (s.start_at, s.segment_id))
+
+    def before(self, domain: str, user: str, before: datetime, limit: int) -> list[Segment]:
+        rows = self.db.fetch_all(self._select(
+            "s.account_domain=%s AND s.user_id=%s AND s.start_ms < %s AND s.superseded=0 ORDER BY s.start_ms DESC "
+            "LIMIT %s"), (domain, user, ms(before), limit))
+        return [self._seg(r) for r in reversed(rows)]
+
+    def latest_offset(self, domain: str, user: str, before: datetime) -> str | None:
+        r = self.db.fetch_one(f"SELECT utc_offset FROM {self.t} WHERE account_domain=%s AND user_id=%s AND start_ms < %s "
+                              f"AND superseded=0 ORDER BY start_ms DESC LIMIT 1", (domain, user, ms(before)))
+        return r["utc_offset"] if r else None
+
+    def log_after(self, domain: str, user: str, revision: int, limit: int) -> list[SegmentChange]:
+        rows = self.db.fetch_all(f"SELECT revision, segment_id, op, start_ms, utc_offset, kind, subtype FROM {self.tl} "
+                                 f"WHERE account_domain=%s AND user_id=%s AND revision > %s ORDER BY revision LIMIT %s",
+                                 (domain, user, revision, limit))
+        return [SegmentChange(int(r["revision"]), r["segment_id"], r["op"], from_ms(r["start_ms"]), r["utc_offset"],
+                              r["kind"] or "", r["subtype"] or "") for r in rows]
+
+    def latest_revision(self, domain: str, user: str) -> int:
+        r = self.db.fetch_one(f"SELECT revision FROM {self.tr} WHERE account_domain=%s AND user_id=%s", (domain, user))
+        return int(r["revision"]) if r else 0
+
+    def count_using_item(self, domain: str, user: str, item_id: str) -> int:
+        return len(self.using_items(domain, user, [item_id]))
+
+    def relabel(self, domain: str, user: str, labels: dict[str, tuple[str, Label]]) -> None:
+        with self.db.transaction() as tx:
+            for sid, (lid, lab) in labels.items():
+                tx.execute(f"UPDATE {self.t} SET label_id=%s, visibility=%s WHERE segment_id=%s AND account_domain=%s "
+                           f"AND user_id=%s", (lid, str(lab.visibility), sid, domain, user))
+
+    def set_understanding(self, domain: str, user: str, segment_id: str, understanding: dict[str, Any]) -> bool:
+        if not self.has_understanding:
+            return False
+        return bool(self.db.execute(f"UPDATE {self.t} SET understanding=%s WHERE segment_id=%s AND account_domain=%s "
+                                    f"AND user_id=%s", (dumps(understanding) if understanding else None, segment_id,
+                                                        domain, user)))
+
+    def lagging_users(self, shard: int, consumer: str, cursors_table: str, limit: int,
+                      closed_before: str | None = None) -> list[tuple[str, str]]:
+        """游标落后于最新 revision 的用户。closed_before：只算游标之后有段在这个时刻之前就闭合了的（还没被处理的段
+        已经等过了正常的延迟）——延迟投递的后续任务（归事件）在等的期间游标本来就落后，不算丢。"""
+        if closed_before is None:
+            rows = self.db.fetch_all(
+                f"SELECT r.account_domain, r.user_id FROM {self.tr} r LEFT JOIN {cursors_table} c ON "
+                f"c.account_domain=r.account_domain AND c.user_id=r.user_id AND c.consumer=%s WHERE r.shard=%s AND "
+                f"r.revision > COALESCE(c.revision, 0) LIMIT %s", (consumer, shard, limit))
+        else:
+            rows = self.db.fetch_all(
+                f"SELECT DISTINCT r.account_domain, r.user_id FROM {self.tr} r LEFT JOIN {cursors_table} c ON "
+                f"c.account_domain=r.account_domain AND c.user_id=r.user_id AND c.consumer=%s "
+                f"JOIN {self.tl} l ON l.account_domain=r.account_domain AND l.user_id=r.user_id "
+                f"AND l.revision > COALESCE(c.revision, 0) "
+                f"JOIN {self.t} s ON s.segment_id=l.segment_id WHERE r.shard=%s AND r.revision > COALESCE(c.revision, 0) "
+                f"AND s.created_at < %s LIMIT %s", (consumer, shard, closed_before, limit))
+        return [(r["account_domain"], r["user_id"]) for r in rows]
+
+    def delete_user(self, domain: str, user: str) -> None:
+        ids = [r["segment_id"] for r in self.db.fetch_all(
+            f"SELECT segment_id FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))]
+        with self.db.transaction() as tx:
+            for part in chunks(ids):  # 来源表按 segment_id 主键删
+                tx.execute(f"DELETE FROM {self.ts} WHERE segment_id IN ({placeholders(len(part))})", tuple(part))
+                tx.execute(f"DELETE FROM {self.t} WHERE segment_id IN ({placeholders(len(part))})", tuple(part))
+            for t in (self.tl, self.tr):
+                tx.execute(f"DELETE FROM {t} WHERE account_domain=%s AND user_id=%s", (domain, user))
+
+
+class MySQLLabelRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t = db.table("permission_labels")
+
+    def ensure(self, domain: str, user: str, labels: Sequence[Label]) -> dict[str, Label]:
+        out = {lab.label_id(domain, user): lab for lab in labels}
+        with self.db.transaction() as tx:
+            for lid, lab in out.items():
+                tx.execute(f"INSERT IGNORE INTO {self.t} (account_domain, user_id, label_id, `groups`) VALUES "
+                           f"(%s,%s,%s,%s)", (domain, user, lid, dumps(lab.keys)))
+        return out
+
+    def all_of(self, domain: str, user: str) -> dict[str, Label]:
+        return {r["label_id"]: _label(r["groups"]) for r in self.db.fetch_all(
+            f"SELECT label_id, `groups` FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))}
+
+    def delete_user(self, domain: str, user: str) -> None:
+        self.db.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
+
+
+class MySQLCursorRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t = db.table("consumer_cursors")
+
+    def get(self, domain: str, user: str, consumer: str) -> int:
+        r = self.db.fetch_one(f"SELECT revision FROM {self.t} WHERE account_domain=%s AND user_id=%s AND consumer=%s",
+                              (domain, user, consumer))
+        return int(r["revision"]) if r else 0
+
+    def advance(self, domain: str, user: str, consumer: str, old: int, new: int) -> bool:
+        if new < old:
+            return False
+        if old == 0:
+            try:
+                self.db.execute(f"INSERT INTO {self.t} (account_domain, user_id, consumer, revision) VALUES (%s,%s,%s,%s)",
+                                (domain, user, consumer, new))
+                return True
+            except Exception as e:  # noqa: BLE001  已经有游标了：按条件更新
+                if not is_duplicate(e):
+                    raise
+        return bool(self.db.execute(f"UPDATE {self.t} SET revision=%s WHERE account_domain=%s AND user_id=%s AND "
+                                    f"consumer=%s AND revision=%s", (new, domain, user, consumer, old)))
+
+    def delete_user(self, domain: str, user: str) -> None:
+        self.db.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
+
+
+def _unit_key(domain: str, user: str, memory_type: str, unit: str) -> str:
+    return key_hash(domain, user, memory_type, unit)
+
+
+class MySQLDirtyRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t = db.table("memory_dirty")
+
+    def mark(self, domain: str, user: str, memory_type: str, units: dict[str, int]) -> None:
+        if not units:
+            return
+        shard, now = shard_of(domain, user), now_ms()
+        with self.db.transaction() as tx:
+            for unit, rev in sorted(units.items()):
+                tx.execute(f"INSERT INTO {self.t} (unit_key, account_domain, user_id, memory_type, unit, revision, shard, "
+                           f"updated_ms) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE "
+                           f"revision=GREATEST(revision, VALUES(revision)), "
+                           f"updated_ms=GREATEST(updated_ms + 1, VALUES(updated_ms))",  # 戳严格变大：同一毫秒再标也能看出
+                           (_unit_key(domain, user, memory_type, unit), domain, user, memory_type, unit, rev, shard,
+                            now))
+
+    def get(self, domain: str, user: str, memory_type: str, unit: str) -> int | None:
+        r = self.db.fetch_one(f"SELECT revision FROM {self.t} WHERE unit_key=%s",
+                              (_unit_key(domain, user, memory_type, unit),))
+        return int(r["revision"]) if r else None
+
+    def get_many(self, domain: str, user: str, memory_type: str, units: Sequence[str]) -> dict[str, int]:
+        keys = {_unit_key(domain, user, memory_type, u): u for u in dict.fromkeys(units)}
+        out: dict[str, int] = {}
+        for part in chunks(list(keys)):
+            for r in self.db.fetch_all(f"SELECT unit_key, revision FROM {self.t} WHERE unit_key IN "
+                                       f"({placeholders(len(part))})", tuple(part)):
+                out[keys[r["unit_key"]]] = int(r["revision"])
+        return out
+
+    def stamped(self, domain: str, user: str, memory_type: str, unit: str) -> tuple[int, int] | None:
+        r = self.db.fetch_one(f"SELECT revision, updated_ms FROM {self.t} WHERE unit_key=%s",
+                              (_unit_key(domain, user, memory_type, unit),))
+        return (int(r["revision"]), int(r["updated_ms"])) if r else None
+
+    def clear(self, domain: str, user: str, memory_type: str, unit: str, revision: int,
+              stamp: int | None = None) -> bool:
+        key = _unit_key(domain, user, memory_type, unit)
+        if stamp is None:
+            return bool(self.db.execute(f"DELETE FROM {self.t} WHERE unit_key=%s AND revision=%s", (key, revision)))
+        return bool(self.db.execute(f"DELETE FROM {self.t} WHERE unit_key=%s AND revision=%s AND updated_ms=%s",
+                                    (key, revision, stamp)))
+
+    def stale(self, shard: int, before_ms: int, limit: int) -> list[tuple[str, str, str, str]]:
+        return [(r["account_domain"], r["user_id"], r["memory_type"], r["unit"]) for r in self.db.fetch_all(
+            f"SELECT account_domain, user_id, memory_type, unit FROM {self.t} WHERE shard=%s AND updated_ms < %s "
+            f"LIMIT %s", (shard, before_ms, limit))]
+
+    def delete_user(self, domain: str, user: str) -> None:
+        self.db.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
+
+
+_MEM_COLS = ("memory_id, account_domain, user_id, memory_type, unit, facet, content_template, data, start_ms, end_ms, "
+             "label_id, visibility, sources_total, built_revision, version, created_at, updated_at")
+_N_MEM = len(_MEM_COLS.split(","))  # 插入的占位符个数跟着列走
+
+
+class MySQLMemoryRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t, self.ts, self.tlab = db.table("memories"), db.table("memory_sources"), db.table("permission_labels")
+        self.tv = db.table("memory_versions")
+        self.tss, self.ti = db.table("segment_sources"), db.table("items")
+
+    def _select(self, where: str) -> str:
+        cols = ", ".join(f"m.{c.strip()}" for c in _MEM_COLS.split(","))
+        return (f"SELECT {cols}, l.`groups` AS label_groups FROM {self.t} m LEFT JOIN {self.tlab} l ON "
+                f"l.account_domain=m.account_domain AND l.user_id=m.user_id AND l.label_id=m.label_id WHERE {where}")
+
+    def _load(self, rows: list[dict[str, Any]]) -> list[MemoryRecord]:
+        if not rows:
+            return []
+        srcs: dict[str, list[tuple[str, float]]] = {}
+        d, u = rows[0]["account_domain"], rows[0]["user_id"]
+        ids = [r["memory_id"] for r in rows]
+        for part in chunks(ids):
+            for s in self.db.fetch_all(f"SELECT memory_id, segment_id, weight FROM {self.ts} WHERE memory_id IN "
+                                       f"({placeholders(len(part))}) AND account_domain=%s AND user_id=%s",
+                                       (*part, d, u)):
+                srcs.setdefault(s["memory_id"], []).append((s["segment_id"], float(s["weight"])))
+        return [MemoryRecord(r["memory_id"], r["account_domain"], r["user_id"], r["memory_type"], r["unit"], r["facet"],
+                             r["content_template"] or "", loads(r["data"], {}), from_ms(r["start_ms"]), from_ms(r["end_ms"]),
+                             r["label_id"], _label(r.get("label_groups")),
+                             sorted(srcs.get(r["memory_id"], []), key=lambda x: -x[1]), int(r["built_revision"]),
+                             int(r["version"]), r["created_at"], r["updated_at"]) for r in rows]
+
+    def get(self, domain: str, user: str, memory_type: str, unit: str) -> MemoryRecord | None:
+        rows = self.db.fetch_all(self._select("m.account_domain=%s AND m.user_id=%s AND m.unit=%s AND m.memory_type=%s"),
+                                 (domain, user, unit, memory_type))
+        out = self._load(rows)
+        return out[0] if out else None
+
+    def get_many(self, domain: str, user: str, memory_ids: Sequence[str]) -> list[MemoryRecord]:
+        out = []
+        for part in chunks(list(dict.fromkeys(memory_ids))):
+            out += self._load(self.db.fetch_all(self._select(
+                f"m.account_domain=%s AND m.user_id=%s AND m.memory_id IN ({placeholders(len(part))})"),
+                (domain, user, *part)))
+        return out
+
+    def of_units(self, domain: str, user: str, memory_type: str, units: Sequence[str]) -> list[MemoryRecord]:
+        out = []
+        for part in chunks(list(units)):
+            out += self._load(self.db.fetch_all(self._select(
+                f"m.account_domain=%s AND m.user_id=%s AND m.unit IN ({placeholders(len(part))}) AND m.memory_type=%s"),
+                (domain, user, *part, memory_type)))
+        return out
+
+    def _version(self, tx, m: MemoryRecord, version: int, reason: str) -> None:
+        tx.execute(f"INSERT IGNORE INTO {self.tv} (memory_id, version, account_domain, user_id, memory_type, unit, reason, "
+                   f"built_revision, content_template, data, created_at) VALUES ({placeholders(11)})",
+                   (m.memory_id, version, m.account_domain, m.user_id, m.memory_type, m.unit, reason, m.built_revision,
+                    m.content_template, dumps(m.data), timeutil.iso(timeutil.now())))
+
+    def history(self, domain: str, user: str, memory_id: str) -> list[dict]:
+        return [{**r, "data": loads(r["data"], {}), "content_template": r["content_template"] or ""}
+                for r in self.db.fetch_all(f"SELECT * FROM {self.tv} WHERE memory_id=%s AND account_domain=%s AND user_id=%s "
+                                           f"ORDER BY version", (memory_id, domain, user))]
+
+    def save(self, m: MemoryRecord, reason: str | None = None) -> bool:
+        """条件写入：在一个事务里锁住这一行比较 built_revision，旧结果不会覆盖新结果；内容变了同一事务追加版本历史。"""
+        with self.db.transaction() as tx:
+            # 按主键锁行（memory_id 由 用户 × 类型 × 单元 × 序号 确定）
+            cur = tx.fetch_one(f"SELECT built_revision FROM {self.t} WHERE memory_id=%s FOR UPDATE", (m.memory_id,))
+            if cur is not None and int(cur["built_revision"]) > m.built_revision:
+                return False
+            vals = (m.memory_id, m.account_domain, m.user_id, m.memory_type, m.unit, m.facet, m.content_template,
+                    dumps(m.data), ms(m.start_at), ms(m.end_at), m.label_id, str(m.visibility), len(m.sources),
+                    m.built_revision, m.version, m.created_at, m.updated_at)
+            if cur is None:
+                tx.execute(f"INSERT INTO {self.t} ({_MEM_COLS}) VALUES ({placeholders(_N_MEM)})", vals)
+            else:
+                cols = [c.strip() for c in _MEM_COLS.split(",")][1:]
+                tx.execute(f"UPDATE {self.t} SET {', '.join(f'{c}=%s' for c in cols)} WHERE memory_id=%s",
+                           (*vals[1:], m.memory_id))
+            tx.execute(f"DELETE FROM {self.ts} WHERE memory_id=%s", (m.memory_id,))
+            for sid, w in m.sources:
+                tx.execute(f"INSERT INTO {self.ts} (memory_id, segment_id, account_domain, user_id, weight) VALUES "
+                           f"(%s,%s,%s,%s,%s)", (m.memory_id, sid, m.account_domain, m.user_id, w))
+            if reason:
+                self._version(tx, m, m.version, reason)
+        return True
+
+    def delete(self, domain: str, user: str, memory_type: str, unit: str, built_revision: int) -> bool:
+        with self.db.transaction() as tx:
+            cur = tx.fetch_one(f"SELECT memory_id, built_revision, version FROM {self.t} WHERE account_domain=%s AND "
+                               f"user_id=%s AND unit=%s AND memory_type=%s FOR UPDATE", (domain, user, unit, memory_type))
+            if cur is None or int(cur["built_revision"]) > built_revision:
+                return False
+            tx.execute(f"DELETE FROM {self.t} WHERE memory_id=%s", (cur["memory_id"],))
+            tx.execute(f"DELETE FROM {self.ts} WHERE memory_id=%s", (cur["memory_id"],))
+            gone = MemoryRecord(cur["memory_id"], domain, user, memory_type, unit, "", "", {}, from_ms(0), from_ms(0),
+                                "", None, [], built_revision)
+            self._version(tx, gone, int(cur["version"]) + 1, "deleted")
+        return True
+
+    def by_time(self, domain: str, user: str, memory_type: str, label_ids: Sequence[str], lo, hi,
+                facets: Sequence[str], limit: int, exclude: Sequence[str], order: str = "desc",
+                after: tuple[int, str] | None = None) -> list[MemoryRecord]:
+        if not label_ids:
+            return []
+        desc = order == "desc"
+        where = (f"m.account_domain=%s AND m.user_id=%s AND m.memory_type=%s "
+                 f"AND m.label_id IN ({placeholders(len(label_ids))})")
+        params: list[Any] = [domain, user, memory_type, *label_ids]
+        if facets:
+            where += f" AND m.facet IN ({placeholders(len(facets))})"
+            params += list(facets)
+        if lo is not None:
+            where, params = where + " AND m.end_ms >= %s", params + [ms(lo)]
+        if hi is not None:
+            where, params = where + " AND m.start_ms < %s", params + [ms(hi)]
+        if exclude:
+            where += f" AND m.memory_id NOT IN ({placeholders(len(exclude))})"
+            params += list(exclude)
+        if after is not None:
+            op = "<" if desc else ">"
+            where += f" AND (m.start_ms {op} %s OR (m.start_ms = %s AND m.memory_id {op} %s))"
+            params += [after[0], after[0], after[1]]
+        sort = "DESC" if desc else "ASC"
+        return self._load(self.db.fetch_all(self._select(
+            where + f" ORDER BY m.start_ms {sort}, m.memory_id {sort} LIMIT %s"), tuple(params + [limit])))
+
+    def source_items(self, domain: str, user: str, memory_ids: Sequence[str]) -> list[SourceItem]:
+        out = []
+        for part in chunks(list(memory_ids)):
+            rows = self.db.fetch_all(
+                f"SELECT DISTINCT ms.memory_id, i.item_id, i.owner_app_id, i.kind, i.subtype, i.visibility, i.occurred_at "
+                f"FROM {self.ts} ms JOIN {self.tss} ss ON ss.segment_id=ms.segment_id JOIN {self.ti} i ON "
+                f"i.item_id=ss.item_id WHERE ms.memory_id IN ({placeholders(len(part))}) AND ms.account_domain=%s "
+                f"AND ms.user_id=%s", (*part, domain, user))
+            out += [SourceItem(r["memory_id"], r["item_id"], r["owner_app_id"], r["kind"], r["subtype"], r["visibility"],
+                               r["occurred_at"]) for r in rows]
+        return out
+
+    def using_segments(self, domain: str, user: str, segment_ids: Sequence[str]) -> list[MemoryRecord]:
+        ids: list[str] = []
+        for part in chunks(list(segment_ids)):
+            ids += [r["memory_id"] for r in self.db.fetch_all(
+                f"SELECT DISTINCT memory_id FROM {self.ts} WHERE segment_id IN ({placeholders(len(part))}) "
+                f"AND account_domain=%s AND user_id=%s", (*part, domain, user))]
+        return self.get_many(domain, user, ids)
+
+    def relabel(self, domain: str, user: str, labels: dict[str, tuple[str, Label]]) -> None:
+        with self.db.transaction() as tx:
+            for mid, (lid, lab) in labels.items():
+                tx.execute(f"UPDATE {self.t} SET label_id=%s, visibility=%s WHERE memory_id=%s AND account_domain=%s "
+                           f"AND user_id=%s", (lid, str(lab.visibility), mid, domain, user))
+
+    def delete_user(self, domain: str, user: str) -> None:
+        ids = [r["memory_id"] for r in self.db.fetch_all(
+            f"SELECT memory_id FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))]
+        with self.db.transaction() as tx:
+            for part in chunks(ids):  # 来源表按 memory_id 主键删
+                tx.execute(f"DELETE FROM {self.ts} WHERE memory_id IN ({placeholders(len(part))})", tuple(part))
+                tx.execute(f"DELETE FROM {self.t} WHERE memory_id IN ({placeholders(len(part))})", tuple(part))
+            tx.execute(f"DELETE FROM {self.tv} WHERE account_domain=%s AND user_id=%s", (domain, user))
+

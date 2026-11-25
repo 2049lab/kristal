@@ -5,15 +5,15 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from mem_server.api.access.authorization import ApproveRequest, PermissionPutRequest, TicketGrant, TicketReadRequest
-from mem_server.api.common import Access, Caller
-from mem_server.api.capture.items import ItemsBatchRequest, ReprocessRequest
-from mem_server.api.objects import PermissionTarget
-from mem_server.api.graph.persons import (AssignRequest, MergeRequest, PersonCreateRequest, PersonPatchRequest,
+from kristal.api.access.authorization import ApproveRequest, PermissionPutRequest, TicketGrant, TicketReadRequest
+from kristal.api.common import Access, Caller
+from kristal.api.capture.items import ItemsBatchRequest, ReprocessRequest
+from kristal.api.objects import PermissionTarget
+from kristal.api.graph.persons import (AssignRequest, MergeRequest, PersonCreateRequest, PersonPatchRequest,
                                           RelationCreateRequest)
-from mem_server.application.container import build_services
-from mem_server.application.graph.support import ensure_me
-from mem_server.domain.errors import DomainError
+from kristal.application.container import build_services
+from kristal.application.graph.support import ensure_me
+from kristal.domain.errors import DomainError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,7 +77,7 @@ def test_ticket_once_then_used(svc):
 
 
 def test_third_party_cannot_approve_others(svc):
-    from mem_server.api.objects import AppIn
+    from kristal.api.objects import AppIn
     svc.admin.register_app(AppIn(app_id="partner", name="合作方", owner="o", account_domain="demo",
                                  read_scopes=["media/recording.*"]))
     P = caller("partner")
@@ -199,7 +199,7 @@ def test_thread_defaults_and_consistency(svc):
     res = svc.items.write_batch(REC, ItemsBatchRequest(items=[other, moved, too_long]))["results"]
     assert [r["error"]["error"] for r in res] == ["conflict", "conflict", "schema_invalid"]
     assert res[1]["error"]["details"]["path"] == "$.thread_id"
-    from mem_server.domain.capture.threads import default_thread_id
+    from kristal.domain.capture.threads import default_thread_id
     assert default_thread_id("event", "health.heart_rate", "hr-1", {}) == "auto:health.heart_rate"
     assert default_thread_id("media", "photo", "p1", {"media_type": "image"}) == "auto:photo"
 
@@ -285,7 +285,7 @@ def test_occurred_at_kept_as_written(svc):
 
 def test_delete_filter_time_range_is_instant(svc):
     """删除条件里的 occurred_at 是时刻：按时刻比较，和写入时用的偏移无关；不带时区、倒置的拒收。"""
-    from mem_server.api.capture.items import DataDeleteRequest
+    from kristal.api.capture.items import DataDeleteRequest
     _write_one(svc, _one_of_each_kind()["document"])  # 洛杉矶 11-10 22:30 = 北京 11-11 14:30
     keep = DataDeleteRequest.model_validate({"filter": {"kinds": ["document"], "occurred_at": {
         "from": "2026-11-11T14:31:00+08:00"}}})
@@ -300,14 +300,14 @@ def test_delete_filter_time_range_is_instant(svc):
 
 def test_delete_refused_once_in_observation(svc):
     """进入观察层的原文（segmenting 不是 pending / skipped）不能删，按条件删时跳过（decisions/0003）。"""
-    from mem_server.domain.models import Stage, StageStatus
+    from kristal.domain.models import Stage, StageStatus
     rec = svc.ctx.items.get("demo", "u_alice", "itm_101")
     rec.processing[Stage.SEGMENTING] = StageStatus.RUNNING
     svc.ctx.items.update(rec, rec.version)
     with pytest.raises(DomainError) as e:
         svc.items.delete(REC, "itm_101")
     assert e.value.http_status == 409 and "segment_count" in e.value.details
-    from mem_server.api.capture.items import DataDeleteRequest
+    from kristal.api.capture.items import DataDeleteRequest
     did = svc.items.delete_by_filter(REC, DataDeleteRequest())["deletion_id"]
     st = svc.items.deletion_status(REC, did)
     assert st["skipped"] == 1 and st["deleted"] == 2
@@ -315,7 +315,7 @@ def test_delete_refused_once_in_observation(svc):
 
 def test_delete_refused_when_requeued_item_already_has_segments(svc):
     """重新处理、订正、覆盖后状态回到 pending，但已经成段的原文仍是证据，不能趁这个空档删掉（decisions/0003）。"""
-    from mem_server.domain.models import Stage, StageStatus
+    from kristal.domain.models import Stage, StageStatus
     rec = svc.ctx.items.get("demo", "u_alice", "itm_101")
     rec.processing[Stage.SEGMENTING], rec.observation_id = StageStatus.PENDING, "obs_1"
     svc.ctx.items.update(rec, rec.version)
@@ -328,7 +328,7 @@ def test_delete_refused_when_requeued_item_already_has_segments(svc):
 
 
 def test_identify_runs_in_place_without_pipeline(svc):
-    from mem_server.api.graph.identity import IdentifyRequest
+    from kristal.api.graph.identity import IdentifyRequest
     req = IdentifyRequest.model_validate({"modality": "voice", "subjects": [
         {"key": "spk1", "samples": [{"ref": {"blob_id": "blob_101"}, "range_ms": [0, 4500]}]}]})
     out = svc.identity.identify(REC, req)   # 异步比对，本进程没接生产链路时就地执行
@@ -342,8 +342,8 @@ def test_identify_runs_in_place_without_pipeline(svc):
 
 def test_delete_by_filter_pages_through_items_instead_of_loading_all(svc):
     """按条件删除：按 item_id 分页读这个 app 的原文（不一次读全量），跨页的数据也全部处理到；别的 app 的不碰。"""
-    import mem_server.application.capture.items as items_mod
-    from mem_server.api.capture.items import DataDeleteRequest, ItemsBatchRequest
+    import kristal.application.capture.items as items_mod
+    from kristal.api.capture.items import DataDeleteRequest, ItemsBatchRequest
     old, items_mod.DELETE_PAGE = items_mod.DELETE_PAGE, 2
     calls = []
     real = svc.ctx.items.page_of_owner
@@ -364,13 +364,13 @@ def test_delete_by_filter_pages_through_items_instead_of_loading_all(svc):
 def test_register_external_blob(svc):
     """登记调用方自己的 OSS 对象：触达到才返回 blob_id，不拷贝；同一个 key 去重；服务自己的前缀不许登记；
     删除、注销时不删对方的对象（decisions 见 api.md :register）。"""
-    from mem_server.api.capture.blobs import BlobRegisterRequest as R
+    from kristal.api.capture.blobs import BlobRegisterRequest as R
     store = svc.ctx.blob_storage
     store.external["sayver/a/rec-1.m4a"] = b"abc"
     out = svc.blobs.register(REC, R(key="/sayver/a/rec-1.m4a", mime_type="audio/mp4", name="rec-1.m4a"))
     assert out["status"] == "ready" and out["size"] == 3 and "sha256" not in out
     assert svc.blobs.register(REC, R(key="sayver/a/rec-1.m4a", mime_type="audio/mp4"))["blob_id"] == out["blob_id"]
-    for key, status in (("sayver/a/missing.m4a", 422), ("mem-server/blobs/x", 403), ("sayver/../mem-server/x", 422)):
+    for key, status in (("sayver/a/missing.m4a", 422), ("kristal/blobs/x", 403), ("sayver/../kristal/x", 422)):
         with pytest.raises(DomainError) as e:
             svc.blobs.register(REC, R(key=key, mime_type="audio/mp4"))
         assert e.value.http_status == status, key
@@ -378,6 +378,6 @@ def test_register_external_blob(svc):
     assert store.read(b) == b"abc"
     store.remove(b)
     assert store.external["sayver/a/rec-1.m4a"] == b"abc", "不能删调用方的对象"
-    from mem_server.api.platform.admin import UserDeleteRequest
+    from kristal.api.platform.admin import UserDeleteRequest
     svc.admin.delete_user(UserDeleteRequest(account_domain="demo", user_id="u_alice"))
     assert store.external["sayver/a/rec-1.m4a"] == b"abc" and svc.ctx.blobs.get(out["blob_id"]) is None

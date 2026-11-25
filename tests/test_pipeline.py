@@ -9,15 +9,15 @@ from pathlib import Path
 
 import pytest
 
-from mem_server.api.capture.items import ItemsBatchRequest
-from mem_server.api.common import Caller
-from mem_server.application.container import build_services
-from mem_server.domain import timeutil
-from mem_server.domain.errors import DomainError
-from mem_server.domain.models import Lane
-from mem_server.domain.observation.kinds.common import GapDurationSegmentation
-from mem_server.infrastructure.llm.mock import MockGenerator
-from mem_server.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+from kristal.api.capture.items import ItemsBatchRequest
+from kristal.api.common import Caller
+from kristal.application.container import build_services
+from kristal.domain import timeutil
+from kristal.domain.errors import DomainError
+from kristal.domain.models import Lane
+from kristal.domain.observation.kinds.common import GapDurationSegmentation
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
 
 BEIJING = timezone(timedelta(hours=8))  # 发生时间写成用户当地（北京）的偏移，不用 Z
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,7 +111,7 @@ def test_visibility_tightened_immediately(env):
     [r] = write(svc, recording("rec-b", 0))
     queue.run_until_idle()
     p = rt(svc)
-    from mem_server.api.capture.items import SetVisibilityRequest
+    from kristal.api.capture.items import SetVisibilityRequest
     svc.items.set_visibility(REC, r["item_id"], SetVisibilityRequest(visibility="once"))
     day = p.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-10")
     assert day.label.visibility == "once"  # 不等重新生成：立即收紧
@@ -124,7 +124,7 @@ def test_delete_user_clears_pipeline(env):
     svc, clock, queue, gen = env
     write(svc, recording("rec-c", 0))
     queue.run_until_idle()
-    from mem_server.api.platform.admin import UserDeleteRequest
+    from kristal.api.platform.admin import UserDeleteRequest
     svc.admin.delete_user(UserDeleteRequest(account_domain="demo", user_id="u_alice"))
     p = rt(svc)
     assert p.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-10") is None
@@ -178,7 +178,7 @@ AS = Caller("assistant", "demo", "u_alice", None, "aksk")
 
 
 def ctx_query(svc, caller, **body):
-    from mem_server.api.memory.context import ContextQueryRequest
+    from kristal.api.memory.context import ContextQueryRequest
     return svc.context.query(caller, ContextQueryRequest.model_validate(body))
 
 
@@ -212,12 +212,12 @@ def test_context_withheld_ticket_flow(env):
     assert not pkg["complete"] and pkg["sections"][0]["memories"] == [] and not pkg["sections"][0]["complete"]
     [w] = pkg["withheld"]
     assert (w["owner_app_id"], w["kind"], w["subtype"], w["count"]) == ("recorder", "media", "recording.meeting", 1)
-    from mem_server.api.access.authorization import ApproveRequest, TicketReadRequest
+    from kristal.api.access.authorization import ApproveRequest, TicketReadRequest
     svc.authorization.approve(AS, ApproveRequest.model_validate({"level": "once",
                                                                  "grants": [{"ticket": w["ticket"], "all": True}]}))
     again = svc.authorization.ticket_read(AS, w["ticket"], TicketReadRequest())
     assert again["complete"] and len(again["sections"][0]["memories"]) == 1
-    from mem_server.domain.errors import DomainError
+    from kristal.domain.errors import DomainError
     with pytest.raises(DomainError) as e:  # “仅一次”用完
         svc.authorization.ticket_read(AS, w["ticket"], TicketReadRequest())
     assert e.value.code == "ticket_expired"
@@ -227,7 +227,7 @@ def test_context_recipe_levels_and_segments(env):
     svc, clock, queue, gen = env
     write(svc, recording("rec-r", 0))
     queue.run_until_idle()
-    from mem_server.api.objects import AppProfile
+    from kristal.api.objects import AppProfile
     svc.config.put_profile(REC, AppProfile.model_validate({"context_recipes": {"letter": {
         "include_segments": True, "types": {"life_timeline": {"limit": 5, "params": {"levels": ["month", "year"]}}}}}}))
     pkg = ctx_query(svc, REC, recipe="letter", time_range=WEEK)
@@ -236,7 +236,7 @@ def test_context_recipe_levels_and_segments(env):
     assert pkg["segments"] and "{{" not in pkg["segments"][0]["text"]
     from pydantic import ValidationError
 
-    from mem_server.domain.errors import DomainError
+    from kristal.domain.errors import DomainError
     with pytest.raises(DomainError) as e:
         ctx_query(svc, REC, recipe="nope")
     assert e.value.http_status == 400
@@ -256,8 +256,8 @@ def test_context_without_pipeline_returns_empty_sections():
 def test_sweeper_resubmits_lost_signals(env):
     """巡检：卡住的原文重投 T1、落后的游标重投 T3、超时的脏单元重投 T4；同一分片的租约同时只有一个实例拿到。"""
     svc, clock, queue, gen = env
-    from mem_server.application.pipeline.sweeper import Sweeper
-    from mem_server.infrastructure.memory.pipeline import MemoryLocker
+    from kristal.application.pipeline.sweeper import Sweeper
+    from kristal.infrastructure.memory.pipeline import MemoryLocker
     p = rt(svc)
     [r] = write(svc, recording("rec-s", 0))
     queue.sent.clear()
@@ -296,7 +296,7 @@ def test_sweeper_resubmits_lost_signals(env):
     assert Sweeper(p, Source(), MemoryLocker()).sweep_all()["stuck"] == 1
     # 归事件本来就延迟投递：只有落后的段闭合超过“延迟 + 宽限”才补投；T3 的游标不设门槛
     import time as _t
-    from mem_server.domain import timeutil as _tu
+    from kristal.domain import timeutil as _tu
     assert Source.seen["life_timeline"] is None
     cut = _tu.parse(Source.seen["life_timeline.assign"]).timestamp()
     delay = p.models.get("life_timeline").followups["life_timeline.assign"]
@@ -386,8 +386,8 @@ def test_sweeper_does_not_amplify_a_backlog(env):
     """积压时巡检分不清“便签丢了”和“便签在排队”：在排队的不再补；补过的刷新时间、过一个周期才会再命中；
     补的便签走批量车道；分片租约到期才让出（每个分片全集群一个周期只查一次）。"""
     svc, clock, queue, gen = env
-    from mem_server.application.pipeline.sweeper import Sweeper
-    from mem_server.infrastructure.memory.pipeline import MemoryLocker
+    from kristal.application.pipeline.sweeper import Sweeper
+    from kristal.infrastructure.memory.pipeline import MemoryLocker
     p = rt(svc)
     [r] = write(svc, recording("rec-backlog", 0))  # T1 的便签还在队列里排队
     item = svc.ctx.items.get("demo", "u_alice", r["item_id"])
@@ -454,9 +454,9 @@ def test_write_backpressure_per_user(env):
 
 def test_rate_limited_response_carries_retry_after():
     from fastapi.testclient import TestClient
-    from mem_server.domain.errors import rate_limited
-    from mem_server.starter.config import Settings
-    from mem_server.starter.web.app import create_app
+    from kristal.domain.errors import rate_limited
+    from kristal.starter.config import Settings
+    from kristal.starter.web.app import create_app
     app = create_app(Settings(_env_file=None, mock_data_dir=None))  # 不读本机 .env（里面有真实基建和 KMS 引用）
 
     @app.get("/api/mem/_probe_429")
@@ -470,9 +470,9 @@ def test_rate_limited_response_carries_retry_after():
 
 
 def test_dispatcher_branches():
-    from mem_server.application.pipeline.tasks import Dispatcher, TaskConfig, TaskHandler
-    from mem_server.domain.ports import RateLimited, Task
-    from mem_server.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+    from kristal.application.pipeline.tasks import Dispatcher, TaskConfig, TaskHandler
+    from kristal.domain.ports import RateLimited, Task
+    from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
     clock = ManualClock(START)
     queue = LocalTaskQueue(clock)
     locker = MemoryLocker()
@@ -524,7 +524,7 @@ def test_dispatcher_branches():
 def test_mock_story_end_to_end(env):
     """mock_data/story.json：多文件合段、乱序到达、闲聊、覆盖 → 3 天 + 1 月 + 1 年的叙事，上下文包按时间排列。"""
     svc, clock, queue, gen = env
-    from mem_server.infrastructure.mock.story import load_story
+    from kristal.infrastructure.mock.story import load_story
     story = load_story(ROOT / "mock_data" / "story.json")
     clock.set(datetime(2026, 11, 12, 1, 0, tzinfo=timezone.utc))
     p = rt(svc)
@@ -687,15 +687,15 @@ def test_extension_without_touching_orchestration(env):
 
     from pydantic import BaseModel
 
-    from mem_server.domain import timeutil
-    from mem_server.domain.access.labels import PermissionGroup
-    from mem_server.domain.memory.base import MemoryModel
-    from mem_server.domain.memory.model import BuildInput, InputSegment, MemoryDraft
-    from mem_server.domain.models import Kind
-    from mem_server.domain.observation.kinds.audio import audio_profile
-    from mem_server.domain.observation.kinds.common import TimelineRenderer
-    from mem_server.domain.observation.model import Unit
-    from mem_server.domain.observation.strategies import UnitExtractor
+    from kristal.domain import timeutil
+    from kristal.domain.access.labels import PermissionGroup
+    from kristal.domain.memory.base import MemoryModel
+    from kristal.domain.memory.model import BuildInput, InputSegment, MemoryDraft
+    from kristal.domain.models import Kind
+    from kristal.domain.observation.kinds.audio import audio_profile
+    from kristal.domain.observation.kinds.common import TimelineRenderer
+    from kristal.domain.observation.model import Unit
+    from kristal.domain.observation.strategies import UnitExtractor
 
     class MessageUnits(UnitExtractor):  # 新 kind 只写自己的展开
         def extract(self, item):
@@ -766,9 +766,9 @@ def test_lock_renewed_while_task_runs():
     import threading
     import time as _time
 
-    from mem_server.application.pipeline.tasks import Dispatcher, TaskConfig, TaskHandler
-    from mem_server.domain.ports import Task
-    from mem_server.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+    from kristal.application.pipeline.tasks import Dispatcher, TaskConfig, TaskHandler
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
     locker = MemoryLocker()
     d = Dispatcher(LocalTaskQueue(ManualClock(START)), MemoryDedup(), locker, MemoryCounter(),
                    TaskConfig(lock_ttl=1, renew_every=0.1))  # 续锁间隔远小于 TTL：机器繁忙时也留出余量
@@ -796,7 +796,7 @@ def test_lock_renewed_while_task_runs():
 def test_bulk_import_generates_in_bounded_runs(env):
     """存量导入：一条素材线一次到了 30 段的素材，每次 T2 最多生成 20 段，其余放回尾部立即再排，最终全部生成。"""
     svc, clock, queue, gen = env
-    from mem_server.application.pipeline import segmentation
+    from kristal.application.pipeline import segmentation
     files = [recording(f"bulk-{i}", i * 10, thread="bulk") for i in range(30)]  # 间隔 10 分钟 > GAP：各自一段
     p = rt(svc)
     sizes, commit = [], p.segments.commit
@@ -809,9 +809,9 @@ def test_bulk_import_generates_in_bounded_runs(env):
 
 
 def test_submit_many_batches_and_releases_on_failure():
-    from mem_server.application.pipeline.tasks import Dispatcher
-    from mem_server.domain.ports import Task
-    from mem_server.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+    from kristal.application.pipeline.tasks import Dispatcher
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
     clock = ManualClock(START)
 
     class Recording(LocalTaskQueue):
@@ -840,7 +840,7 @@ def test_submit_many_batches_and_releases_on_failure():
 def test_drill_down_year_month_day_segments(env):
     """逐级下钻：年 → 月 → 日 → Segment，每一级按上一级 beats 里的 ID 取；每一级都有人物速写和关键节点。"""
     svc, clock, queue, gen = env
-    from mem_server.infrastructure.mock.story import load_story
+    from kristal.infrastructure.mock.story import load_story
     story = load_story(ROOT / "mock_data" / "story.json")
     clock.set(datetime(2026, 11, 12, 1, 0, tzinfo=timezone.utc))
     for step in story["steps"]:
@@ -876,17 +876,17 @@ def test_drill_down_year_month_day_segments(env):
 # ---------------- 人生叙事的专属接口 ----------------
 
 def lt_list(svc, caller, **body):
-    from mem_server.api.memory.types.life_timeline import LifeTimelineListRequest
+    from kristal.api.memory.types.life_timeline import LifeTimelineListRequest
     return svc.life_timeline.list(caller, LifeTimelineListRequest.model_validate(body))
 
 
 def lt_get(svc, caller, **body):
-    from mem_server.api.memory.types.life_timeline import LifeTimelineGetRequest
+    from kristal.api.memory.types.life_timeline import LifeTimelineGetRequest
     return svc.life_timeline.get(caller, LifeTimelineGetRequest.model_validate(body))
 
 
 def lt_status(svc, caller, **body):
-    from mem_server.api.memory.types.life_timeline import LifeTimelineStatusRequest
+    from kristal.api.memory.types.life_timeline import LifeTimelineStatusRequest
     return svc.life_timeline.status(caller, LifeTimelineStatusRequest.model_validate(body))
 
 
@@ -957,7 +957,7 @@ def test_life_timeline_withheld_per_page_and_ticket(env):
         if not cursor:
             break
     assert counts == [2, 0]
-    from mem_server.api.access.authorization import ApproveRequest, TicketReadRequest
+    from kristal.api.access.authorization import ApproveRequest, TicketReadRequest
     w = page2["withheld"][0]
     assert (w["subtype"], w["by_visibility"]) == ("recording.call", {"once": 2})
     svc.authorization.approve(AS, ApproveRequest.model_validate({"level": "once",
@@ -975,7 +975,7 @@ def test_life_timeline_get_withheld_and_item_once(env):
     day = lt_get(svc, AS, periods=["2026-11-10"])
     assert day["complete"] and len(day["memories"]) == 1
     # 指定条目 once：用到这条原文的记忆需要确认（配料表本身能读）
-    from mem_server.api.access.authorization import PermissionPutRequest
+    from kristal.api.access.authorization import PermissionPutRequest
     svc.authorization.put_permission(REC, PermissionPutRequest.model_validate({
         "owner_app_id": "recorder", "target": {"item_ids": [r["item_id"]]}, "grantee_app_id": "assistant",
         "level": "once"}))
@@ -1168,8 +1168,8 @@ def test_modified_middle_file_is_recut_in_one_commit(env):
 
 def test_delayed_task_dedup_outlives_the_delay():
     """延迟比去重有效期长时（默认静默期 10 分钟 > 去重 600 秒），在途期间同一个键也不能再投第二条。"""
-    from mem_server.application.pipeline.tasks import Dispatcher, Task, TaskName
-    from mem_server.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+    from kristal.application.pipeline.tasks import Dispatcher, Task, TaskName
+    from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
     ttls, sent = [], []
 
     class Dedup(MemoryDedup):
@@ -1205,8 +1205,8 @@ def test_memory_type_only_marks_units_for_the_materials_it_reads(env):
 
 def test_lane_follows_the_newest_content_not_the_start(env):
     """几个月前开始的会话今天接着聊：原文的 occurred_at 很早，但最后一条消息是刚发的，走实时车道。"""
-    from mem_server.domain import timeutil
-    from mem_server.domain.models import ItemRecord
+    from kristal.domain import timeutil
+    from kristal.domain.models import ItemRecord
     svc, clock, queue, gen = env
     p = rt(svc)
     now = clock.now()
@@ -1227,7 +1227,7 @@ def test_ready_only_waits_for_material_lines_the_memory_reads(env):
     write(svc, recording("ext-open", 0))
     queue.drain()  # 只跑到期的任务：录音的尾部还在等静默期，素材线没闭合
     model = p.models.get("life_timeline")
-    from mem_server.domain.memory.model import UserKey
+    from kristal.domain.memory.model import UserKey
     key = UserKey("demo", "u_alice")
     assert not model.ready(key, "day:2026-11-10", p.reader)
     model.sources = ("event/*",)
@@ -1288,7 +1288,7 @@ def test_backfill_of_old_segments_goes_to_bulk_lane(env):
     sent = []
     orig = queue.send
     queue.send = lambda task, delay_seconds=0: (sent.append(task), orig(task, delay_seconds))[1]
-    from mem_server.application.pipeline.tasks import Task, TaskName
+    from kristal.application.pipeline.tasks import Task, TaskName
     consume = Task(TaskName.CONSUME, {"account_domain": "demo", "user_id": "u_alice", "memory_type": "life_timeline"},
                    "consume:demo:u_alice:life_timeline", Lane.RT, "t")
     p.cursors._c[("demo", "u_alice", "life_timeline")] = 0  # 模拟新记忆类型：游标从 0 开始
@@ -1328,7 +1328,7 @@ def test_memory_index_follows_memories(env):
     queue.run_until_idle()
     assert v.count(day.memory_id) == before  # 重复执行：块数不变
     # 改密级（变严）：配料表立即收紧，索引里的配料表随之更新
-    from mem_server.api.capture.items import SetVisibilityRequest
+    from kristal.api.capture.items import SetVisibilityRequest
     svc.items.set_visibility(REC, r["item_id"], SetVisibilityRequest(visibility="once"))
     queue.run_until_idle()
     day = p.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-10")
@@ -1422,7 +1422,7 @@ def test_context_query_with_question_respects_permissions(env):
     pkg = ctx_query(svc, AS, query="和老朋友骑车去海边", access={"session_id": "s1"})
     assert pkg["sections"][0]["memories"] == [] and not pkg["complete"] and pkg["withheld"][0]["count"] >= 1
     # 票据取回：按 ID 读当时被挡住的，不重跑规划
-    from mem_server.api.access.authorization import ApproveRequest, TicketReadRequest
+    from kristal.api.access.authorization import ApproveRequest, TicketReadRequest
     w = pkg["withheld"][0]
     svc.authorization.approve(AS, ApproveRequest.model_validate({"level": "once",
                                                                  "grants": [{"ticket": w["ticket"], "all": True}]}))
@@ -1438,7 +1438,7 @@ def test_index_text_has_no_names_and_query_uses_type_task(env):
     queue.run_until_idle()
     p = rt(svc)
     day = p.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-10")
-    from mem_server.application.memory.read import index_renderer
+    from kristal.application.memory.read import index_renderer
     texts = p.models.get("life_timeline").chunks(day, index_renderer(p.models, day))
     joined = "".join(texts)
     assert "{{" not in joined and "张三" not in joined and "张总" not in joined
@@ -1500,10 +1500,10 @@ def test_t4_goes_to_heavy_pool_rest_stay_main(env):
 
 def test_lock_busy_resubmit_keeps_pool():
     """锁忙、限速的延迟重投，以及本地失败重投，都留在原来的池（不会掉回 main 挤占秒级任务）。"""
-    from mem_server.application.pipeline.tasks import Dispatcher, TaskHandler
-    from mem_server.domain.models import Pool
-    from mem_server.domain.ports import Task
-    from mem_server.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+    from kristal.application.pipeline.tasks import Dispatcher, TaskHandler
+    from kristal.domain.models import Pool
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
     queue = LocalTaskQueue(ManualClock(START))
     locker = MemoryLocker()
     d = Dispatcher(queue, MemoryDedup(), locker, MemoryCounter())
@@ -1528,12 +1528,12 @@ def test_lock_busy_resubmit_keeps_pool():
 
 
 def test_local_queue_separate_pools_do_not_block_each_other():
-    """本地按池分线程（模拟两组 mem-worker）：heavy 池的任务全卡住时，main 池照常执行。"""
+    """本地按池分线程（模拟两组 kristal-worker）：heavy 池的任务全卡住时，main 池照常执行。"""
     import threading
     import time
-    from mem_server.domain.models import Pool
-    from mem_server.domain.ports import Task
-    from mem_server.infrastructure.tasks.local import SystemClock
+    from kristal.domain.models import Pool
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.tasks.local import SystemClock
     queue = LocalTaskQueue(SystemClock(), autostart=True, poll_seconds=0.05, workers={"main": 1, "heavy": 1})
     gate, done = threading.Event(), []
 

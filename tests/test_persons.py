@@ -13,16 +13,16 @@ from pathlib import Path
 
 import pytest
 
-from mem_server.api.capture.items import ItemsBatchRequest
-from mem_server.api.common import Access, Caller
-from mem_server.api.graph.persons import (AssignRequest, MergeRequest, PersonCreateRequest, PersonPatchRequest,
+from kristal.api.capture.items import ItemsBatchRequest
+from kristal.api.common import Access, Caller
+from kristal.api.graph.persons import (AssignRequest, MergeRequest, PersonCreateRequest, PersonPatchRequest,
                                           RelationCreateRequest, ResolveRequest, SamplesRequest)
-from mem_server.application.container import build_services
-from mem_server.domain.errors import DomainError
-from mem_server.domain.graph.repositories import ProfileSnapshot
-from mem_server.domain.observation.kinds.common import GapDurationSegmentation
-from mem_server.infrastructure.llm.mock import MockGenerator
-from mem_server.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+from kristal.application.container import build_services
+from kristal.domain.errors import DomainError
+from kristal.domain.graph.repositories import ProfileSnapshot
+from kristal.domain.observation.kinds.common import GapDurationSegmentation
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
 
 BEIJING = timezone(timedelta(hours=8))  # 发生时间写成用户当地（北京）的偏移，不用 Z
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,7 +96,7 @@ def test_appearance_voice_and_profile_dimensions(svc):
 def test_anchor_sample_limit(svc):
     p = svc.persons
     pid = p.create(AS, PersonCreateRequest(name="样本多的人"))["person"]["person_id"]
-    from mem_server.domain.models import BlobRecord
+    from kristal.domain.models import BlobRecord
     for i in range(11):
         svc.ctx.blobs.save(BlobRecord(f"blob_face_{i}", "demo", "u_alice", "assistant", "0" * 64, 100, "image/jpeg",
                                       "ready", None, ""))
@@ -112,7 +112,7 @@ def test_anchor_sample_limit(svc):
 def test_sample_register_is_idempotent_and_list_gives_download_url(svc):
     """同一个人、同一种模态、同一个文件重复注册返回原来那条（调用方重试安全）；样本列表只给锚点，上传的文件带下载地址；
     删除只删记录、文件还在；别的用户拿不到。"""
-    from mem_server.domain.models import BlobRecord
+    from kristal.domain.models import BlobRecord
     p = svc.persons
     for bid in ("blob_voice_a", "blob_voice_b"):
         svc.ctx.blobs.save(BlobRecord(bid, "demo", "u_alice", "recorder", "", 4096, "audio/mp4", "ready", None, ""))
@@ -186,7 +186,7 @@ def recording(ext: str, at: datetime = START, segs=None, participants=None):
 
 def stranger(s, pid="p_stranger", name=None, user="u_alice"):
     """服务判断出来、还没确认的人（现在只有身份比对会建）：测试里直接放进人物表，转写里用代号引用他。"""
-    from mem_server.domain.graph.persons import PersonRecord
+    from kristal.domain.graph.persons import PersonRecord
     ts = "2026-11-10T10:00:00+08:00"
     s.ctx.people.repo.insert(PersonRecord(pid, "demo", user, "human", "inferred", ts, ts, name=name, confidence=0.55))
     return pid
@@ -263,7 +263,7 @@ def test_batch_read_attributions_one_query_per_user(svc):
         return orig(d, u, item_ids)
 
     repo.attributions_of_items = counting
-    from mem_server.api.capture.items import ItemsGetRequest
+    from kristal.api.capture.items import ItemsGetRequest
     out = svc.items.get_many(REC, ItemsGetRequest(item_ids=ids))
     assert len(out["items"]) == 5 and all(len(i["attributions"]) == 2 for i in out["items"])
     assert calls == [5]
@@ -353,7 +353,7 @@ def _with(p, **kw):
 
 def test_segment_revived_when_identity_returns_to_a_superseded_one(env):
     """段的身份回到一个已经作废的旧段（说话人改了又改回去）：旧段复活，不能因为 INSERT IGNORE 撞键而丢掉这段。"""
-    from mem_server.domain.observation.repositories import CommitBatch
+    from kristal.domain.observation.repositories import CommitBatch
     s, *_ = env
     rt = s.ctx.pipeline
     s.items.write_batch(REC, ItemsBatchRequest(items=[recording("revive")]))
@@ -422,7 +422,7 @@ def test_merge_without_co_occurrence_rewrites_nothing(env):
     kept = s.persons.merge(AS, wang.person_id, MergeRequest(into_person_id="p_3"))
     queue.run_until_idle()
     assert _understood(gen) == n0 and kept["person_id"] == "p_3" and "王工" in kept["aliases"]
-    from mem_server.api.memory.context import ContextQueryRequest
+    from kristal.api.memory.context import ContextQueryRequest
     pkg = s.context.query(REC, ContextQueryRequest.model_validate({"time_range": {
         "from": "2026-11-09T00:00:00+08:00", "to": "2026-11-12T00:00:00+08:00"}}))
     seg_ids = {x.segment_id for x in _segs(s)}
@@ -516,7 +516,7 @@ def test_unknown_speaker_renamed_everywhere_without_rewrite(env):
     s.persons.patch(AS, unknown, PersonPatchRequest(name="李四"))
     queue.run_until_idle()
     assert _understood(gen) == n0, "改名不重写"
-    from mem_server.api.memory.context import ContextQueryRequest
+    from kristal.api.memory.context import ContextQueryRequest
     pkg = s.context.query(REC, ContextQueryRequest.model_validate({"time_range": {
         "from": "2026-11-09T00:00:00+08:00", "to": "2026-11-12T00:00:00+08:00"}, "include_segments": True}))
     seg_out = pkg["segments"][0] if pkg.get("segments") else None
@@ -526,7 +526,7 @@ def test_unknown_speaker_renamed_everywhere_without_rewrite(env):
 # ---------------- 第 3 步：身份比对 ----------------
 
 def identify_req(subjects, material=None, modality="voice", create_unknown=True):
-    from mem_server.api.graph.identity import IdentifyRequest
+    from kristal.api.graph.identity import IdentifyRequest
     body = {"modality": modality, "subjects": subjects, "create_unknown": create_unknown}
     if material:
         body["material"] = material
@@ -545,7 +545,7 @@ class FixedIdentifier:
         self.decide, self.calls = decide, []
 
     def identify(self, subjects, material, candidates, trace="-"):
-        from mem_server.domain.graph.identify import Verdict
+        from kristal.domain.graph.identify import Verdict
         self.calls.append((subjects, material, candidates))
         return [Verdict(s.key, *self.decide(s, candidates)) for s in subjects]
 
@@ -596,7 +596,7 @@ def test_identify_unknown_is_a_candidate_next_time(svc):
 
 def test_identify_media_budget_and_candidate_order(svc):
     """媒体总数不超过 16 段：对象优先，候选人每人一段；本人排第一，有锚点的在前。"""
-    from mem_server.domain.graph.identify import MEDIA_BUDGET
+    from kristal.domain.graph.identify import MEDIA_BUDGET
     fx = FixedIdentifier(lambda s, c: (None, 0.0))
     svc.ctx.recognition.identifier = fx
     subjects = [{"key": f"s{i}", "samples": [{"ref": {"blob_id": "blob_101"}, "range_ms": [i * 1000, i * 1000 + 900]}] * 3}
@@ -612,7 +612,7 @@ def test_identify_media_budget_and_candidate_order(svc):
 
 def test_identify_isolation(svc):
     """别的用户的文件 403；别的用户的比对单 404；候选人只有自己的人物。"""
-    from mem_server.domain.models import BlobRecord
+    from kristal.domain.models import BlobRecord
     svc.ctx.blobs.save(BlobRecord("blob_bob", "demo", "u_bob", "recorder", "0" * 64, 10, "audio/mp4", "ready", None, ""))
     with pytest.raises(DomainError) as e:
         svc.identity.identify(REC, identify_req([spk("k", 0, 4000, blob="blob_bob")]))
@@ -629,7 +629,7 @@ def test_identify_isolation(svc):
 
 def test_observed_sample_limits(svc):
     """观察样本每种最多 20 个、同一条原文最多 3 段；锚点不动。"""
-    from mem_server.domain.graph.persons import OBSERVED_LIMIT, SampleRecord
+    from kristal.domain.graph.persons import OBSERVED_LIMIT, SampleRecord
     repo = svc.ctx.people.repo
     smp = [SampleRecord(f"smp_o{i}", "p_3", "voice", 0.5 + (i % 5) / 10, f"2026-11-10T00:00:{i:02d}+08:00",
                         {"key": f"k{i}"}, {"item_id": f"itm_{i % 10}", "locator": {}}, "demo", "u_alice", "observed")
@@ -649,7 +649,7 @@ def test_describe_never_overwrites_user_fields(svc):
     rec = svc.ctx.recognition
     p = svc.persons
     pid = p.create(AS, PersonCreateRequest(name="小赵", appearance="用户写的外貌"))["person"]["person_id"]
-    from mem_server.domain.graph.persons import SampleRecord
+    from kristal.domain.graph.persons import SampleRecord
     svc.ctx.people.repo.add_samples([SampleRecord("smp_v", pid, "voice", 0.9, "2026-11-10T00:00:00+08:00",
                                                   {"key": "k"}, None, "demo", "u_alice", "observed")])
     rec.describe("demo", "u_alice", pid)
@@ -661,9 +661,9 @@ def test_describe_never_overwrites_user_fields(svc):
 def test_model_identifier_verification_tiers():
     """复核规则：判给的人领先够 → 保持原判断；领先不够或被反超 → 不给代号（宁可新建，也不把代号给错的人）。
     中档的判断也要复核：中档同样会把代号给出去。"""
-    from mem_server.domain.graph.directory import PersonCard
-    from mem_server.domain.graph.identifiers import ModelIdentifier
-    from mem_server.domain.graph.identify import Candidate, Media, Subject
+    from kristal.domain.graph.directory import PersonCard
+    from kristal.domain.graph.identifiers import ModelIdentifier
+    from kristal.domain.graph.identify import Candidate, Media, Subject
 
     clip = (Media("audio", "http://x/a.wav"),)
     pool = [Candidate(PersonCard("p_zs", "张三"), clip, True), Candidate(PersonCard("p_ls", "李四"), clip, True)]
@@ -712,7 +712,7 @@ def test_identify_unclippable_file_fails_the_ticket(svc):
 
 def test_pipeline_registers_person_tasks():
     """接了生产链路时，人物的耗时任务都有处理器、都在 heavy 池（没注册的任务会被当成未知任务丢掉）。"""
-    from mem_server.domain.models import Pool
+    from kristal.domain.models import Pool
     svc = build_services(ROOT / "mock_data", "http://test", pipeline=True)
     handlers = svc.ctx.pipeline.dispatcher.handlers
     for name in ("person.identify", "person.describe", "person.profile"):
@@ -753,10 +753,10 @@ def test_concurrent_opposite_merges_pick_one_direction(svc):
 def test_identification_weighs_persona_and_context_not_only_voice():
     """认人综合三类证据：复核时模型看得到待识别的人说了什么、素材上下文、每个候选人的人设（身份、画像）；
     候选人没有样本、只靠人设和上下文认出的最多中档；复核的新输出（voice / fit / overall）按 overall 判。"""
-    from mem_server.domain.graph.directory import PersonCard
-    from mem_server.domain.graph.identifiers import ModelIdentifier
-    from mem_server.domain.graph.identify import Candidate, Material, Media, Subject
-    from mem_server.domain.graph.identify_prompts import IDENTIFY, VERIFY
+    from kristal.domain.graph.directory import PersonCard
+    from kristal.domain.graph.identifiers import ModelIdentifier
+    from kristal.domain.graph.identify import Candidate, Material, Media, Subject
+    from kristal.domain.graph.identify_prompts import IDENTIFY, VERIFY
 
     clip = (Media("audio", "http://x/a.wav"),)
     boss = PersonCard("p_zs", "张三", relation_to_user="上级", profile={"core": "带着十来个人的组做检索方案"})
@@ -805,7 +805,7 @@ def test_identification_weighs_persona_and_context_not_only_voice():
 def test_hundred_people_candidates_follow_clues(svc):
     """认识 100 个人时只比 15 个：名字对得上的（名字线索、转写里叫到的）和同一段素材里出现过的排在前面，
     没线索、最近没出现的排不进来。别的用户的人永远不在候选里。"""
-    from mem_server.domain.graph.identify import MAX_CANDIDATES
+    from kristal.domain.graph.identify import MAX_CANDIDATES
     for i in range(100):
         svc.persons.create(AS, PersonCreateRequest(name=f"路人{i:03d}"))
     far = svc.persons.create(AS, PersonCreateRequest(name="周末同学"))["person"]["person_id"]
@@ -831,9 +831,9 @@ def test_hundred_people_candidates_follow_clues(svc):
 def test_verification_runs_in_parallel():
     """几个对象的复核同时做：总耗时约等于最慢的一次，不是相加。"""
     import time as _t
-    from mem_server.domain.graph.directory import PersonCard
-    from mem_server.domain.graph.identifiers import ModelIdentifier
-    from mem_server.domain.graph.identify import Candidate, Media, Subject
+    from kristal.domain.graph.directory import PersonCard
+    from kristal.domain.graph.identifiers import ModelIdentifier
+    from kristal.domain.graph.identify import Candidate, Media, Subject
 
     clip = (Media("audio", "http://x/a.wav"),)
     pool = [Candidate(PersonCard(f"p_{i}", f"人{i}"), clip, True) for i in range(4)]
@@ -872,7 +872,7 @@ def test_recently_seen_stranger_beats_stale_anchored_people(svc):
 
 
 def scene_req(subjects, thread="rec-1", mode="incremental"):
-    from mem_server.api.graph.identity import IdentifyRequest
+    from kristal.api.graph.identity import IdentifyRequest
     return IdentifyRequest.model_validate({"modality": "voice", "subjects": subjects, "thread_id": thread, "mode": mode})
 
 
@@ -923,7 +923,7 @@ def test_scene_retries_undecided_keys_and_follows_merges_and_corrections(svc):
     svc.persons.merge(AS, "p_4", MergeRequest(into_person_id="p_3"))
     assert svc.identity.identify(REC, req(25000))["results"][0]["person_id"] == "p_3"
     # 别的用户：同一个 thread_id 是他自己的场景，什么都沿用不了
-    from mem_server.domain.models import BlobRecord
+    from kristal.domain.models import BlobRecord
     svc.ctx.blobs.save(BlobRecord("blob_b", "demo", "u_bob", "recorder", "0" * 64, 10, "audio/mp4", "ready", None, ""))
     bob = svc.identity.identify(REC_BOB, scene_req([spk("spkA", 0, 4500, blob="blob_b")], thread="rec-9"))
     assert "reused" not in bob["results"][0]
@@ -931,7 +931,7 @@ def test_scene_retries_undecided_keys_and_follows_merges_and_corrections(svc):
 
 def test_correction_updates_the_scene(svc):
     """订正某条原文里 spk1 的说话人：同一个场景后面的文件比对时直接用订正后的人。"""
-    from mem_server.api.capture.items import ItemsBatchRequest
+    from kristal.api.capture.items import ItemsBatchRequest
     svc.ctx.recognition.identifier = FixedIdentifier(lambda s, c: ("p_3", 0.93))
     svc.identity.identify(REC, scene_req([spk("spk1", 0, 4500)], thread="meet-7"))
     item = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
@@ -947,7 +947,7 @@ def test_correction_updates_the_scene(svc):
 
 def test_names_match_by_sound():
     """读音匹配：ASR 常把名字写错（同音字、n/l、平翘舌、前后鼻音），英文名、括号里的本名也算；不同的名字不匹配。"""
-    from mem_server.domain.graph.phonetic import Mentions, readings, sounds_like
+    from kristal.domain.graph.phonetic import Mentions, readings, sounds_like
     assert readings("张三") == {"zhangsan"} and "gelan" in readings("格兰")
     assert {"zengxiaoming", "cengxiaoming"} <= readings("曾小明")          # 多音字
     for heard, names in [("格蓝", ["格兰"]), ("戈兰", ["格兰"]), ("张山", ["张三"]), ("zhangsan", ["张三"]),
@@ -962,7 +962,7 @@ def test_names_match_by_sound():
 def test_write_time_attribution_and_search_by_sound(svc):
     """写入时只有显示名的说话人：服务不按名字、读音归属，也不建人（decisions/0016），哪怕名字和已有的人一模一样。
     人物列表按拼音、听错的写法也能搜到；spoken_names 可以写、读、合并时并过去。"""
-    from mem_server.api.capture.items import ItemsBatchRequest
+    from kristal.api.capture.items import ItemsBatchRequest
     gl = svc.persons.create(AS, PersonCreateRequest(name="格兰", spoken_names=["Gran"]))["person"]
     assert gl["spoken_names"] == ["Gran"]
     people = {p.person_id for p in svc.ctx.people.repo.list("demo", "u_alice")}
@@ -1015,7 +1015,7 @@ def test_patch_with_bad_profile_dimension_changes_nothing(svc):
 def test_hint_identifier_matches_spoken_names(svc):
     """只看线索的比对（模型不可用时的兜底）：调用方给的名字线索是这个人的 spoken_names（英文名、常被听成的写法）
     时也要对得上——写入时归属、候选人排序都认 spoken_names，兜底策略不能例外。"""
-    from mem_server.domain.graph.identifiers import HintIdentifier
+    from kristal.domain.graph.identifiers import HintIdentifier
     gl = svc.persons.create(AS, PersonCreateRequest(name="格兰", spoken_names=["Gran"]))["person"]["person_id"]
     svc.ctx.recognition.identifier = HintIdentifier()
     out = svc.identity.identify(REC, identify_req([spk("spk1", 0, 4500, name="Gran")]))["results"][0]
@@ -1033,7 +1033,7 @@ def _called(name: str, ext: str = "call-1", s3=None):
 
 def _with_identities(s, gen):
     from dataclasses import replace
-    from mem_server.domain.observation.kinds.common import LlmIdentityResolver
+    from kristal.domain.observation.kinds.common import LlmIdentityResolver
     reg = s.ctx.pipeline.profiles
     reg._profiles["audio"] = replace(reg.get("audio"),
                                      identities=LlmIdentityResolver(gen, "observation.identify.audio"))
@@ -1083,8 +1083,8 @@ def test_unknown_speaker_merges_into_known_person_by_pronunciation(env):
 
 def test_identity_guards_and_user_names_are_kept(svc):
     """模型的判断照办，只挡物理上不成立的；用户指定的名字不改，听到的新叫法只追加。"""
-    from mem_server.domain.observation.identities import guard
-    from mem_server.domain.observation.strategies import IdentityVerdict as V
+    from kristal.domain.observation.identities import guard
+    from kristal.domain.observation.strategies import IdentityVerdict as V
     todo, known, present = ["a", "b", "c"], ["k1", "k2"], ["p_here"]
     out = guard([V("a", "k1", "格兰"), V("a", "k2", "别的"), V("x", "k1", "外人"), V("b", "p_here", None),
                  V("c", "zzz", "说话人3")], todo, known, present)

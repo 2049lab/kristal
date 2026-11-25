@@ -1,7 +1,7 @@
-"""核心流程验收：对一个正在运行的 mem-server 按 docs/api.md §0 的全流程逐项调用并核对结果。
+"""核心流程验收：对一个正在运行的 kristal 按 docs/api.md §0 的全流程逐项调用并核对结果。
 
 用法：
-    mem-server &                                   # 先起服务（relaxed 或 strict 都行）
+    kristal &                                   # 先起服务（relaxed 或 strict 都行）
     python scripts/flow_check.py --base http://127.0.0.1:8000/api/mem
 
 每次运行前服务应是刚启动的状态（数据 = mock_data/）。脚本自己签名，所以 strict 模式也能跑。
@@ -23,7 +23,7 @@ import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from mem_server.infrastructure import signing  # noqa: E402
+from kristal.infrastructure import signing  # noqa: E402
 
 KEYS = {"as": ("ak_mock_assistant", "sk_mock_assistant_not_secret"),
         "rec": ("ak_mock_recorder", "sk_mock_recorder_not_secret")}

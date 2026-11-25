@@ -7,23 +7,23 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from mem_server.domain import timeutil
-from mem_server.domain.access.labels import Label, PermissionGroup, VisibleLabels, item_level_blocks, judge_group
-from mem_server.domain.access.reading import Decision, ReadContext
-from mem_server.domain.errors import DomainError
-from mem_server.domain.graph.directory import PersonCard, PersonCodec
-from mem_server.domain.memory.base import RRF
-from mem_server.domain.memory.model import Candidate, MemoryRecord, UserKey
-from mem_server.domain.memory.recipes import resolve, validate_recipes
-from mem_server.domain.memory.registry import MemoryModelRegistry
-from mem_server.domain.memory.types.life_timeline import LifeTimelineModel, heat
-from mem_server.domain.models import App, ItemRecord, PermissionRecord
-from mem_server.domain.observation.kinds.audio import AudioUnits, audio_profile
-from mem_server.domain.observation.kinds.common import GapDurationSegmentation, TieredSummaryBuilder, \
+from kristal.domain import timeutil
+from kristal.domain.access.labels import Label, PermissionGroup, VisibleLabels, item_level_blocks, judge_group
+from kristal.domain.access.reading import Decision, ReadContext
+from kristal.domain.errors import DomainError
+from kristal.domain.graph.directory import PersonCard, PersonCodec
+from kristal.domain.memory.base import RRF
+from kristal.domain.memory.model import Candidate, MemoryRecord, UserKey
+from kristal.domain.memory.recipes import resolve, validate_recipes
+from kristal.domain.memory.registry import MemoryModelRegistry
+from kristal.domain.memory.types.life_timeline import LifeTimelineModel, heat
+from kristal.domain.models import App, ItemRecord, PermissionRecord
+from kristal.domain.observation.kinds.audio import AudioUnits, audio_profile
+from kristal.domain.observation.kinds.common import GapDurationSegmentation, TieredSummaryBuilder, \
     TimelineRenderer, describe_material
-from mem_server.domain.observation.model import Segment, SegmentChange, SegmentDraft, TailState, Unit
-from mem_server.domain.observation.profiles import ProfileRegistry
-from mem_server.infrastructure.llm.mock import MockGenerator
+from kristal.domain.observation.model import Segment, SegmentChange, SegmentDraft, TailState, Unit
+from kristal.domain.observation.profiles import ProfileRegistry
+from kristal.infrastructure.llm.mock import MockGenerator
 
 UTC = timezone.utc
 T0 = datetime(2026, 11, 10, 2, 0, tzinfo=UTC)  # 北京时间 10:00
@@ -105,7 +105,7 @@ def test_segment_local_day_and_open_tail():
     assert segment("a", at, at, offset="+08:00").local_day == date(2026, 11, 11)
     assert segment("b", at, at, offset="-08:00").local_day == date(2026, 11, 10)
     assert segment("c", at, at, offset="+14:00").local_day == date(2026, 11, 11)
-    from mem_server.domain.observation.model import Observation, UnitRef
+    from kristal.domain.observation.model import Observation, UnitRef
     o = Observation("o", "d", "u", "a", "media", "recording.meeting", "t", "audio",
                     pending=[UnitRef("i", 1, "{}")], tail_days=["2026-11-11"])
     assert o.is_open_on(date(2026, 11, 11)) and not o.is_open_on(date(2026, 11, 10))
@@ -117,7 +117,7 @@ def test_segment_local_day_and_open_tail():
 
 def test_conversation_units_use_each_message_offset():
     """会话可能跨时区（坐飞机）：每条消息按它自己的偏移算本地时间；存量数据的 Z 消息用这条会话的偏移。"""
-    from mem_server.domain.observation.kinds.conversation import MessageUnits
+    from kristal.domain.observation.kinds.conversation import MessageUnits
     msgs = [{"id": "m1", "role": "user", "at": "2026-11-10T22:00:00+08:00", "content": [{"type": "text", "text": "登机"}]},
             {"id": "m2", "role": "user", "at": "2026-11-10T07:00:00-08:00", "content": [{"type": "text", "text": "落地"}]},
             {"id": "m3", "role": "user", "at": "2026-11-10T15:30:00Z", "content": [{"type": "text", "text": "存量"}]}]
@@ -385,7 +385,7 @@ def test_life_timeline_ready_waits_only_for_threads_on_that_day():
         def open_threads(self, key, day, consumes=None):
             return sum(1 for o in self.obs if o.is_open_on(day) and (consumes is None or consumes(o.kind, o.subtype)))
 
-    from mem_server.domain.observation.model import Observation, UnitRef
+    from kristal.domain.observation.model import Observation, UnitRef
     rec = Observation("o", "d", "u", "glasses", "media", "recording.meeting", "t", "audio",
                       pending=[UnitRef("i", 1, "{}")], tail_days=["2026-11-11"])
     m, key = LifeTimelineModel(), UserKey("d", "u1")
@@ -400,7 +400,7 @@ def test_life_timeline_ready_waits_only_for_threads_on_that_day():
 
 def test_life_timeline_plan_today_is_users_local_date():
     """问题里的“今天”“昨天”按用户现在所在时区的日期理解：同一刻，北京已是 11-11，洛杉矶还是 11-10。"""
-    from mem_server.domain.memory.base import RecallQuery
+    from kristal.domain.memory.base import RecallQuery
     seen = {}
 
     class Store:
@@ -457,7 +457,7 @@ def test_life_timeline_day_lays_out_parallel_lines():
     """同一个 app 在手机和电脑上同时录音（两条素材线）+ 一条运动记录：先列素材线目录（是什么、来自哪里、怎么读），
     时间线里每段标明属于哪条线、和哪些段同时；同一条线前后相接的段不算同时。"""
     from dataclasses import replace as dc_replace
-    from mem_server.domain.memory.types.life_timeline_prompts import STYLE_DAY
+    from kristal.domain.memory.types.life_timeline_prompts import STYLE_DAY
     seen = {}
 
     class Gen(MockGenerator):
@@ -485,7 +485,7 @@ def test_life_timeline_day_lays_out_parallel_lines():
 
 
 def test_life_timeline_prompt_parse_rejects_bad_output():
-    from mem_server.domain.memory.types.life_timeline_prompts import DAY
+    from kristal.domain.memory.types.life_timeline_prompts import DAY
     payload = {"segments": [{"ref": "c1"}]}
     with pytest.raises(ValueError):
         DAY.parse({"title": "", "narrative": "x"}, payload)
@@ -532,7 +532,7 @@ def test_describe_material_merges_contexts():
 
 def test_understand_v2_topics_are_normalized():
     """理解 v2（internals/life-events.md）：话题清单最多 12 条，取值规整成代码，认不出的退回默认；话题清单可以为空（不因此重试）。"""
-    from mem_server.domain.observation.understanding import UNDERSTAND
+    from kristal.domain.observation.understanding import UNDERSTAND
     raw = {"title": "t", "summary": "s", "scene": "两人在咖啡馆", "mood": "笃定",
            "topics": [{"what": f"话题{i}", "mode": "打算", "whose": "shared", "span": "大半段", "domains": ["钱", "不认识", "钱"],
                        "quote": "原话"} for i in range(15)] + [{"what": ""}]}
@@ -549,9 +549,9 @@ def test_understand_v2_topics_are_normalized():
 
 def test_understander_decodes_topics_and_stores_extra():
     """LlmUnderstander：话题里的短代号解码回长代号；Understanding.extra() 是存进 Segment.understanding 的部分。"""
-    from mem_server.domain.observation.kinds.common import LlmUnderstander
-    from mem_server.domain.observation.model import RenderedSegment, Understanding
-    from mem_server.domain.observation.strategies import UnderstandContext
+    from kristal.domain.observation.kinds.common import LlmUnderstander
+    from kristal.domain.observation.model import RenderedSegment, Understanding
+    from kristal.domain.observation.strategies import UnderstandContext
 
     class Gen:
         def run(self, spec, payload, trace="-"):
@@ -569,13 +569,13 @@ def test_understander_decodes_topics_and_stores_extra():
 
 
 def test_understand_parse_never_cuts_a_person_code():
-    from mem_server.domain.observation.understanding import UNDERSTAND
+    from kristal.domain.observation.understanding import UNDERSTAND
     out = UNDERSTAND.parse({"title": "t", "summary": "a" * 795 + "{{p_0mwap4p3rqxlaeuuuqh}}后面"}, {})
     assert out["summary"].endswith("……") and "{{" not in out["summary"]
 
 
 def test_render_third_person_and_aliases():
-    from mem_server.domain.graph.persons import render
+    from kristal.domain.graph.persons import render
 
     class P:
         def __init__(self, name, confirmed=True, person_type="human"):
@@ -592,7 +592,7 @@ def test_render_third_person_and_aliases():
 
 def test_narrative_style_is_left_to_the_prompt():
     """文风（名词清单、单章序章的长短和引语、主角写法）只由提示词约束，解析时不硬性打回（第 4 版）。"""
-    from mem_server.domain.memory.types.life_timeline_prompts import DAY, YEAR
+    from kristal.domain.memory.types.life_timeline_prompts import DAY, YEAR
     seg = {"ref": "c1", "time": "10:00", "material": "m", "title": "t", "summary": "s"}
     assert DAY.parse({"title": "t", "narrative": "罗梭把接口一页页过：鉴权、换票、文件上传、记忆写入。", "weights": {}},
                      {"segments": [seg]})["narrative"]
@@ -601,8 +601,8 @@ def test_narrative_style_is_left_to_the_prompt():
 
 def test_style_choice_is_validated_and_clamped():
     """立意：写法只能选清单里的；主旨、话题、故事线、段落计划不能缺；定制化要求规整到上限。要素不再必填（decisions/0023）。"""
-    from mem_server.domain.memory.types.life_timeline_prompts import STYLE_DAY
-    from mem_server.domain.memory.types.life_timeline_styles import STYLE_BY_ID, STYLES
+    from kristal.domain.memory.types.life_timeline_prompts import STYLE_DAY
+    from kristal.domain.memory.types.life_timeline_styles import STYLE_BY_ID, STYLES
     payload = {"segments": [{"ref": "c1"}, {"ref": "c2"}]}
     assert "talk" in STYLE_BY_ID
     ok = {"template": "talk",
@@ -623,7 +623,7 @@ def test_style_choice_is_validated_and_clamped():
 
 
 def test_review_pass_edit_rewrite():
-    from mem_server.domain.memory.types.life_timeline_prompts import REVISE, apply_review
+    from kristal.domain.memory.types.life_timeline_prompts import REVISE, apply_review
     text = "{{me}}开了会。会上定了先上线。他很高兴。"
     p = {"draft": {"title": "t", "narrative": text}}
     edit = REVISE.parse({"decision": "edit", "scores": {"重心": 4, "语言": 2},
@@ -638,7 +638,7 @@ def test_review_pass_edit_rewrite():
 
 
 def test_codec_maps_short_names():
-    from mem_server.domain.graph.directory import PersonCodec
+    from kristal.domain.graph.directory import PersonCodec
     codec = PersonCodec(["me", "p_9"], {"p_9": "罗梭(郑成钊)"})
     assert codec.decode("罗梭说完，郑成钊点头") == "{{p_9}}说完，{{p_9}}点头"
     # 转写里的泛称不是名字：人物表里按“身份未知”给，模型才会起身份标签
@@ -648,7 +648,7 @@ def test_codec_maps_short_names():
 
 def test_rollup_keeps_people_from_child_cast():
     """月、年的人物表要有下级配角速写里的人：否则模型照着写的代号会被当成输入里没有的人，变成“某人”。"""
-    from mem_server.domain.memory.types.life_timeline_prompts import MONTH
+    from kristal.domain.memory.types.life_timeline_prompts import MONTH
 
     class Gen:
         def __init__(self):
@@ -685,8 +685,8 @@ def test_heat_is_comparable_between_days_months_years():
 # ---------------- 人生叙事的检索规划与切块 ----------------
 
 def test_life_timeline_plan_parse_and_periods():
-    from mem_server.domain.memory.types.life_timeline import paragraphs, units_of_periods
-    from mem_server.domain.memory.types.life_timeline_plan import parse_plan
+    from kristal.domain.memory.types.life_timeline import paragraphs, units_of_periods
+    from kristal.domain.memory.types.life_timeline_plan import parse_plan
     payload = {"today": "2026-11-12 星期四"}
     out = parse_plan({"periods": ["2026-11", "2026-11-08", "2026-12-01", "2026-13", "bad", "2026-11"],
                       "keywords": ["老朋友", "", "海边", "老朋友"], "levels": ["day", "week"]}, payload)
@@ -703,8 +703,8 @@ def test_life_timeline_plan_parse_and_periods():
 
 def test_life_timeline_chunks_and_rerank_text():
     from datetime import datetime, timezone
-    from mem_server.domain.access.labels import Label
-    from mem_server.domain.memory.model import MemoryRecord
+    from kristal.domain.access.labels import Label
+    from kristal.domain.memory.model import MemoryRecord
     t = datetime(2026, 11, 10, tzinfo=timezone.utc)
     rec = MemoryRecord("mem_1", "d", "u", "life_timeline", "day:2026-11-10", "day",
                        "{{me}} 开了周会，定下检索方案。" * 10 + "\n晚上去海边散步，想起大学时的面包店梦想。" * 3,
@@ -720,9 +720,9 @@ def test_life_timeline_chunks_and_rerank_text():
 def test_life_timeline_chunk_numbers_stable_across_renderers():
     """写索引（名字换成“某人”）和精排（换成真名）在同一份模板上切块：命中的块号指向同一段；长段落不切断人物代号。"""
     from datetime import datetime, timezone
-    from mem_server.domain.access.labels import Label
-    from mem_server.domain.memory.model import MemoryRecord
-    from mem_server.domain.memory.types.life_timeline import paragraphs
+    from kristal.domain.access.labels import Label
+    from kristal.domain.memory.model import MemoryRecord
+    from kristal.domain.memory.types.life_timeline import paragraphs
     t = datetime(2026, 11, 10, tzinfo=timezone.utc)
     body = "\n".join(["{{p_1}} 说话了。" * 4, "海边那天，{{p_1}} 和 {{me}} 聊起面包店。" * 3, "{{p_1}}" * 300])
     rec = MemoryRecord("mem_1", "d", "u", "life_timeline", "day:2026-11-10", "day", body,
@@ -741,10 +741,10 @@ def test_life_timeline_chunk_numbers_stable_across_renderers():
 def test_apply_attributions_codes_and_corrections():
     """说话人以归属表为准：写入时的归属只换代号（段身份不变）；用户订正的才改变段的身份；归属给本人的写成 me。"""
     from datetime import datetime, timezone
-    from mem_server.domain.access.labels import PermissionGroup
-    from mem_server.domain.graph.persons import AttributionRecord
-    from mem_server.domain.graph.reassign import apply_attributions, rewrite_items
-    from mem_server.domain.observation.model import Unit
+    from kristal.domain.access.labels import PermissionGroup
+    from kristal.domain.graph.persons import AttributionRecord
+    from kristal.domain.graph.reassign import apply_attributions, rewrite_items
+    from kristal.domain.observation.model import Unit
     t = datetime(2026, 11, 10, tzinfo=timezone.utc)
     g = PermissionGroup("rec", "media", "recording.meeting", "app")
 

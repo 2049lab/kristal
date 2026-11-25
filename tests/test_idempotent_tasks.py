@@ -3,11 +3,11 @@
 
 from datetime import timedelta
 
-from mem_server.api.graph.persons import PersonCreateRequest
-from mem_server.application.pipeline.tasks import Dispatcher, TaskHandler
-from mem_server.domain.ports import Task
-from mem_server.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
-from mem_server.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+from kristal.api.graph.persons import PersonCreateRequest
+from kristal.application.pipeline.tasks import Dispatcher, TaskHandler
+from kristal.domain.ports import Task
+from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
 
 import test_profiles as tp
 import pytest
@@ -33,8 +33,8 @@ class Counting(TaskHandler):
 @pytest.fixture()
 def bind_env():
     """同 test_speaker_bindings 的 env：内存实现 + 假时钟手动驱动。"""
-    from mem_server.application.container import build_services
-    from mem_server.domain.observation.kinds.common import GapDurationSegmentation
+    from kristal.application.container import build_services
+    from kristal.domain.observation.kinds.common import GapDurationSegmentation
     clock = ManualClock(tp.START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
     gen = tp.Spy()
@@ -88,8 +88,8 @@ def test_profile_task_redelivered_skips_model_but_rewritten_day_runs(monkeypatch
     clock = ManualClock(tp.START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
     gen = tp.Spy()
-    from mem_server.application.container import build_services
-    from mem_server.domain.observation.kinds.common import GapDurationSegmentation
+    from kristal.application.container import build_services
+    from kristal.domain.observation.kinds.common import GapDurationSegmentation
     svc = build_services(tp.ROOT / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
                          segmentation=GapDurationSegmentation(gap=300, max_duration=900, silence=600),
                          debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30)
@@ -121,7 +121,7 @@ def test_resend_only_participants_backfills_thread(bind_env):
     r1, r2 = tp.write(svc, *files)
     settle(svc, clock, queue)
     assert set(speakers(svc, r1["item_id"]).values()) == {zs} == set(speakers(svc, r2["item_id"]).values())
-    from mem_server.domain.observation.model import Observation
+    from kristal.domain.observation.model import Observation
     oid = Observation.id_of("demo", "u_alice", "recorder", "pq")
     before = {s.segment_id for s in active_segments(svc, oid)}
     again = chunk("q2", 3, thread="pq")

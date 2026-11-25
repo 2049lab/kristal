@@ -14,16 +14,16 @@ from pathlib import Path
 
 import pytest
 
-from mem_server.api.capture.items import ItemsBatchRequest
-from mem_server.api.common import Caller
-from mem_server.api.graph.persons import MergeRequest, PersonPatchRequest
-from mem_server.application.container import build_services
-from mem_server.domain.graph import profile as prof
-from mem_server.domain.graph.directory import PersonCard, PersonCodec
-from mem_server.domain.graph.profile_prompts import spec_for
-from mem_server.domain.observation.kinds.common import GapDurationSegmentation
-from mem_server.infrastructure.llm.mock import MockGenerator
-from mem_server.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+from kristal.api.capture.items import ItemsBatchRequest
+from kristal.api.common import Caller
+from kristal.api.graph.persons import MergeRequest, PersonPatchRequest
+from kristal.application.container import build_services
+from kristal.domain.graph import profile as prof
+from kristal.domain.graph.directory import PersonCard, PersonCodec
+from kristal.domain.graph.profile_prompts import spec_for
+from kristal.domain.observation.kinds.common import GapDurationSegmentation
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
 
 BEIJING = timezone(timedelta(hours=8))  # 发生时间写成用户当地（北京）的偏移，不用 Z
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,7 +117,7 @@ def test_prompt_is_top_down_and_material_guide_is_plugged_in():
     me = spec_for(True)
     assert '"with_user"' not in me.system and me.stage == "person.profile.user" and spec_for(False).stage == "person.profile"
     assert s.index('"signs"') < s.index('"core"'), "先底层后上层"
-    from mem_server.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
     guided = spec_for(False, LifeTimelineModel.profile_guide).system
     assert "【这次的材料怎么读】" in guided and "现场记录" in guided and "说起" in guided
     assert guided.index("【这次的材料怎么读】") < guided.index("只输出一个 JSON 对象")
@@ -258,7 +258,7 @@ def test_next_day_narrative_uses_previous_days_profile_and_backfill_uses_none(en
     hist, cur = calls[-2:]
     assert hist["timing"] == {"material_day": "2026-11-05", "base_day": None} and not any(x.get("previous") for x in hist["dims"])
     assert cur["timing"] == {"material_day": "2026-11-05", "base_day": "2026-11-11", "late": True}
-    from mem_server.domain.graph.profile_prompts import spec_for as _spec
+    from kristal.domain.graph.profile_prompts import spec_for as _spec
     text = _spec(False).render(cur)
     assert "更早的 2026-11-05" in text and "不是最近发生的事" in text and "以上一版（2026-11-11）为准" in text
     assert repo(svc).snapshots_at("demo", "u_alice", ["p_3"], "2026-11-11")["p_3"].profile == after.profile
@@ -271,7 +271,7 @@ def test_people_who_barely_spoke_and_passersby_get_no_profile(env):
     queue.run_until_idle()
     assert not repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile and gen.calls.count("person.profile") == 0
     # 没名字、没确认过的人：服务自己不建人（decisions/0016），这里是身份比对建出来、调用方按代号写进转写的
-    from mem_server.domain.graph.persons import PersonRecord
+    from kristal.domain.graph.persons import PersonRecord
     ts = "2026-11-10T10:00:00+08:00"
     repo(svc).insert(PersonRecord("p_passerby", "demo", "u_alice", "human", "inferred", ts, ts, confidence=0.55))
     stranger = (("s9", {"person_id": "p_passerby"}),)
@@ -314,7 +314,7 @@ def test_correction_moves_the_days_signs_with_the_speaker(env):
     item = write(svc, recording("d10", 0, texts=talk("10 日")))[0]["item_id"]
     queue.run_until_idle()
     assert prof.signs_of(repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile)
-    from mem_server.api.graph.persons import AssignRequest
+    from kristal.api.graph.persons import AssignRequest
     svc.persons.assign(AS, AssignRequest(item_id=item, cluster="s1", person_id="p_4"))
     clock.advance(600)
     queue.run_until_idle()
@@ -332,7 +332,7 @@ def test_correction_on_one_day_keeps_other_days_and_redistills(env):
     write(svc, recording("d11", 1, texts=talk("11 日")))
     queue.run_until_idle()
     n = gen.calls.count("person.profile")
-    from mem_server.api.graph.persons import AssignRequest
+    from kristal.api.graph.persons import AssignRequest
     svc.persons.assign(AS, AssignRequest(item_id=item, cluster="s1", person_id="p_4"))
     clock.advance(600)
     queue.run_until_idle()
@@ -363,8 +363,8 @@ def test_another_memory_type_feeds_profiles_without_touching_the_profile_service
     """解耦：新增一种记忆类型，只要实现 profile_requests / profile_material / profile_guide 就能给画像供料，
     画像服务一行不改——它不认识任何记忆类型。两种记忆的信号各记在自己的（类型, 单元）名下，互不覆盖；
     这种记忆的单元没有材料了，只清它自己那一组。"""
-    from mem_server.domain.memory.base import MemoryModel, ProfileMaterial, ProfileRequest
-    import mem_server.application.graph.profiles as profiles_module
+    from kristal.domain.memory.base import MemoryModel, ProfileMaterial, ProfileRequest
+    import kristal.application.graph.profiles as profiles_module
     src = Path(profiles_module.__file__).read_text(encoding="utf-8")
     for word in ("life_timeline", "LifeLevel", "rt.segments", "rt.memories", "content_template"):
         assert word not in src, f"画像服务不认识具体的记忆类型，也不自己去读段和记忆：{word}"
@@ -411,9 +411,9 @@ def test_another_memory_type_feeds_profiles_without_touching_the_profile_service
 
 def test_month_and_year_narratives_do_not_touch_profiles():
     """月、年叙事不触发画像（没有校准这种调用了）；基类默认也不触发。"""
-    from mem_server.domain.memory.base import MemoryModel
-    from mem_server.domain.memory.model import MemoryRecord
-    from mem_server.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.base import MemoryModel
+    from kristal.domain.memory.model import MemoryRecord
+    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
     assert MemoryModel.profile_requests(object(), "x", None) == []  # type: ignore[arg-type]
     rec = MemoryRecord.__new__(MemoryRecord)
     rec.data = {"cast": [{"person_id": "p_3"}]}
@@ -431,7 +431,7 @@ def test_profile_isolation(env):
     before = {p.person_id: p.profile for p in repo(svc).list("demo", "u_alice")}
     snaps = len(repo(svc).snapshots_of("demo", "u_alice", "p_3"))
     assert svc.ctx.person_profiles.run("demo", "u_bob", "p_3", "life_timeline", "day:2026-11-10") is False
-    from mem_server.domain.models import BlobRecord
+    from kristal.domain.models import BlobRecord
     svc.ctx.blobs.save(BlobRecord("blob_201", "demo", "u_bob", "recorder", "0" * 64, 10, "audio/mp4", "ready", None, ""))
     assert write(svc, recording("b1", speakers=(("s1", {"name": "周同事"}),), texts=talk("10 日"), user="u_bob"),
                  caller=REC_BOB)[0]["status"] == "accepted"
@@ -560,14 +560,14 @@ def test_empty_section_skipped_by_model_is_retried_once(env):
 
 def test_items_to_write_are_marked_must_or_optional_in_one_place():
     """“写不写”只在一处说：用户消息里逐项标“必写”（还空着）/“可选”（带上一版）；各节的写法说明里不再出现“不输出”。"""
-    from mem_server.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
     p = {"subject": "{{P1}}", "persons": "", "signs": [], "material": None, "is_user": True,
          "dims": [{"key": "core", "label": "人物内核", "previous": "他在把自己活成……"},
                   {"key": "life_timeline_experience", "label": "人生经历", "previous": None}]}
     text = spec_for(True).render(p)
     assert "- 人物内核（core）：可选。上一版写的是：他在把自己活成……" in text
     assert "- 人生经历（life_timeline_experience）：必写。这一项现在是空的。" in text
-    from mem_server.domain.memory.base import ProfileSubject
+    from kristal.domain.memory.base import ProfileSubject
     for is_user in (True, False):
         for s in LifeTimelineModel().profile_sections(ProfileSubject("p_1", frozenset({"p_1"}), is_user)):
             assert "不输出" not in (s.guide or ""), s.key
@@ -575,7 +575,7 @@ def test_items_to_write_are_marked_must_or_optional_in_one_place():
 
 def test_empty_value_clears_an_inferred_item_but_not_a_locked_one():
     """可选项给空串 = 材料撑不起、还看不出来：模型写的这一项去掉（上一版可能只是一句“目前只看到……”）；用户锁定的不动。"""
-    from mem_server.domain.graph import profile as prof
+    from kristal.domain.graph import profile as prof
 
     old = {"core": {"value": "目前只看到一件事……", "source": "inferred", "updated_at": "t0"},
            "situation": {"value": "在一家公司上班", "source": "user", "locked": True, "updated_at": "t0"}}
@@ -587,7 +587,7 @@ def test_empty_value_clears_an_inferred_item_but_not_a_locked_one():
 def test_mbti_for_everyone_and_needs_all_four_axes():
     """MBTI（data-model MbtiType）：本人、配角都有（配角另加一句判断的是这个配角）；四个维度都判断得出来才写，有一个缺、字母不对、给空串都当“还看不出来”；
     类型名、分组、特点、每个字母的含义由代码查表附上，模型只给 pick 和依据。"""
-    from mem_server.domain.graph import profile as prof
+    from kristal.domain.graph import profile as prof
     assert '"mbti"' in spec_for(True).system and '"mbti"' in spec_for(False).system
     assert "_MBTI_OTHERS" and spec_for(False).system != spec_for(True).system   # 配角另有一段说明（措辞以手调的为准）
     assert "{{me}}" in spec_for(True).system   # 本人画像的称呼规则（措辞以手调的为准）
@@ -611,7 +611,7 @@ def test_mbti_for_everyone_and_needs_all_four_axes():
 
 def test_stress_index_is_a_score_with_a_level():
     """压力指数（data-model）：模型给 0–100 的整数，档位名由代码按锚点换算；0 也是有效分数；不是数、超出范围、空串都不要。"""
-    from mem_server.domain.graph import profile as prof
+    from kristal.domain.graph import profile as prof
     name = {lo: n for lo, _, n, _ in prof.STRESS_LEVELS}   # 档位名以 STRESS_LEVELS 为准（措辞手调）
     assert prof.clean_score(63) == {"score": 63, "level": name[61]} and prof.clean_score("0") == {"score": 0, "level": name[0]}
     assert prof.clean_score({"score": 85, "level": "x"}) == {"score": 85, "level": name[81]}

@@ -11,14 +11,14 @@ import pytest
 from loguru import logger
 from pydantic import SecretStr
 
-from mem_server.api.capture.items import ItemsBatchRequest
-from mem_server.application.container import build_services
-from mem_server.domain.models import Visibility
-from mem_server.domain.observation.kinds.common import GapDurationSegmentation
-from mem_server.infrastructure.llm.mock import MockGenerator
-from mem_server.infrastructure.tasks.local import LocalTaskQueue, ManualClock
-from mem_server.infrastructure.telemetry import langfuse, logs, trace
-from mem_server.starter import log_setup
+from kristal.api.capture.items import ItemsBatchRequest
+from kristal.application.container import build_services
+from kristal.domain.models import Visibility
+from kristal.domain.observation.kinds.common import GapDurationSegmentation
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+from kristal.infrastructure.telemetry import langfuse, logs, trace
+from kristal.starter import log_setup
 
 from test_pipeline import REC, ROOT, START, recording
 
@@ -151,9 +151,9 @@ def test_langfuse_trace_id_follows_xray_trace_id(fake_langfuse):
     start = fake_langfuse.calls[0][1]
     assert start["trace_context"] == {"trace_id": hexid} and start["name"] == "life_timeline.day.write"
     assert start["input"][0]["content"] == "听 https://x/a.wav?X-Amz-Signature=***"
-    assert start["metadata"]["service"] == "mem-server" and start["metadata"]["flow"] == "T4 生成记忆"
-    assert ("trace", {"user_id": "demo:u1", "tags": ["mem-server"],
-                      "metadata": {"service": "mem-server", "xrayTraceId": hexid}}) in fake_langfuse.calls
+    assert start["metadata"]["service"] == "kristal" and start["metadata"]["flow"] == "T4 生成记忆"
+    assert ("trace", {"user_id": "demo:u1", "tags": ["kristal"],
+                      "metadata": {"service": "kristal", "xrayTraceId": hexid}}) in fake_langfuse.calls
     assert ("update", {"output": "写好了", "usage_details": {"input": 10, "output": 5}}) in fake_langfuse.calls
     assert any(k == "update" and v.get("level") == "ERROR" for k, v in fake_langfuse.calls)
     assert sum(k == "end" for k, _ in fake_langfuse.calls) == 2
@@ -183,9 +183,9 @@ def test_whole_pipeline_keeps_the_request_trace_id(records):
 
 def test_merged_signal_says_which_trace_it_joined(records):
     """补法 1（observability.md §1）：同一对象已有一张在途时，后来的请求合并进去；按后来请求的 ID 查，日志写明合并进了哪个 ID。"""
-    from mem_server.application.pipeline.tasks import Dispatcher
-    from mem_server.domain.ports import Task
-    from mem_server.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+    from kristal.application.pipeline.tasks import Dispatcher
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
     dedup = MemoryDedup()
     d = Dispatcher(LocalTaskQueue(ManualClock(START)), dedup, MemoryLocker(), MemoryCounter())
     a, b = "a" * 32, "b" * 32
@@ -204,7 +204,7 @@ def test_merged_signal_says_which_trace_it_joined(records):
 
 def test_redis_dedup_holder_reads_old_marker_as_unknown():
     """升级前写的去重标记值是 "1"：读成未知，不当成链路 ID。"""
-    from mem_server.infrastructure.storage.redis_kv import RedisDedup
+    from kristal.infrastructure.storage.redis_kv import RedisDedup
 
     class FakeClient:
         def __init__(self):
@@ -266,16 +266,16 @@ def test_container_initializes_redinfra_logging_at_startup(monkeypatch, tmp_path
     logger.complete()
     assert calls == ["INFO"]
     assert any(r["extra"]["xrayTraceId"] == "t-first" and "收到请求" in r["message"] for r in seen)
-    assert (tmp_path / "mem-server.log").read_text(encoding="utf-8").count("第一个请求") == 1
+    assert (tmp_path / "kristal.log").read_text(encoding="utf-8").count("第一个请求") == 1
     logger.remove()
 
 
 def test_langfuse_groups_calls_by_task_and_skips_empty_groups(fake_langfuse):
     """一个任务里的模型调用归到同一个 span 下（名字带处理的对象）；第一次调模型才建 span，没调模型的任务不留空组；
     线程池里并行的调用（trace.carry）共用这一组。"""
-    from mem_server.application.pipeline.tasks import Dispatcher, TaskHandler
-    from mem_server.domain.ports import Task
-    from mem_server.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+    from kristal.application.pipeline.tasks import Dispatcher, TaskHandler
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
 
     class Build(TaskHandler):
         name = "memory.build"
@@ -306,15 +306,15 @@ def test_langfuse_groups_calls_by_task_and_skips_empty_groups(fake_langfuse):
     assert ("end", {"name": "T4 生成记忆 · day:2026-11-11"}) in fake_langfuse.calls
     # 组是 trace 的根节点：用户、标签要设在它上面（langfuse 取根节点上的 trace 属性），紧跟在组建好之后
     i = next(n for n, (k, kw) in enumerate(fake_langfuse.calls) if k == "start" and kw["as_type"] == "span")
-    assert fake_langfuse.calls[i + 1] == ("trace", {"user_id": "d:u", "tags": ["mem-server"],
-                                                    "metadata": {"service": "mem-server", "xrayTraceId": tid}})
+    assert fake_langfuse.calls[i + 1] == ("trace", {"user_id": "d:u", "tags": ["kristal"],
+                                                    "metadata": {"service": "kristal", "xrayTraceId": tid}})
 
 
 def test_every_route_logs_full_request_and_response(tmp_path):
     """所有接口都经同一个切面记完整入参出参：业务接口、healthz、文档页（非 JSON 的响应只记大小和 sha256）。"""
     from fastapi.testclient import TestClient
-    from mem_server.starter.config import Settings
-    from mem_server.starter.web.app import create_app
+    from kristal.starter.config import Settings
+    from kristal.starter.web.app import create_app
     s = Settings(log_dir=tmp_path, mock_data_dir=ROOT / "mock_data", _env_file=None)
     c = TestClient(create_app(s), base_url="http://testserver" + s.base_path)  # 会重设 sink，抓日志的 sink 之后再挂
     records: list[dict] = []
@@ -344,7 +344,7 @@ def test_xray_stdout_format_keeps_tag_like_content():
     formatter = pytest.importorskip("redinfra.log.formatter")
     from loguru import logger
 
-    from mem_server.starter.log_setup import xray_safe
+    from kristal.starter.log_setup import xray_safe
 
     buf = io.StringIO()
     hid = logger.add(buf, format=xray_safe(formatter.xray_log_format), colorize=False)

@@ -1,6 +1,6 @@
 # mock 数据：一个能直接看懂的故事
 
-内存存储（默认）下服务启动时加载这里的数据（`MEM_SERVER_MOCK_DATA_DIR` 可以换目录），之后所有读写都在内存里，**重启即恢复成这里的样子**；MySQL 存储下用 `python scripts/seed_mock.py` 写一次。数据全部虚构；AK/SK 是 mock 专用的明文假值，只在本地联调用。
+内存存储（默认）下服务启动时加载这里的数据（`KRISTAL_MOCK_DATA_DIR` 可以换目录），之后所有读写都在内存里，**重启即恢复成这里的样子**；MySQL 存储下用 `python scripts/seed_mock.py` 写一次。数据全部虚构；AK/SK 是 mock 专用的明文假值，只在本地联调用。
 
 最方便的试法：启动服务后打开 <http://127.0.0.1:8000/api/mem/playground>，按流程一步步点。
 
@@ -35,7 +35,7 @@
 
 ## 林小雨的录音：从转写到人生叙事（`story.json`）
 
-人生叙事的故事由现场写入的数据生成（不预置 Segment 和记忆）：`story.json` 是录音 app 对林小雨 11 月 9–11 日随身录音的转写，身份已由业务方对齐（`person_id`）。用 `MEM_SERVER_PIPELINE=local`（或 `mq`）启动后写入，几秒到几分钟（取决于尾部静默期和模型）后就能用 `POST /v1/context:query` 读到每天的叙事。
+人生叙事的故事由现场写入的数据生成（不预置 Segment 和记忆）：`story.json` 是录音 app 对林小雨 11 月 9–11 日随身录音的转写，身份已由业务方对齐（`person_id`）。用 `KRISTAL_PIPELINE=local`（或 `mq`）启动后写入，几秒到几分钟（取决于尾部静默期和模型）后就能用 `POST /v1/context:query` 读到每天的叙事。
 
 | 步骤 | 内容 | 演示什么 |
 |---|---|---|
@@ -46,7 +46,7 @@
 | 周三傍晚 | 和李四散步：楼下的橘猫、想学画画 | 小确幸、对未来的打算 |
 | 周三（修正） | 评审录音的转写被修正后覆盖写入 | 旧段作废、新段生成，当天叙事随之更新 |
 
-单测（`tests/test_pipeline.py`）、SIT 验收（`scripts/sit_e2e.py`）都用这份故事；转换代码在 `src/mem_server/infrastructure/mock/story.py`。
+单测（`tests/test_pipeline.py`）、SIT 验收（`scripts/sit_e2e.py`）都用这份故事；转换代码在 `src/kristal/infrastructure/mock/story.py`。
 
 ### 社交图谱（`u_alice`）
 

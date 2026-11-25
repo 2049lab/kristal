@@ -1,0 +1,256 @@
+"""采集仓储的 MySQL 实现：mem_items、mem_item_blobs、mem_blobs、mem_deletions。"""
+
+from __future__ import annotations
+
+from typing import Any, Sequence
+
+from kristal.domain.capture.repositories import CatalogRow, blob_refs
+from kristal.domain.models import BlobRecord, ItemRecord, Stage, StageStatus
+from kristal.domain.sharding import shard_of
+from kristal.infrastructure.clients.mysql import MySQL
+
+from .common import chunks, dumps, is_duplicate, loads, now_ms, placeholders
+
+_ITEM_COLS = ("item_id, account_domain, user_id, owner_app_id, kind, subtype, external_id, thread_id, schema_version, "
+              "kind_version, type_version, payload, source, context, metadata, visibility, visibility_source, "
+              "occurred_at, created_at, updated_at, version, segmenting_status, observation_id, "
+              "received_version")
+_N_COLS = len(_ITEM_COLS.split(","))  # 插入的占位符个数跟着列走，增删列时不会对不上
+
+
+def _item(r: dict[str, Any]) -> ItemRecord:
+    return ItemRecord(
+        item_id=r["item_id"], account_domain=r["account_domain"], user_id=r["user_id"], owner_app_id=r["owner_app_id"],
+        kind=r["kind"], subtype=r["subtype"], external_id=r["external_id"], schema_version=r["schema_version"],
+        kind_version=r["kind_version"], payload=loads(r["payload"], {}), visibility=r["visibility"],
+        visibility_source=r["visibility_source"], created_at=r["created_at"], updated_at=r["updated_at"],
+        occurred_at=r["occurred_at"], version=int(r["version"]), type_version=r["type_version"],
+        source=loads(r["source"]), context=loads(r["context"]), metadata=loads(r["metadata"]),
+        processing={Stage.SEGMENTING: StageStatus(r["segmenting_status"])},
+        thread_id=r["thread_id"], observation_id=r["observation_id"], received_version=int(r["received_version"]))
+
+
+def _values(rec: ItemRecord) -> tuple:
+    return (rec.item_id, rec.account_domain, rec.user_id, rec.owner_app_id, str(rec.kind), rec.subtype,
+            rec.external_id, rec.thread_id, rec.schema_version, rec.kind_version, rec.type_version, dumps(rec.payload),
+            dumps(rec.source) if rec.source is not None else None,
+            dumps(rec.context) if rec.context is not None else None,
+            dumps(rec.metadata) if rec.metadata is not None else None, str(rec.visibility), str(rec.visibility_source),
+            rec.occurred_at, rec.created_at, rec.updated_at, rec.version,
+            str(rec.processing.get(Stage.SEGMENTING, StageStatus.PENDING)), rec.observation_id, rec.received_version)
+
+
+class MySQLItemRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t = db.table("items")
+        self.tb = db.table("item_blobs")
+
+    def get(self, domain: str, user: str, item_id: str) -> ItemRecord | None:
+        r = self.db.fetch_one(f"SELECT {_ITEM_COLS} FROM {self.t} WHERE item_id=%s AND account_domain=%s AND user_id=%s",
+                              (item_id, domain, user))
+        return _item(r) if r else None
+
+    def get_many(self, domain: str, user: str, item_ids: Sequence[str]) -> dict[str, ItemRecord]:
+        out: dict[str, ItemRecord] = {}
+        ids = list(dict.fromkeys(item_ids))
+        for part in chunks(ids):
+            for r in self.db.fetch_all(f"SELECT {_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s "
+                                       f"AND item_id IN ({placeholders(len(part))})", (domain, user, *part)):
+                out[r["item_id"]] = _item(r)
+        return out
+
+    def find(self, domain: str, user: str, app_id: str, kind: str, external_id: str) -> ItemRecord | None:
+        r = self.db.fetch_one(f"SELECT {_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND "
+                              f"owner_app_id=%s AND kind=%s AND external_id=%s", (domain, user, app_id, kind, external_id))
+        return _item(r) if r else None
+
+    def thread_sibling(self, domain: str, user: str, app_id: str, thread_id: str,
+                       exclude: str | None) -> ItemRecord | None:
+        r = self.db.fetch_one(f"SELECT {_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND "
+                              f"owner_app_id=%s AND thread_id=%s AND item_id<>%s LIMIT 1",
+                              (domain, user, app_id, thread_id, exclude or ""))
+        return _item(r) if r else None
+
+    def _sync_blobs(self, tx, rec: ItemRecord) -> None:
+        tx.execute(f"DELETE FROM {self.tb} WHERE item_id=%s", (rec.item_id,))
+        for bid in blob_refs(rec.payload):
+            tx.execute(f"INSERT IGNORE INTO {self.tb} (account_domain, user_id, blob_id, item_id) VALUES (%s,%s,%s,%s)",
+                       (rec.account_domain, rec.user_id, bid, rec.item_id))
+
+    def insert(self, rec: ItemRecord) -> bool:
+        try:
+            with self.db.transaction() as tx:
+                tx.execute(f"INSERT INTO {self.t} ({_ITEM_COLS}, shard, touched_ms) VALUES "
+                           f"({placeholders(_N_COLS)}, %s, %s)", (*_values(rec), shard_of(rec.account_domain, rec.user_id),
+                                                             now_ms()))
+                self._sync_blobs(tx, rec)
+            return True
+        except Exception as e:  # noqa: BLE001
+            if is_duplicate(e):
+                return False
+            raise
+
+    def update(self, rec: ItemRecord, expected_version: int) -> bool:
+        cols = [c.strip() for c in _ITEM_COLS.split(",")][1:]
+        sets = ", ".join(f"{c}=%s" for c in cols)
+        with self.db.transaction() as tx:
+            n = tx.execute(f"UPDATE {self.t} SET {sets}, touched_ms=%s WHERE item_id=%s AND version=%s",
+                           (*_values(rec)[1:], now_ms(), rec.item_id, expected_version))
+            if n:
+                self._sync_blobs(tx, rec)
+        return bool(n)
+
+    def delete(self, domain: str, user: str, item_id: str) -> None:
+        with self.db.transaction() as tx:
+            tx.execute(f"DELETE FROM {self.t} WHERE item_id=%s AND account_domain=%s AND user_id=%s",
+                       (item_id, domain, user))
+            tx.execute(f"DELETE FROM {self.tb} WHERE item_id=%s", (item_id,))
+
+    def of_user(self, domain: str, user: str, owner_app_id: str | None = None) -> list[ItemRecord]:
+        sql = f"SELECT {_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s"
+        params: tuple = (domain, user)
+        if owner_app_id:
+            sql, params = sql + " AND owner_app_id=%s", params + (owner_app_id,)
+        return [_item(r) for r in self.db.fetch_all(sql + " ORDER BY item_id", params)]
+
+    def page_of_owner(self, domain, user, owner_app_id, after_item_id, limit, kinds=(), external_ids=()):
+        # 走唯一键 uk_external 的前缀 (account_domain, user_id, owner_app_id)，按 item_id 游标翻页
+        sql = f"SELECT {_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND owner_app_id=%s AND item_id>%s"
+        params: tuple = (domain, user, owner_app_id, after_item_id)
+        if kinds:
+            sql, params = sql + f" AND kind IN ({','.join(['%s'] * len(kinds))})", params + tuple(kinds)
+        if external_ids:
+            sql, params = sql + f" AND external_id IN ({','.join(['%s'] * len(external_ids))})", params + tuple(external_ids)
+        return [_item(r) for r in self.db.fetch_all(sql + " ORDER BY item_id LIMIT %s", params + (int(limit),))]
+
+    def referencing_blob(self, domain: str, user: str, blob_id: str) -> list[ItemRecord]:
+        rows = self.db.fetch_all(f"SELECT item_id FROM {self.tb} WHERE account_domain=%s AND user_id=%s AND blob_id=%s",
+                                 (domain, user, blob_id))
+        return list(self.get_many(domain, user, [r["item_id"] for r in rows]).values())
+
+    def catalog(self, domain: str, user: str) -> list[CatalogRow]:
+        # occurred_at 是调用方写的字符串，偏移可能不同（各地用户、出差）：同一偏移的字符串按字典序比较就是按时刻比较，
+        # 所以按偏移（末 6 位）再分一层组取 MIN / MAX，跨偏移的合并交给上层按时刻比较
+        rows = self.db.fetch_all(
+            f"SELECT owner_app_id, kind, subtype, visibility, COUNT(*) AS n, MIN(occurred_at) AS a, MAX(occurred_at) AS b "
+            f"FROM {self.t} WHERE account_domain=%s AND user_id=%s "
+            f"GROUP BY owner_app_id, kind, subtype, visibility, RIGHT(occurred_at, 6) "
+            f"ORDER BY owner_app_id, kind, subtype, visibility", (domain, user))
+        return [CatalogRow(r["owner_app_id"], r["kind"], r["subtype"], r["visibility"], int(r["n"]), r["a"], r["b"])
+                for r in rows]
+
+    def delete_user(self, domain: str, user: str) -> list[str]:
+        ids = [r["item_id"] for r in self.db.fetch_all(
+            f"SELECT item_id FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))]
+        with self.db.transaction() as tx:
+            tx.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
+            tx.execute(f"DELETE FROM {self.tb} WHERE account_domain=%s AND user_id=%s", (domain, user))
+        return ids
+
+    def unreceived(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
+        return [_item(r) for r in self.db.fetch_all(
+            f"SELECT {_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND observation_id=%s "
+            f"AND received_version < version", (domain, user, observation_id))]
+
+    def of_observation(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
+        return [_item(r) for r in self.db.fetch_all(
+            f"SELECT {_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND observation_id=%s",
+            (domain, user, observation_id))]
+
+    def unsettled(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
+        return [_item(r) for r in self.db.fetch_all(
+            f"SELECT {_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND observation_id=%s "
+            f"AND (received_version < version OR segmenting_status=%s)",
+            (domain, user, observation_id, str(StageStatus.RUNNING)))]
+
+    def set_segmenting(self, rec: ItemRecord, status: StageStatus, observation_id: str | None = None) -> bool:
+        # touched_ms 每次都变，所以状态没变（如 skipped → skipped）时受影响行数也是 1，不会被误判成条件不满足
+        n = self.db.execute(
+            f"UPDATE {self.t} SET segmenting_status=%s, observation_id=COALESCE(%s, observation_id), touched_ms=%s "
+            f"WHERE item_id=%s AND version=%s AND segmenting_status=%s",
+            (str(status), observation_id, now_ms(), rec.item_id, rec.version,
+             str(rec.processing.get(Stage.SEGMENTING, StageStatus.PENDING))))
+        if n:
+            rec.processing[Stage.SEGMENTING] = status
+            rec.observation_id = observation_id or rec.observation_id
+        return bool(n)
+
+    def stuck(self, shard: int, before_ms: int, limit: int) -> list[ItemRecord]:
+        """巡检：pending / running 超时没推进的原文（信号可能丢了）。"""
+        rows = self.db.fetch_all(f"SELECT {_ITEM_COLS} FROM {self.t} WHERE shard=%s AND segmenting_status IN "
+                                 f"('pending','running') AND touched_ms < %s LIMIT %s", (shard, before_ms, limit))
+        return [_item(r) for r in rows]
+
+    def touch(self, item_ids: Sequence[str]) -> None:
+        """巡检补发后刷新“最近一次动静”：同一条原文过一个巡检周期才会再命中，每轮的名额也轮到后面的。"""
+        for part in chunks(list(item_ids)):
+            self.db.execute(f"UPDATE {self.t} SET touched_ms=%s WHERE item_id IN ({placeholders(len(part))})",
+                            (now_ms(), *part))
+
+
+class MySQLBlobRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t = db.table("blobs")
+        self._external: bool | None = None
+
+    def supports_external(self) -> bool:
+        """mem_blobs 有没有 external_key 列（DMS 改表之前代码就能上线：没有这列时不启用登记）。"""
+        if self._external is None:
+            self._external = bool(self.db.fetch_all(f"SHOW COLUMNS FROM {self.t} LIKE 'external_key'"))
+        return self._external
+
+    @staticmethod
+    def _blob(r: dict[str, Any]) -> BlobRecord:
+        return BlobRecord(r["blob_id"], r["account_domain"], r["user_id"], r["owner_app_id"], r["sha256"],
+                          int(r["size"]), r["mime_type"], r["status"], r["name"], r["created_at"],
+                          r.get("external_key"))
+
+    def get(self, blob_id: str) -> BlobRecord | None:
+        r = self.db.fetch_one(f"SELECT * FROM {self.t} WHERE blob_id=%s", (blob_id,))
+        return self._blob(r) if r else None
+
+    def find_ready(self, domain: str, user: str, app_id: str, sha256: str) -> BlobRecord | None:
+        r = self.db.fetch_one(f"SELECT * FROM {self.t} WHERE account_domain=%s AND user_id=%s AND owner_app_id=%s "
+                              f"AND sha256=%s AND status='ready' LIMIT 1", (domain, user, app_id, sha256))
+        return self._blob(r) if r else None
+
+    def find_external(self, domain: str, user: str, app_id: str, key: str) -> BlobRecord | None:
+        if not self.supports_external():
+            return None
+        r = self.db.fetch_one(f"SELECT * FROM {self.t} WHERE account_domain=%s AND user_id=%s AND owner_app_id=%s "
+                              f"AND external_key=%s LIMIT 1", (domain, user, app_id, key))
+        return self._blob(r) if r else None
+
+    def save(self, b: BlobRecord) -> None:
+        ext = self.supports_external()
+        cols = "blob_id, account_domain, user_id, owner_app_id, sha256, size, mime_type, status, name, created_at" + \
+            (", external_key" if ext else "")
+        vals = (b.blob_id, b.account_domain, b.user_id, b.owner_app_id, b.sha256, b.size, b.mime_type, b.status, b.name,
+                b.created_at or "") + ((b.external_key,) if ext else ())
+        self.db.execute(f"INSERT INTO {self.t} ({cols}) VALUES ({','.join(['%s'] * len(vals))}) "
+                        f"ON DUPLICATE KEY UPDATE status=VALUES(status)", vals)
+
+    def delete(self, blob_id: str) -> None:
+        self.db.execute(f"DELETE FROM {self.t} WHERE blob_id=%s", (blob_id,))
+
+    def delete_user(self, domain: str, user: str) -> list[BlobRecord]:
+        rows = [self._blob(r) for r in self.db.fetch_all(
+            f"SELECT * FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))]
+        self.db.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
+        return rows
+
+
+class MySQLDeletionRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t = db.table("deletions")
+
+    def save(self, d: dict[str, Any]) -> None:
+        self.db.execute(f"INSERT INTO {self.t} (deletion_id, body, created_ms) VALUES (%s,%s,%s) "
+                        f"ON DUPLICATE KEY UPDATE body=VALUES(body)", (d["deletion_id"], dumps(d), now_ms()))
+
+    def get(self, deletion_id: str) -> dict[str, Any] | None:
+        r = self.db.fetch_one(f"SELECT body FROM {self.t} WHERE deletion_id=%s", (deletion_id,))
+        return loads(r["body"]) if r else None

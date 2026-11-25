@@ -1,0 +1,234 @@
+"""采集仓储的内存实现。"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import threading
+from collections import defaultdict
+from typing import Any, Sequence
+
+from kristal.domain import timeutil
+from kristal.domain.capture.repositories import CatalogRow, blob_refs
+from kristal.domain.models import BlobRecord, ItemRecord, Stage, StageStatus
+
+
+class MemoryItemRepo:
+    def __init__(self) -> None:
+        self._items: dict[str, ItemRecord] = {}
+        self._lock = threading.RLock()
+
+    def _mine(self, domain: str, user: str):
+        return [i for i in self._items.values() if (i.account_domain, i.user_id) == (domain, user)]
+
+    def get(self, domain: str, user: str, item_id: str) -> ItemRecord | None:
+        with self._lock:
+            i = self._items.get(item_id)
+            return copy.deepcopy(i) if i and (i.account_domain, i.user_id) == (domain, user) else None
+
+    def get_many(self, domain: str, user: str, item_ids: Sequence[str]) -> dict[str, ItemRecord]:
+        out = {}
+        for iid in item_ids:
+            rec = self.get(domain, user, iid)
+            if rec:
+                out[iid] = rec
+        return out
+
+    def find(self, domain: str, user: str, app_id: str, kind: str, external_id: str) -> ItemRecord | None:
+        with self._lock:
+            hit = next((i for i in self._mine(domain, user)
+                        if (i.owner_app_id, i.kind, i.external_id) == (app_id, kind, external_id)), None)
+            return copy.deepcopy(hit) if hit else None
+
+    def thread_sibling(self, domain: str, user: str, app_id: str, thread_id: str,
+                       exclude: str | None) -> ItemRecord | None:
+        with self._lock:
+            hit = next((i for i in self._mine(domain, user) if i.owner_app_id == app_id and i.thread_id == thread_id
+                        and i.item_id != exclude), None)
+            return copy.deepcopy(hit) if hit else None
+
+    def insert(self, rec: ItemRecord) -> bool:
+        with self._lock:
+            if self.find(rec.account_domain, rec.user_id, rec.owner_app_id, rec.kind, rec.external_id) is not None:
+                return False
+            self._items[rec.item_id] = copy.deepcopy(rec)
+            return True
+
+    def update(self, rec: ItemRecord, expected_version: int) -> bool:
+        with self._lock:
+            cur = self._items.get(rec.item_id)
+            if cur is None or cur.version != expected_version:
+                return False
+            self._items[rec.item_id] = copy.deepcopy(rec)
+            return True
+
+    def put(self, rec: ItemRecord) -> None:
+        """无条件写入（加载 mock 数据、T2 推进进度用）。"""
+        with self._lock:
+            self._items[rec.item_id] = copy.deepcopy(rec)
+
+    def delete(self, domain: str, user: str, item_id: str) -> None:
+        with self._lock:
+            i = self._items.get(item_id)
+            if i and (i.account_domain, i.user_id) == (domain, user):
+                del self._items[item_id]
+
+    def of_user(self, domain: str, user: str, owner_app_id: str | None = None) -> list[ItemRecord]:
+        with self._lock:
+            return [copy.deepcopy(i) for i in self._mine(domain, user)
+                    if owner_app_id is None or i.owner_app_id == owner_app_id]
+
+    def page_of_owner(self, domain, user, owner_app_id, after_item_id, limit, kinds=(), external_ids=()):
+        with self._lock:
+            rows = sorted((i for i in self._mine(domain, user) if i.owner_app_id == owner_app_id
+                           and i.item_id > after_item_id and (not kinds or i.kind in kinds)
+                           and (not external_ids or i.external_id in external_ids)), key=lambda i: i.item_id)
+            return [copy.deepcopy(i) for i in rows[:limit]]
+
+    def referencing_blob(self, domain: str, user: str, blob_id: str) -> list[ItemRecord]:
+        with self._lock:
+            return [copy.deepcopy(i) for i in self._mine(domain, user) if blob_id in blob_refs(i.payload)]
+
+    def catalog(self, domain: str, user: str) -> list[CatalogRow]:
+        with self._lock:
+            groups: dict[tuple, list[ItemRecord]] = defaultdict(list)
+            for i in self._mine(domain, user):
+                groups[(i.owner_app_id, i.kind, i.subtype, i.visibility)].append(i)
+            return [CatalogRow(o, str(k), s, str(v), len(xs), min((x.occurred_at for x in xs), key=timeutil.ts_key),
+                               max((x.occurred_at for x in xs), key=timeutil.ts_key))
+                    for (o, k, s, v), xs in sorted(groups.items())]
+
+    def delete_user(self, domain: str, user: str) -> list[str]:
+        with self._lock:
+            ids = [i.item_id for i in self._mine(domain, user)]
+            for iid in ids:
+                del self._items[iid]
+            return ids
+
+    def set_segmenting(self, rec: ItemRecord, status: StageStatus, observation_id: str | None = None) -> bool:
+        with self._lock:
+            cur = self._items.get(rec.item_id)
+            if cur is None or cur.version != rec.version or \
+                    cur.processing.get(Stage.SEGMENTING) != rec.processing.get(Stage.SEGMENTING):
+                return False
+            for x in (cur, rec):
+                x.processing[Stage.SEGMENTING] = status
+                x.observation_id = observation_id or x.observation_id
+            return True
+
+    def unreceived(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
+        with self._lock:
+            return [copy.deepcopy(i) for i in self._mine(domain, user)
+                    if i.observation_id == observation_id and i.received_version < i.version]
+
+    def of_observation(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
+        with self._lock:
+            return [copy.deepcopy(i) for i in self._mine(domain, user) if i.observation_id == observation_id]
+
+    def unsettled(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
+        with self._lock:
+            return [copy.deepcopy(i) for i in self._mine(domain, user) if i.observation_id == observation_id and (
+                i.received_version < i.version or i.processing.get(Stage.SEGMENTING) == StageStatus.RUNNING)]
+
+
+class MemoryBlobRepo:
+    def __init__(self) -> None:
+        self._blobs: dict[str, BlobRecord] = {}
+        self._lock = threading.RLock()
+
+    def get(self, blob_id: str) -> BlobRecord | None:
+        with self._lock:
+            b = self._blobs.get(blob_id)
+            return copy.deepcopy(b) if b else None
+
+    def find_ready(self, domain: str, user: str, app_id: str, sha256: str) -> BlobRecord | None:
+        with self._lock:
+            hit = next((b for b in self._blobs.values() if (b.account_domain, b.user_id, b.owner_app_id, b.sha256,
+                                                            b.status) == (domain, user, app_id, sha256, "ready")), None)
+            return copy.deepcopy(hit) if hit else None
+
+    def find_external(self, domain: str, user: str, app_id: str, key: str) -> BlobRecord | None:
+        with self._lock:
+            hit = next((b for b in self._blobs.values() if (b.account_domain, b.user_id, b.owner_app_id,
+                                                            b.external_key) == (domain, user, app_id, key)), None)
+            return copy.deepcopy(hit) if hit else None
+
+    def supports_external(self) -> bool:
+        return True
+
+    def save(self, blob: BlobRecord) -> None:
+        with self._lock:
+            self._blobs[blob.blob_id] = copy.deepcopy(blob)
+
+    def delete(self, blob_id: str) -> None:
+        with self._lock:
+            self._blobs.pop(blob_id, None)
+
+    def delete_user(self, domain: str, user: str) -> list[BlobRecord]:
+        with self._lock:
+            gone = [b for b in self._blobs.values() if (b.account_domain, b.user_id) == (domain, user)]
+            for b in gone:
+                del self._blobs[b.blob_id]
+            return gone
+
+
+class MemoryBlobStorage:
+    """mock OSS：文件内容放在进程内存里，上传、下载地址指向本服务的 /mock-oss/{blob_id}。
+    external 是“调用方自己的对象”（key → 内容），给登记外部对象用；服务自己的前缀是 PREFIX。"""
+
+    PREFIX = "kristal/"
+
+    def __init__(self, public_base_url: str):
+        self.base = public_base_url.rstrip("/")
+        self._data: dict[str, bytes] = {}
+        self.external: dict[str, bytes] = {}
+        self._lock = threading.Lock()
+
+    def upload_url(self, blob: BlobRecord) -> dict[str, Any]:
+        return {"method": "PUT", "url": f"{self.base}/mock-oss/{blob.blob_id}",
+                "headers": {"Content-Type": blob.mime_type}}
+
+    def download_url(self, blob: BlobRecord) -> str:
+        return f"{self.base}/mock-oss/{blob.blob_id}"
+
+    def size_of(self, blob: BlobRecord) -> int | None:
+        data = self.read(blob)
+        return None if data is None else len(data)
+
+    def read(self, blob: BlobRecord) -> bytes | None:
+        with self._lock:
+            return self.external.get(blob.external_key) if blob.external_key else self._data.get(blob.blob_id)
+
+    def sha256_of(self, blob: BlobRecord) -> str | None:
+        data = self.read(blob)
+        return None if data is None else hashlib.sha256(data).hexdigest()
+
+    def write(self, blob: BlobRecord, data: bytes) -> None:
+        with self._lock:
+            self._data[blob.blob_id] = data
+
+    def remove(self, blob: BlobRecord) -> None:
+        if blob.external_key:   # 登记的外部对象归调用方管
+            return
+        with self._lock:
+            self._data.pop(blob.blob_id, None)
+
+    def external_size(self, key: str) -> int | None:
+        with self._lock:
+            data = self.external.get(key)
+        return None if data is None else len(data)
+
+    def protected(self, key: str) -> bool | None:
+        return key.startswith(self.PREFIX)
+
+
+class MemoryDeletionRepo:
+    def __init__(self) -> None:
+        self._d: dict[str, dict[str, Any]] = {}
+
+    def save(self, deletion: dict[str, Any]) -> None:
+        self._d[deletion["deletion_id"]] = copy.deepcopy(deletion)
+
+    def get(self, deletion_id: str) -> dict[str, Any] | None:
+        d = self._d.get(deletion_id)
+        return copy.deepcopy(d) if d else None

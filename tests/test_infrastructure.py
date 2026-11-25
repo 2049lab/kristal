@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from mem_server.infrastructure import signing
-from mem_server.infrastructure.mock.seed import load_seed
-from mem_server.application.container import memory_context
+from kristal.infrastructure import signing
+from kristal.infrastructure.mock.seed import load_seed
+from kristal.application.container import memory_context
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,7 +47,7 @@ def test_seed_missing_dir_is_empty(tmp_path):
 # ---------------- 连接层（全部离线：构造不触网，签名 URL 是本地计算） ----------------
 
 def test_redis_key_prefix_and_escaping(monkeypatch):
-    from mem_server.infrastructure.clients.redis import Redis, make_key
+    from kristal.infrastructure.clients.redis import Redis, make_key
     assert make_key("sit", "ticket", "tk_1") == "sit:mem:ticket:tk_1"
     # 段内的 : 和 % 被转义，不同的段组合拼不出同一个键
     assert make_key("sit", "a:b", "c") != make_key("sit", "a", "b:c")
@@ -61,7 +61,7 @@ def test_redis_key_prefix_and_escaping(monkeypatch):
 
 def test_mysql_table_prefix_and_lazy():
     import pytest
-    from mem_server.infrastructure.clients.mysql import MySQL, blob_of, blob_param
+    from kristal.infrastructure.clients.mysql import MySQL, blob_of, blob_param
     db = MySQL(host="h", port=1, user="u", password="p", database="d")
     assert db.table("items") == "`mem_items`" and db._engine is None  # 构造不建连接池
     for bad in ("Items", "x;drop", "", "1a", "a-b"):
@@ -72,7 +72,7 @@ def test_mysql_table_prefix_and_lazy():
 
 def test_ros_keys_and_presign_offline():
     """签名是本地计算：内网 / 外网两个域名、virtual 寻址、SigV4；key 统一加前缀，拒绝 ..。"""
-    from mem_server.infrastructure.clients.ros import ROS
+    from kristal.infrastructure.clients.ros import ROS
     o = ROS(access_key="ak", secret_key="sk", bucket="bkt", endpoint="ros-cn-sh-prod.devops.xiaohongshu.com",
             public_endpoint="https://ros-cn-sh.xhscloud.com", region="ros-cn-sh", prefix="pc/mem/test")
     assert o.prefix == "pc/mem/test/" and o.object_key("blobs", "/u1/", "b1") == "pc/mem/test/blobs/u1/b1"
@@ -91,7 +91,7 @@ def test_ros_keys_and_presign_offline():
 
 def test_milvus_collection_naming():
     import pytest
-    from mem_server.infrastructure.clients.milvus import Milvus
+    from kristal.infrastructure.clients.milvus import Milvus
     m = Milvus(uri="http://x:1")
     assert m.collection("memories") == "mem_memories" and m._client is None
     with pytest.raises(ValueError):
@@ -99,8 +99,8 @@ def test_milvus_collection_naming():
 
 
 def test_build_infra_disabled_by_default_and_secrets_hidden():
-    from mem_server.starter.config import Settings
-    from mem_server.starter.infra import build_infra
+    from kristal.starter.config import Settings
+    from kristal.starter.infra import build_infra
     off = build_infra(Settings(_env_file=None))
     assert off.enabled() == {"mysql": False, "redis": False, "ros": False, "milvus": False, "mq": False}
     s = Settings(_env_file=None, mysql_host="h", mysql_password="pw-xyz", redis_cluster="c", ros_bucket="b",
@@ -114,20 +114,20 @@ def test_build_infra_disabled_by_default_and_secrets_hidden():
 
 def test_export_platform_env_only_platform_keys(tmp_path, monkeypatch):
     import os
-    from mem_server.starter.infra import export_platform_env
+    from kristal.starter.infra import export_platform_env
     env = tmp_path / ".env"
-    env.write_text("XHS_SERVICE=mem\nEDS_HTTP_HOST=1.2.3.4:1\nXHS_ENV=sit\nMEM_SERVER_PORT=9\n", encoding="utf-8")
+    env.write_text("XHS_SERVICE=mem\nEDS_HTTP_HOST=1.2.3.4:1\nXHS_ENV=sit\nKRISTAL_PORT=9\n", encoding="utf-8")
     monkeypatch.delenv("XHS_SERVICE", raising=False)
     monkeypatch.delenv("EDS_HTTP_HOST", raising=False)
     monkeypatch.setenv("XHS_ENV", "prod")  # 平台已注入的不覆盖
-    monkeypatch.delenv("MEM_SERVER_PORT", raising=False)
+    monkeypatch.delenv("KRISTAL_PORT", raising=False)
     assert sorted(export_platform_env(env)) == ["EDS_HTTP_HOST", "XHS_SERVICE"]
-    assert os.environ["XHS_ENV"] == "prod" and "MEM_SERVER_PORT" not in os.environ
+    assert os.environ["XHS_ENV"] == "prod" and "KRISTAL_PORT" not in os.environ
 
 
 def test_mq_lanes_and_lazy():
     import pytest
-    from mem_server.infrastructure.clients.mq import MQ
+    from kristal.infrastructure.clients.mq import MQ
     topics = {"rt": "t-rt", "bulk": "t-bulk"}
     groups = {"rt": "g-rt", "bulk": "g-bulk"}
     mq = MQ(topics=topics, groups=groups)
@@ -151,9 +151,9 @@ def test_mq_lanes_and_lazy():
 
 def test_mq_task_queue_routes_by_pool_with_fallback():
     """T4（heavy 池）进 heavy-rt / heavy-bulk；没配置 heavy 的 topic 时退回同车道的 rt / bulk，行为和不分池一样。"""
-    from mem_server.domain.models import Lane, Pool
-    from mem_server.domain.ports import Task
-    from mem_server.infrastructure.tasks.mq import MQTaskQueue
+    from kristal.domain.models import Lane, Pool
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.tasks.mq import MQTaskQueue
 
     class FakeMQ:
         def __init__(self, queues):
@@ -199,7 +199,7 @@ def test_stdlib_logging_survives_bad_calls_under_redinfra():
     """redinfra 把 root 设成 level=0 + 不吞异常的 InterceptHandler；Events SDK 里有
     `logging.debug(type(x), x)` 这种写错的调用，不加防护时异常会冒到发送链路，producer 启动失败。"""
     import logging
-    from mem_server.starter import log_setup
+    from kristal.starter import log_setup
 
     class Raising(logging.Handler):
         def emit(self, record):
@@ -222,7 +222,7 @@ def test_stdlib_logging_survives_bad_calls_under_redinfra():
 def test_mq_resets_state_in_forked_child():
     """SDK 在 fork 的子进程里跑 handler：子进程不能沿用父进程复制来的 producer / runner。"""
     import multiprocessing
-    from mem_server.infrastructure.clients.mq import MQ
+    from kristal.infrastructure.clients.mq import MQ
     mq = MQ(topics={"rt": "t-rt", "bulk": "t-bulk"}, groups={"rt": "g-rt", "bulk": "g-bulk"})
     mq._producers["rt"] = object()
     mq._runners.append(object())
@@ -236,7 +236,7 @@ def test_mq_resets_state_in_forked_child():
 
 
 def test_extract_json_takes_first_object():
-    from mem_server.infrastructure.llm.openai_compat import extract_json
+    from kristal.infrastructure.llm.openai_compat import extract_json
     assert extract_json('说明：\n```json\n{"a": 1}\n```') == {"a": 1}
     assert extract_json('{"a": 1}\n{"b": 2}') == {"a": 1}
     with pytest.raises(ValueError):
@@ -270,8 +270,8 @@ _SPEC_KW = dict(system="s", render=lambda p: "u", parse=lambda o, p: o, mock=lam
 
 def test_router_picks_model_by_exact_stage_and_layers_params(tmp_path):
     """阶段精确匹配选模型；优先级 阶段 > 模型 > 提示词；extra_body 逐层合并；base 继承；同连接同模型共用客户端。"""
-    from mem_server.domain.ports import PromptSpec
-    from mem_server.infrastructure.llm.router import ModelRouter
+    from kristal.domain.ports import PromptSpec
+    from kristal.infrastructure.llm.router import ModelRouter
     _FakeClient.made = []
     path = _llm_file(tmp_path, {
         "models": {
@@ -293,14 +293,14 @@ def test_router_picks_model_by_exact_stage_and_layers_params(tmp_path):
     assert len(_FakeClient.made) == 2 and r._clients["big"] is r._clients["big-fast"]  # 同连接同模型：共用并发上限
     assert {c.ep.api_key for c in _FakeClient.made} == {"k1", "k2"}
     assert r.run(spec("a.write"), {}) == {"ok": 1} and r.run(spec("c.mock"), {}) == {"mock": True}
-    from mem_server.infrastructure.llm.openai_compat import Rejected
+    from kristal.infrastructure.llm.openai_compat import Rejected
     with pytest.raises(Rejected):
         r.run(spec("没配的阶段"), {})
 
 
 def test_router_feeds_back_invalid_output(tmp_path):
-    from mem_server.domain.ports import GenerationError, PromptSpec
-    from mem_server.infrastructure.llm.router import ModelRouter
+    from kristal.domain.ports import GenerationError, PromptSpec
+    from kristal.infrastructure.llm.router import ModelRouter
     _FakeClient.made = []
     path = _llm_file(tmp_path, {"models": {"m": {**_EP, "model": "m"}}, "stages": {"x": {"model": "m"}}})
     r = ModelRouter.from_file(path, {"K1": "k"}.get, client_factory=_FakeClient)
@@ -325,13 +325,13 @@ def test_router_feeds_back_invalid_output(tmp_path):
     ({"models": {}, "stages": {}, "extra": 1}, "只能有"),
 ])
 def test_router_rejects_bad_config(tmp_path, cfg, msg):
-    from mem_server.infrastructure.llm.router import LlmConfigError, ModelRouter
+    from kristal.infrastructure.llm.router import LlmConfigError, ModelRouter
     with pytest.raises(LlmConfigError, match=msg):
         ModelRouter.from_file(_llm_file(tmp_path, cfg), {"K1": "k"}.get, client_factory=_FakeClient)
 
 
 def test_router_unused_model_needs_no_key_and_declared_stages_must_be_configured(tmp_path):
-    from mem_server.infrastructure.llm.router import LlmConfigError, ModelRouter
+    from kristal.infrastructure.llm.router import LlmConfigError, ModelRouter
     path = _llm_file(tmp_path, {"models": {"m": {**_EP, "model": "m"}, "spare": {**_EP, "api_key_env": "NONE",
                                                                                  "model": "s"}},
                                 "stages": {"x": {"model": "m"}, "old": {"model": "m"}}})
@@ -343,11 +343,11 @@ def test_router_unused_model_needs_no_key_and_declared_stages_must_be_configured
 
 def test_default_llm_config_covers_every_declared_stage(monkeypatch):
     """随代码提交的 llm.json 覆盖所有规则包、记忆类型声明的阶段；启动时按这些阶段校验，缺了起不来。"""
-    from mem_server.application.container import default_registries
-    from mem_server.domain.memory.types.life_timeline_prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
-    from mem_server.infrastructure.llm.mock import MockGenerator
-    from mem_server.starter.config import Settings
-    from mem_server.starter.runtime import ConfigError, build_generator
+    from kristal.application.container import default_registries
+    from kristal.domain.memory.types.life_timeline_prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
+    from kristal.infrastructure.llm.mock import MockGenerator
+    from kristal.starter.config import Settings
+    from kristal.starter.runtime import ConfigError, build_generator
     profiles, models = default_registries(MockGenerator())
     declared = profiles.stages() | models.stages()
     # 段内认人的两个阶段（observation.identify.*）不再声明：规则包不配这个策略了（decisions/0016）
@@ -355,9 +355,9 @@ def test_default_llm_config_covers_every_declared_stage(monkeypatch):
                         "life_timeline.write", "life_timeline.revise", "life_timeline.plan", "life_timeline.assign",
                         "life_timeline.event", "life_timeline.story", "life_timeline.tidy"}
     assert {s.stage for s in (STYLE_DAY, STYLE_YEAR, DAY, MONTH, REVISE)} <= models.stages()  # 用到的阶段都声明了
-    monkeypatch.setenv("MEM_SERVER_LLM_PROVIDER", "config")
-    monkeypatch.setenv("MEM_SERVER_LLM_API_KEY", "k")   # 所有模型共用一把密钥（gemini 走另一个网关，密钥也是这一把）
-    monkeypatch.delenv("MEM_SERVER_LLM_API_KEY_DEEPSEEK", raising=False)
+    monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "config")
+    monkeypatch.setenv("KRISTAL_LLM_API_KEY", "k")   # 所有模型共用一把密钥（gemini 走另一个网关，密钥也是这一把）
+    monkeypatch.delenv("KRISTAL_LLM_API_KEY_DEEPSEEK", raising=False)
     g = build_generator(Settings(), declared)
     assert g.describe()["observation.understand.audio"] == "gemini-4-neon"   # 链路源头用强模型（2026-11-21 kimi-k3，2026-11-24 换成 gemini-4-neon）
     assert g.describe()["life_timeline.write"] == "gemini-4-argon" and g.describe()["life_timeline.style"] == "kimi-k3"
@@ -371,16 +371,16 @@ def test_default_llm_config_covers_every_declared_stage(monkeypatch):
     assert "thinking" not in body   # kimi 的思考开关不带给 gemini
     with pytest.raises(ConfigError, match="new_type.extract"):
         build_generator(Settings(), declared | {"new_type.extract"})
-    monkeypatch.setenv("MEM_SERVER_LLM_PROVIDER", "maas")
+    monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "maas")
     with pytest.raises(ConfigError):
         build_generator(Settings())
 
 
 def test_worker_lanes_from_config():
     import pytest as _pytest
-    from mem_server.starter.config import Settings
-    from mem_server.starter.runtime import ConfigError
-    from mem_server.starter.worker import worker_lanes
+    from kristal.starter.config import Settings
+    from kristal.starter.runtime import ConfigError
+    from kristal.starter.worker import worker_lanes
     two = dict(_env_file=None, mq_topic_rt="t-rt", mq_topic_bulk="t-bulk")
     four = dict(two, mq_topic_heavy_rt="t-hrt", mq_topic_heavy_bulk="t-hbulk")
     # 留空 = 已配置 topic 的全部：没配 heavy 时和以前一样，配了就四个都消费（只部署一组 worker 也不漏 T4）
@@ -404,7 +404,7 @@ def test_ffmpeg_clipper_audio_image_video(tmp_path):
     import subprocess
     import wave
     import pytest as _pytest
-    from mem_server.infrastructure.graph.media import FfmpegClipper
+    from kristal.infrastructure.graph.media import FfmpegClipper
     if not shutil.which("ffmpeg"):
         _pytest.skip("没有 ffmpeg")
     run = lambda *a: subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *a], check=True)  # noqa: E731
@@ -432,7 +432,7 @@ def test_secret_plain_first_then_kms(monkeypatch):
     """密钥：明文优先，不碰 KMS；没有明文按 KMS 引用读（redkms）；读失败报错但不带明文；ROS 两个 KMS 引用要成对。"""
     import sys
     import types
-    from mem_server.starter import secrets
+    from kristal.starter import secrets
     calls = []
     fake = types.ModuleType("redkms")
     fake.get_secret_value = lambda k: calls.append(k) or {"kms/ak": "AK-FROM-KMS"}.get(k, "")
@@ -443,8 +443,8 @@ def test_secret_plain_first_then_kms(monkeypatch):
     assert secrets.secret("X", "", "") == ""
     with pytest.raises(RuntimeError, match="kms/missing"):
         secrets.secret("X", "", "kms/missing")
-    from mem_server.starter.config import Settings
-    from mem_server.starter.infra import build_infra
+    from kristal.starter.config import Settings
+    from kristal.starter.infra import build_infra
     with pytest.raises(ValueError, match="KMS"):
         build_infra(Settings(_env_file=None, ros_bucket="b", ros_endpoint="e", ros_access_key_kms_key_id="kms/ak"))
     # HCMP 托管的别名：一个 JSON 值里有 AK 和 SK
@@ -463,8 +463,8 @@ def test_secret_plain_first_then_kms(monkeypatch):
 def test_ros_external_size_treats_403_and_404_as_unreadable():
     """登记外部对象：不存在（404）、没权限（403，没有列目录权限时不存在的对象也是 403）都算读不到；其他错误照常抛。"""
     from botocore.exceptions import ClientError
-    from mem_server.infrastructure.clients.ros import ROS
-    from mem_server.infrastructure.storage.ros_blobs import RosBlobStorage
+    from kristal.infrastructure.clients.ros import ROS
+    from kristal.infrastructure.storage.ros_blobs import RosBlobStorage
     ros = ROS(access_key="a", secret_key="b", bucket="bkt", endpoint="e", region="r", prefix="p")
 
     class Fake:
@@ -487,9 +487,9 @@ def test_ros_sha256_streams_and_complete_rejects_mismatch():
     """ROS 上 :complete 要真的校验哈希（流式分块算，不整文件读进内存）；对象不存在为 None。"""
     import hashlib
     from botocore.exceptions import ClientError
-    from mem_server.infrastructure.clients.ros import ROS
-    from mem_server.infrastructure.storage.ros_blobs import RosBlobStorage
-    from mem_server.domain.models import BlobRecord
+    from kristal.infrastructure.clients.ros import ROS
+    from kristal.infrastructure.storage.ros_blobs import RosBlobStorage
+    from kristal.domain.models import BlobRecord
     ros = ROS(access_key="a", secret_key="b", bucket="bkt", endpoint="e", region="r", prefix="p")
     data = b"x" * (3 * (1 << 20) + 5)
 
