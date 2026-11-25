@@ -109,3 +109,22 @@ def test_restart_recovers_work_lost_with_the_in_process_queue(tmp_path):
         while time.time() < deadline and not _days(c, h):
             time.sleep(0.5)
         assert _days(c, h), "重启后没有补回没处理的原文"
+
+
+def test_lease_taken_over_from_a_dead_local_process_without_waiting(tmp_path):
+    """持有租约的本机进程已经不在了（kill -9、崩溃）：不用等租约到期，新进程直接接管；活着的进程照样挡住。"""
+    import os
+    import socket
+
+    from conftest import sqlite_db
+    from kristal.infrastructure.storage.mysql.standalone import SqlLease
+    db = sqlite_db()
+    far = int(time.time() * 1000) + 600_000
+    db.execute(f"INSERT INTO {db.table('leases')} (name, holder, expires_ms) VALUES (%s,%s,%s)",
+               ("standalone", f"{socket.gethostname()}-999999-dead0000", far))
+    assert SqlLease(db).try_acquire()
+    db.execute(f"UPDATE {db.table('leases')} SET holder=%s, expires_ms=%s WHERE name='standalone'",
+               (f"{socket.gethostname()}-{os.getpid()}-alive000", far))
+    assert not SqlLease(db).try_acquire()
+    db.execute(f"UPDATE {db.table('leases')} SET holder=%s WHERE name='standalone'", ("elsewhere-999999-x", ))
+    assert not SqlLease(db).try_acquire()    # 别的机器上的进程：看不到它死没死，只能等到期

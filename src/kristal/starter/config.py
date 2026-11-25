@@ -111,8 +111,10 @@ class Settings(BaseSettings):
     sqlite_path: str = ""          # 留空 = {data_dir}/kristal.db
     db_auto_schema: bool = True    # 启动时自动建表（CREATE TABLE IF NOT EXISTS，已有的表不动）
     lease_ttl_seconds: float = 30  # 单实例租约：持有进程每 1/3 时间续一次，进程没了这么久之后别的进程才能接管【初值】
-    local_workers_main: int = 1    # 进程内队列的线程数：切段、理解这类快任务
-    local_workers_heavy: int = 1   # 进程内队列的线程数：写叙事这类调大模型的慢任务
+    local_workers_main: int = 2    # 进程内队列的线程数：切段、理解这类快任务【初值】
+    # 写叙事、事件、汇总、画像这类调大模型的慢任务：几乎都在等模型，多开几个线程让不同的日子、事件并行写；
+    # 同一个对象的互斥靠分发层的锁，每个模型的并发上限在模型配置里（concurrency）【初值】
+    local_workers_heavy: int = 4
     # redis 队列：处理它的进程没了、超过这么久没确认的任务重新入队；要大于最长的任务时长（T4 可达十几分钟）【初值】
     queue_claim_idle_seconds: float = 1800
     pipeline_gap_seconds: float = 300        # 切段：相邻单元间隔超过它硬切【初值】

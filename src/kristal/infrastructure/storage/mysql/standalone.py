@@ -105,11 +105,30 @@ class SqlLease:
     def current(self) -> dict[str, Any] | None:
         return self.db.fetch_one(f"SELECT holder, expires_ms FROM {self.t} WHERE name=%s", (self.name,))
 
+    @staticmethod
+    def _dead_local(holder: str) -> bool:
+        """持有者是本机上已经不存在的进程（被 kill -9、崩溃）：不用等租约到期，马上接管。"""
+        host_pid, _, _ = holder.rpartition("-")    # 持有者写的是 主机-进程号-随机串，主机名里也可能有 -
+        host, _, pid_text = host_pid.rpartition("-")
+        try:
+            pid = int(pid_text)
+        except ValueError:
+            return False
+        if host != socket.gethostname():
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:   # 进程在，只是不是本用户的
+            return False
+        return False
+
     def try_acquire(self) -> bool:
         now = now_ms()
         with self.db.transaction() as tx:
             row = tx.fetch_one(f"SELECT holder, expires_ms FROM {self.t} WHERE name=%s FOR UPDATE", (self.name,))
-            if row and row["holder"] != self.holder and int(row["expires_ms"]) >= now:
+            if row and row["holder"] != self.holder and int(row["expires_ms"]) >= now and not self._dead_local(row["holder"]):
                 return False
             if row:
                 tx.execute(f"UPDATE {self.t} SET holder=%s, expires_ms=%s WHERE name=%s",
