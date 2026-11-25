@@ -341,23 +341,23 @@ def test_speaker_bindings_round_trip_overwrite_and_isolation(env):
     repo, d, (ua, ub) = env
 
     def b(u, thread, cluster, pid, declared=True, version=1):
-        return SpeakerBinding(binding_key(d, u, "sayver", thread, cluster), d, u, "sayver", thread, cluster, pid,
+        return SpeakerBinding(binding_key(d, u, "wearable", thread, cluster), d, u, "wearable", thread, cluster, pid,
                               declared, "itm_1", version, 1000, 1000 + version, 5000 + version, 7000 + version)
 
     repo.put_bindings([b(ua, "rec-1", "spk1", "p_1"), b(ua, "rec-1", "spk2", None, False), b(ua, "rec-2", "spk1", "p_9"),
                        b(ub, "rec-1", "spk1", "p_5")])
-    got = repo.bindings_of_thread(d, ua, "sayver", "rec-1")
+    got = repo.bindings_of_thread(d, ua, "wearable", "rec-1")
     assert {c: (x.person_id, x.declared, x.version) for c, x in got.items()} == \
         {"spk1": ("p_1", True, 1), "spk2": (None, False, 1)}
     repo.put_bindings([b(ua, "rec-1", "spk1", None, version=2), b(ua, "rec-1", "spk2", "p_2", version=2)])
-    got = repo.bindings_of_thread(d, ua, "sayver", "rec-1")
+    got = repo.bindings_of_thread(d, ua, "wearable", "rec-1")
     assert {c: (x.person_id, x.declared, x.version) for c, x in got.items()} == \
         {"spk1": (None, True, 2), "spk2": ("p_2", True, 2)}
     assert got["spk1"].created_ms == 1000 and got["spk1"].updated_ms == 1002
     assert (got["spk1"].declared_ms, got["spk1"].written_ms) == (5002, 7002)
-    assert repo.bindings_of_thread(d, ub, "sayver", "rec-1")["spk1"].person_id == "p_5"
+    assert repo.bindings_of_thread(d, ub, "wearable", "rec-1")["spk1"].person_id == "p_5"
     assert repo.bindings_of_thread(d, ua, "other-app", "rec-1") == {}
     repo.delete_user(d, ua)
-    assert repo.bindings_of_thread(d, ua, "sayver", "rec-1") == {}
-    assert repo.bindings_of_thread(d, ub, "sayver", "rec-1")
+    assert repo.bindings_of_thread(d, ua, "wearable", "rec-1") == {}
+    assert repo.bindings_of_thread(d, ub, "wearable", "rec-1")
 

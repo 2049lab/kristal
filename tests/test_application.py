@@ -366,18 +366,18 @@ def test_register_external_blob(svc):
     删除、注销时不删对方的对象（decisions 见 api.md :register）。"""
     from kristal.api.capture.blobs import BlobRegisterRequest as R
     store = svc.ctx.blob_storage
-    store.external["sayver/a/rec-1.m4a"] = b"abc"
-    out = svc.blobs.register(REC, R(key="/sayver/a/rec-1.m4a", mime_type="audio/mp4", name="rec-1.m4a"))
+    store.external["wearable/a/rec-1.m4a"] = b"abc"
+    out = svc.blobs.register(REC, R(key="/wearable/a/rec-1.m4a", mime_type="audio/mp4", name="rec-1.m4a"))
     assert out["status"] == "ready" and out["size"] == 3 and "sha256" not in out
-    assert svc.blobs.register(REC, R(key="sayver/a/rec-1.m4a", mime_type="audio/mp4"))["blob_id"] == out["blob_id"]
-    for key, status in (("sayver/a/missing.m4a", 422), ("kristal/blobs/x", 403), ("sayver/../kristal/x", 422)):
+    assert svc.blobs.register(REC, R(key="wearable/a/rec-1.m4a", mime_type="audio/mp4"))["blob_id"] == out["blob_id"]
+    for key, status in (("wearable/a/missing.m4a", 422), ("kristal/blobs/x", 403), ("wearable/../kristal/x", 422)):
         with pytest.raises(DomainError) as e:
             svc.blobs.register(REC, R(key=key, mime_type="audio/mp4"))
         assert e.value.http_status == status, key
     b = svc.ctx.blobs.get(out["blob_id"])
     assert store.read(b) == b"abc"
     store.remove(b)
-    assert store.external["sayver/a/rec-1.m4a"] == b"abc", "不能删调用方的对象"
+    assert store.external["wearable/a/rec-1.m4a"] == b"abc", "不能删调用方的对象"
     from kristal.api.platform.admin import UserDeleteRequest
     svc.admin.delete_user(UserDeleteRequest(account_domain="demo", user_id="u_alice"))
-    assert store.external["sayver/a/rec-1.m4a"] == b"abc" and svc.ctx.blobs.get(out["blob_id"]) is None
+    assert store.external["wearable/a/rec-1.m4a"] == b"abc" and svc.ctx.blobs.get(out["blob_id"]) is None

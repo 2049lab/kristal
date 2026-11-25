@@ -467,7 +467,7 @@ def test_life_timeline_day_lays_out_parallel_lines():
 
     def on(sid, obs, start, minutes, kind="conversation", subtype="transcript.ambient"):
         s = segment(sid, start, start + timedelta(minutes=minutes))
-        return dc_replace(s, observation_id=obs, kind=kind, subtype=subtype, owner_app_id="sayver")
+        return dc_replace(s, observation_id=obs, kind=kind, subtype=subtype, owner_app_id="wearable")
 
     phone = [on("a1", "obs_phone", T0, 15), on("a2", "obs_phone", T0 + timedelta(minutes=15), 15)]
     laptop = [on("b1", "obs_laptop", T0 + timedelta(minutes=20), 15)]

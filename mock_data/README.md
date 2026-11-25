@@ -12,7 +12,7 @@
 |---|---|---|---|---|---|
 | `recorder` 会议录音 | 录会议和通话，自动转写 | 第一方 | 不读别人的 | `ak_mock_recorder` | `sk_mock_recorder_not_secret` |
 | `assistant` AI 助理 | 用户和它聊工作、生活 | 第一方 | `media/recording.*`、`conversation/*`、`document/*` | `ak_mock_assistant` | `sk_mock_assistant_not_secret` |
-| `sayver` Sayver | 全天候录音产品（接入方联调用，没有预置数据） | 第一方 | 全部 | `ak_mock_sayver` | `sk_mock_sayver_not_secret` |
+| `wearable` Wearable | 全天候录音产品（接入方联调用，没有预置数据） | 第一方 | 全部 | `ak_mock_wearable` | `sk_mock_wearable_not_secret` |
 
 | 用户 | 是谁 | 数据 |
 |---|---|---|

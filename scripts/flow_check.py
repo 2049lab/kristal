@@ -101,7 +101,7 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     r.check(f, "新 app 能调用", c.call("GET", "/v1/apps", partner, user=None).status_code == 200)
     r.check(f, "app 列表（第三方也能看全部，不含负责人）",
             {a["app_id"] for a in j(c.call("GET", "/v1/apps", partner, user=None))["apps"]} == {
-                "recorder", "assistant", "sayver", "partner"} and all("owner" not in a for a in j(
+                "recorder", "assistant", "wearable", "partner"} and all("owner" not in a for a in j(
                     c.call("GET", "/v1/apps", partner, user=None))["apps"]))
     prof = j(c.call("GET", "/v1/apps/me/profile", "rec", user=None))
     r.check(f, "读 App Profile", prof["types"]["media/recording.meeting"]["default_visibility"] == "app")

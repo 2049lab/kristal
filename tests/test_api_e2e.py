@@ -59,14 +59,14 @@ def test_trace_id_and_log_file(client, tmp_path):
     r = client.get("/v1/items/itm_101")
     assert r.status_code == 401 and r.json()["error"]["code"] == "invalid_signature"
     assert re.fullmatch(r"[0-9a-f]{32}", r.headers["X-Trace-Id"]) and r.json()["error"]["trace_id"] == r.headers["X-Trace-Id"]
-    r = client.get("/v1/items/itm_101", headers={**AS, "X-Trace-Id": "sayver-trace.1:abc", "X-Signature": "sig-secret"})
-    assert r.headers["X-Trace-Id"] == "sayver-trace.1:abc" and "X-Request-Id" not in r.headers
+    r = client.get("/v1/items/itm_101", headers={**AS, "X-Trace-Id": "wearable-trace.1:abc", "X-Signature": "sig-secret"})
+    assert r.headers["X-Trace-Id"] == "wearable-trace.1:abc" and "X-Request-Id" not in r.headers
     bad = client.get("/v1/items/itm_101", headers={**AS, "X-Trace-Id": "has space/slash"})
     assert re.fullmatch(r"[0-9a-f]{32}", bad.headers["X-Trace-Id"])
     assert client.post("/v1/items:batch", headers=AS, json={"items": "x"}).status_code == 400
     time.sleep(0.2)
     text = (tmp_path / "logs" / "kristal.log").read_text()
-    mine = [ln for ln in text.splitlines() if "trace_id=sayver-trace.1:abc" in ln]
+    mine = [ln for ln in text.splitlines() if "trace_id=wearable-trace.1:abc" in ln]
     assert any("收到请求" in ln and '"x-signature":"***"' in ln for ln in mine)
     assert any("返回响应" in ln and '"item_id":"itm_101"' in ln and "张三" in ln for ln in mine)  # 出参完整，含正文
     assert "sig-secret" not in text
@@ -129,12 +129,10 @@ def test_base_path(tmp_path):
     root = TestClient(c.app)
     assert root.get("/v1/items/itm_101", headers=AS).status_code == 404
     assert root.get("/healthz").status_code == 404
-    for path in ("/api/mem/healthz", "/api/mem/docs", "/api/mem/openapi.json", "/api/mem/playground",
-                 "/api/mem/playground/sayver"):
+    for path in ("/api/mem/healthz", "/api/mem/docs", "/api/mem/openapi.json", "/api/mem/playground"):
         assert root.get(path).status_code == 200, path
-    page, sayver = root.get("/api/mem/playground").text, root.get("/api/mem/playground/sayver").text
-    assert '"/api/mem"' in page and "__BASE_PATH__" not in page + sayver and "__MODE__" not in page + sayver
-    assert 'const MODE = ""' in page and 'const MODE = "sayver"' in sayver  # 接入方专用页：同一个页面，只换模式
+    page = root.get("/api/mem/playground").text
+    assert '"/api/mem"' in page and "__BASE_PATH__" not in page
     assert all(p.startswith("/api/mem/") for p in root.get("/api/mem/openapi.json").json()["paths"])
     assert root.post("/api/mem/mock/reset").status_code == 200
 
@@ -209,7 +207,7 @@ def test_old_framework_removed(client):
 
 
 def test_settings_and_changes(client):
-    assert {a["app_id"] for a in client.get("/v1/apps", headers=AS).json()["apps"]} == {"recorder", "assistant", "sayver"}
+    assert {a["app_id"] for a in client.get("/v1/apps", headers=AS).json()["apps"]} == {"recorder", "assistant", "wearable"}
     cat = client.get("/v1/catalog", headers=AS, params={"owner_app_id": "recorder"}).json()["entries"]
     assert {e["subtype"] for e in cat} == {"recording.meeting", "recording.call"}
     start = client.get("/v1/changes", headers=AS).json()
@@ -325,11 +323,11 @@ def test_person_snapshot_routes(client):
 
 def test_register_people_with_voiceprints_then_batch_fetch_and_attribute(client):
     """实验流程：提前注册本人和周围固定角色的声纹 → 转写前批量取声纹 → ASR 把说话人对上人物、写转写带 person_id → 话归到这个人。"""
-    SV = {"X-App-Key": "ak_mock_sayver", "X-User-Id": "sv-exp"}
+    SV = {"X-App-Key": "ak_mock_wearable", "X-User-Id": "sv-exp"}
 
     def blob(name):
         r = client.post("/v1/blobs:register", headers=SV,
-                        json={"key": f"sayver/voiceprint/demo/{name}.m4a", "mime_type": "audio/mp4", "name": f"{name}.m4a"})
+                        json={"key": f"wearable/voiceprint/demo/{name}.m4a", "mime_type": "audio/mp4", "name": f"{name}.m4a"})
         assert r.status_code == 200, r.json()
         return r.json()["blob_id"]
 
@@ -356,7 +354,7 @@ def test_register_people_with_voiceprints_then_batch_fetch_and_attribute(client)
     # ASR 把说话人对上了人物：转写里带 sender.person_id，这个人的话归到他名下
     item = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "transcript.ambient",
             "external_id": "exp-rec-1", "thread_id": "exp-rec", "occurred_at": "2026-11-16T10:00:00+08:00",
-            "source": {"origin": "sayver"}, "payload": {"messages": [
+            "source": {"origin": "wearable"}, "payload": {"messages": [
                 {"id": "u1", "role": "participant", "sender": {"id": "spk1", "person_id": friend},
                  "at": "2026-11-16T10:00:00+08:00", "content": [{"type": "text", "text": "最近还在找方向。"}]},
                 {"id": "u2", "role": "user", "at": "2026-11-16T10:00:05+08:00",
@@ -370,13 +368,13 @@ def test_register_people_with_voiceprints_then_batch_fetch_and_attribute(client)
 def test_identity_change_backfills_over_http(tmp_path):
     """ASR 改口：同一个 thread 里 spk1 先声明老周、下一个文件声明王总 → 上一个文件里 spk1 的话回填给王总；显式 null 改回其他人。"""
     client = make(tmp_path, pipeline="local", pipeline_silence_seconds=0, pipeline_debounce_seconds=0)
-    SV = {"X-App-Key": "ak_mock_sayver", "X-User-Id": "sv-bind"}
+    SV = {"X-App-Key": "ak_mock_wearable", "X-User-Id": "sv-bind"}
     friend = client.post("/v1/person", headers=SV, json={"name": "老周"}).json()["person"]["person_id"]
     boss = client.post("/v1/person", headers=SV, json={"name": "王总"}).json()["person"]["person_id"]
 
     def item(ext, at, sender):
         return {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "transcript.ambient",
-                "external_id": ext, "thread_id": "bind-rec", "occurred_at": at, "source": {"origin": "sayver"},
+                "external_id": ext, "thread_id": "bind-rec", "occurred_at": at, "source": {"origin": "wearable"},
                 "payload": {"messages": [{"id": "m1", "role": "participant", "sender": sender, "at": at,
                                           "content": [{"type": "text", "text": "最近还在找方向。"}]}]}}
 

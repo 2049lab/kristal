@@ -24,7 +24,7 @@ def test_signing_roundtrip_and_encoding():
 def test_seed_loads_mock_data():
     ctx = memory_context("http://test")
     summary = load_seed(ctx, ROOT / "mock_data")
-    assert {a.app_id for a in ctx.apps.list()} == {"recorder", "assistant", "sayver"} and summary.items == 6
+    assert {a.app_id for a in ctx.apps.list()} == {"recorder", "assistant", "wearable"} and summary.items == 6
     assert ctx.apps.get_key("ak_mock_assistant").app_id == "assistant"
     assert ctx.items.get("demo", "u_alice", "itm_201").kind == "conversation"
     assert ctx.items.get("demo", "u_alice", "itm_101").processing == {"segmenting": "skipped"}

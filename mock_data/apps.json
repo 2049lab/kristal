@@ -35,9 +35,9 @@
       ]
     },
     {
-      "app_id": "sayver",
-      "name": "Sayver",
-      "owner": "sayver-team@example.com",
+      "app_id": "wearable",
+      "name": "Wearable",
+      "owner": "wearable-team@example.com",
       "account_domain": "demo",
       "read_scopes": [
         "*/*"
@@ -46,8 +46,8 @@
       "status": "active",
       "keys": [
         {
-          "ak": "ak_mock_sayver",
-          "sk": "sk_mock_sayver_not_secret"
+          "ak": "ak_mock_wearable",
+          "sk": "sk_mock_wearable_not_secret"
         }
       ]
     }

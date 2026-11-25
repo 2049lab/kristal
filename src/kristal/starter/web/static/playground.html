@@ -22,7 +22,6 @@
   .id label { color: var(--muted); font-size: 12px; }
   select, input[type=text], input[type=password] { font: inherit; padding: 4px 8px; border: 1px solid var(--line);
                                                    border-radius: 6px; background: #fff; }
-  body.sayver .mock-only { display: none; }
   details.sent { border-top: 1px solid var(--line); font-size: 12px; }
   details.sent summary { padding: 6px 10px; cursor: pointer; color: var(--muted); background: #f9fafb; }
   button { font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--line); background: #fff;
@@ -125,39 +124,18 @@ table.fields th { background: #f5f6f8; font-weight: 600; }
 // 服务根路径（如 /api/mem），由服务端返回页面时填入。步骤里写的是协议路径 /v1/...，发请求时补上它
 const BASE = "__BASE_PATH__";
 const withBase = p => (p.startsWith("/") && !p.startsWith(BASE + "/") ? BASE + p : p);
-// 页面模式：空串是通用试用台；"sayver" 是给接入方 Sayver 的专用页（只有它的流程，身份用顶部填的 AK / SK / 用户 ID）
-const MODE = "__MODE__", IS_SAYVER = MODE === "sayver";
 const $ = id => document.getElementById(id);
-if (IS_SAYVER) {
-  document.body.classList.add("sayver");
-  document.title = "mem0 plus · Sayver 联调台";
-  $("title").textContent = "mem0 plus · Sayver 联调台";
-  $("env").textContent = "";
-  $("ak").placeholder = "平台发给你们的 AK";
-  $("sk").placeholder = "平台发给你们的 SK";
-  // AK、用户 ID 记在浏览器里；SK 只留在这个标签页（关掉就没了），签名在浏览器里算，SK 不会发出去
-  for (const [id, store, init] of [["ak", localStorage, ""], ["uid", localStorage, "sayver-demo"], ["sk", sessionStorage, ""]]) {
-    $(id).value = store.getItem("mem.sayver." + id) || init;
-    $(id).addEventListener("change", () => store.setItem("mem.sayver." + id, $(id).value.trim()));
-  }
-  fetch(withBase("/healthz")).then(r => r.json()).then(j => {
-    const d = j.data || {};
-    $("env").textContent = `认证 ${d.auth_mode}${d.auth_mode === "strict" ? "（必须填 SK）" : "（可以不填 SK）"} · 生产链路 ${d.pipeline}${d.pipeline === "off" ? "（不生成叙事）" : ""}`;
-  }).catch(() => {});
-}
 
 // ---------------- 身份 ----------------
 const APPS = {
   assistant: { label: "assistant（AI 助理）", ak: "ak_mock_assistant" },
   recorder: { label: "recorder（会议录音）", ak: "ak_mock_recorder" },
-  sayver: { label: "sayver（全天候录音，联调用）", ak: "ak_mock_sayver" },
 };
 const appSel = document.getElementById("app");
 function renderApps() {
   appSel.innerHTML = Object.entries(APPS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join("");
 }
 renderApps();
-if (IS_SAYVER) appSel.value = "sayver";
 const vars = {};  // 步骤之间传递的值，如 {{ticket}}
 
 // ---------------- 流程定义 ----------------
@@ -552,199 +530,7 @@ const TOPICS = [
  ]},
 ];
 TOPICS.forEach(f => f.group = "专题（预置数据）· " + f.group);
-// ---------------- Sayver：按功能分组，每一组就是这个功能的调用顺序 ----------------
-// 时间都取“现在”附近（{{t0}} 是半小时前，北京时间），写入后走实时车道；{{day}} / {{day_next}} 是它所在的日期和后一天
-const SAYVER_FLOWS = [
- { id: "sv-start", title: "0. 先确认能调通", intro:
-   "在顶部填好 <b>AK、SK、用户 ID</b>（用户 ID 是你们自己的用户标识，原样传）。默认的 <code>sayver-demo</code> 是一个<b>已经有数据的演示用户</b>：" +
-   "2026-11-08、11-09 两天的真实录音转写已经跑完整条链路，叙事、事件、人生快照都能直接读（第 4 组）；想看自己写入的效果，换一个新的用户 ID。" +
-   "页面在浏览器里按协议算签名，每一步响应下方的“实际发出的请求”能看到请求头和待签名串，可以拿来和你们后端算出来的对比。" +
-   "左边按功能分组，每一组里的步骤顺序就是这个功能的调用顺序；前一步拿到的 ID 会自动填进后面的步骤，也可以直接改路径和请求体。",
-   steps: [
-   { title: "服务状态（不用认证）", method: "GET", path: "/healthz", user: "-",
-     expect: "auth_mode：strict 要签名 / relaxed 只校验 AK；pipeline：redis 或 local 才会生成叙事" },
-   { title: "我是谁：用这套 AK/SK 读用户本人", method: "GET", path: "/v1/person/me",
-     expect: "code=0，person.person_type=user。40101 invalid_signature：AK/SK 不对或签名串不一致；40104：本机时间和服务器差了 5 分钟以上",
-     save: d => ({ sv_me: d.person.person_id }) },
- ]},
- { id: "sv-voice", title: "1. 本人声纹：登记、注册、查询、更换", intro:
-   "声纹文件由你们上传到共用的 S3 桶，服务只登记、不拷贝、不删除。调用顺序：<code>POST /v1/blobs:register</code> 声明对象 key，拿到 <code>blob_id</code> → " +
-   "<code>POST /v1/person/me/samples</code> 把它注册成用户本人的声音样本 → 每次转写前 <code>GET /v1/person/me/samples?modality=voice</code> 取带签名的下载地址，交给 ASR。" +
-   "<b>更换声纹先加后删</b>：先登记、注册新的，成功后再删旧的，中途失败时旧的还在。<b>样本质量由你们保证</b>（时长、清晰、只有本人在说话），服务不检查音频内容。",
-   steps: [
-   { title: "登记声纹文件", method: "POST", path: "/v1/blobs:register",
-     body: { key: "sayver/voiceprint/demo/v1.m4a", mime_type: "audio/mp4", name: "v1.m4a" },
-     desc: "<b>在 SIT 上把 key 换成桶里真实存在的对象</b>；本地 mock 预置了 <code>sayver/voiceprint/demo/v1.m4a</code>、<code>v2.m4a</code>。每次更新声纹用新的 key：同一个 key 再登记返回的是原来的 blob_id。",
-     expect: "status=ready，拿到 blob_id。对象不存在或读不到 → 422；落在服务自己的存储前缀下 → 403",
-     save: d => ({ sv_vp1: d.blob_id }) },
-   { title: "注册成用户本人的声音样本", method: "POST", path: "/v1/person/me/samples",
-     body: { samples: [{ modality: "voice", ref: { blob_id: "{{sv_vp1}}" } }] },
-     expect: "samples[0].sample_id：这份声纹的 ID，你们可以当版本号记下来", save: d => ({ sv_smp1: d.samples[0].sample_id }) },
-   { title: "重试同一个请求：幂等", method: "POST", path: "/v1/person/me/samples",
-     body: { samples: [{ modality: "voice", ref: { blob_id: "{{sv_vp1}}" } }] },
-     expect: "返回的 sample_id 和上一步相同：同一个文件重复注册不会多出样本" },
-   { title: "查询本人的声纹（带下载地址）", method: "GET", path: "/v1/person/me/samples?modality=voice",
-     expect: "samples：每条有 sample_id、created_at 和 download.url（约 1 小时有效，过期了重新调用）。没有声纹时是空数组，走普通 ASR。有多条时取 created_at 最新的" },
-   { chapter: "更换声纹：先加后删", title: "登记新的声纹文件", method: "POST", path: "/v1/blobs:register",
-     body: { key: "sayver/voiceprint/demo/v2.m4a", mime_type: "audio/mp4", name: "v2.m4a" },
-     expect: "新的 blob_id", save: d => ({ sv_vp2: d.blob_id }) },
-   { title: "注册新的样本", method: "POST", path: "/v1/person/me/samples",
-     body: { samples: [{ modality: "voice", ref: { blob_id: "{{sv_vp2}}" } }] },
-     expect: "新的 sample_id", save: d => ({ sv_smp2: d.samples[0].sample_id }) },
-   { title: "删掉旧的样本", method: "DELETE", path: "/v1/person/me/samples/{{sv_smp1}}",
-     expect: "data=null。只删服务这边的记录，桶里的文件不动（服务也没有删除权限）；旧的 sample_id 之后取不到了" },
-   { title: "再查询：只剩新的", method: "GET", path: "/v1/person/me/samples?modality=voice", expect: "只有 v2 那一条" },
-   { chapter: "用户撤销声纹", title: "删除声纹", method: "DELETE", path: "/v1/person/me/samples/{{sv_smp2}}",
-     desc: "演示用：点了之后这个用户就没有声纹了，要继续试就从第一步重新来。", expect: "data=null；之后查询是空数组" },
- ]},
- { id: "sv-people", title: "1b. 周围的人：注册角色、绑定声纹、转写前一次取回", intro:
-   "做实验时，提前录好用户身边固定角色（家人、同事、常见的朋友）的声纹：每个人 <code>POST /v1/blobs:register</code> 登记声纹文件 → " +
-   "<code>POST /v1/person</code> 注册角色并在 <code>samples</code> 里绑定声纹，拿到 <code>person_id</code>。" +
-   "之后每次转写前调一次 <code>POST /v1/person/samples:list</code>，<b>一次取回本人和全部角色的声纹</b>（带下载地址），交给 ASR；" +
-   "ASR 把每个说话人对上人物后，写转写时在 <code>sender.person_id</code> 里带上人物 ID（第 2 组最后一步）。同名不会自动合并：同一个人只注册一次，把 person_id 记在你们的业务库里。",
-   steps: [
-   { title: "登记老友的声纹文件", method: "POST", path: "/v1/blobs:register",
-     body: { key: "sayver/voiceprint/demo/laoyou.m4a", mime_type: "audio/mp4", name: "laoyou.m4a" },
-     desc: "<b>在 SIT 上把 key 换成桶里真实存在的对象</b>；本地 mock 预置了 <code>laoyou.m4a</code>、<code>boss.m4a</code>。",
-     expect: "status=ready，拿到 blob_id", save: d => ({ sv_vp_friend: d.blob_id }) },
-   { title: "注册角色并绑定声纹", method: "POST", path: "/v1/person",
-     body: { name: "老周", relation_to_user: "朋友", description: "大学同学，常一起聊创业",
-             samples: [{ modality: "voice", ref: { blob_id: "{{sv_vp_friend}}" } }] },
-     expect: "person.person_id 是这个角色的 ID，记下来；samples[0] 是声纹的 sample_id 和质量（usable=false 时会给原因，样本仍保存）",
-     save: d => ({ sv_friend: d.person.person_id }) },
-   { title: "登记老板的声纹文件", method: "POST", path: "/v1/blobs:register",
-     body: { key: "sayver/voiceprint/demo/boss.m4a", mime_type: "audio/mp4", name: "boss.m4a" },
-     expect: "拿到 blob_id", save: d => ({ sv_vp_boss: d.blob_id }) },
-   { title: "再注册一个角色", method: "POST", path: "/v1/person",
-     body: { name: "王总", relation_to_user: "老板", samples: [{ modality: "voice", ref: { blob_id: "{{sv_vp_boss}}" } }] },
-     expect: "另一个 person_id", save: d => ({ sv_boss: d.person.person_id }) },
-   { title: "人物列表", method: "GET", path: "/v1/person/list",
-     expect: "本人加上刚注册的两个角色；samples 里能看到各有 1 个声纹" },
-   { title: "转写前：一次取回本人和全部角色的声纹", method: "POST", path: "/v1/person/samples:list",
-     body: { modality: ["voice"] },
-     expect: "persons：本人在前，之后是有声纹的角色；每人 samples[].download.url（约 1 小时有效），连同 person_id、name 交给 ASR。只要某几个人时传 person_ids" },
-   { title: "给一个角色补声纹", method: "POST", path: "/v1/person/{{sv_friend}}/samples",
-     body: { samples: [{ modality: "voice", ref: { blob_id: "{{sv_vp_friend}}" } }] },
-     expect: "同一个文件重复注册返回原来的 sample_id（幂等）；换声纹同样先加后删：DELETE /v1/person/{person_id}/samples/{sample_id}" },
- ]},
- { id: "sv-write", title: "2. 写入转写：本人和其他人", intro:
-   "把 ASR 转写出来的文字写进来：<code>kind=conversation</code>、<code>subtype=transcript.ambient</code>，<b>每句话一条 message</b>（<code>id</code>、<code>role</code>、<code>at</code>、<code>content</code>）。" +
-   "<b>这一期只区分本人和其他人</b>：ASR 认出是本人的句子写 <code>role: user</code>，其余都写 <code>role: participant</code>、不用带 <code>sender</code>。" +
-   "服务不会给“其他人”建人物、也不会猜他们是谁，叙事围绕用户本人来写。" +
-   "<code>external_id</code> 是这段转写的唯一 ID：同一个 ID 再写时按 <code>messages[].id</code> 合并（新的追加、变了的更新），所以可以边录边写。" +
-   "<b>同一次连续录音拆成几条写时必须带同一个 <code>thread_id</code></b>（建议用 recording_id）：服务只在同一个 thread 里按时间切段，不同 thread 各切各的，哪怕时间上首尾相接。",
-   steps: [
-   { title: "写入一段转写", method: "POST", path: "/v1/items:batch",
-     body: { items: [{ schema_version: "1.0", kind: "conversation", kind_version: "1", subtype: "transcript.ambient",
-       external_id: "sayver-{{rand}}-001", thread_id: "sayver-rec-{{rand}}", occurred_at: "{{t0}}", source: { origin: "sayver" },
-       payload: { messages: [
-         { id: "m1", role: "participant", at: "{{t0}}", content: [{ type: "text", text: "检索方案这周五之前我给结论。" }] },
-         { id: "m2", role: "user", at: "{{t0a}}", content: [{ type: "text", text: "我倾向用混合检索，召回率高一些。" }] },
-         { id: "m3", role: "participant", at: "{{t0b}}", content: [{ type: "text", text: "对比数据我周三前发出来。" }] },
-         { id: "m4", role: "user", at: "{{t0c}}", content: [{ type: "text", text: "好，那我先把评测脚本跑起来。" }] }] } }] },
-     expect: "results[0].status=accepted，拿到 item_id。写入只保存原文，切段和写叙事是异步的", save: d => ({ sv_item: d.results[0].item_id }) },
-   { title: "看这条原文处理到哪一步", method: "GET", path: "/v1/items/{{sv_item}}",
-     expect: "item.attributions 里只有本人的两句（m2、m4）：其他人的话没有归属。item.processing.segmenting：pending → running（已归入素材线，等这一段闭合）→ done" },
-   { title: "边录边写：同一个 external_id 追加新的句子", method: "POST", path: "/v1/items:batch",
-     body: { items: [{ schema_version: "1.0", kind: "conversation", kind_version: "1", subtype: "transcript.ambient",
-       external_id: "sayver-{{rand}}-001", thread_id: "sayver-rec-{{rand}}", occurred_at: "{{t0}}", source: { origin: "sayver" },
-       payload: { messages: [
-         { id: "m5", role: "participant", at: "{{t0d}}", content: [{ type: "text", text: "那就这么定，周五见。" }] }] } }] },
-     expect: "status=updated，messages: { added: 1, updated: 0, unchanged: 0 }：只传新增的句子就行" },
-   { title: "修正转写：同一个 messages[].id 重写这句话", method: "POST", path: "/v1/items:batch",
-     body: { items: [{ schema_version: "1.0", kind: "conversation", kind_version: "1", subtype: "transcript.ambient",
-       external_id: "sayver-{{rand}}-001", thread_id: "sayver-rec-{{rand}}", occurred_at: "{{t0}}", source: { origin: "sayver" },
-       payload: { messages: [
-         { id: "m3", role: "user", at: "{{t0b}}", content: [{ type: "text", text: "对比数据我周三前发出来。" }] }] } }] },
-     desc: "ASR 后续批次修订了本人匹配结果时用：这里把 m3 从其他人改成本人。",
-     expect: "status=updated，messages: { added: 0, updated: 1, unchanged: 0 }；这句话所在的段和叙事随之重写。内容完全一样时是 duplicate" },
-   { title: "同一次录音的下一截：新的 external_id，同一个 thread_id", method: "POST", path: "/v1/items:batch",
-     body: { items: [{ schema_version: "1.0", kind: "conversation", kind_version: "1", subtype: "transcript.ambient",
-       external_id: "sayver-{{rand}}-002", thread_id: "sayver-rec-{{rand}}", occurred_at: "{{t1}}", source: { origin: "sayver" },
-       payload: { messages: [
-         { id: "m1", role: "participant", at: "{{t1}}", content: [{ type: "text", text: "中午一起吃饭吗？" }] },
-         { id: "m2", role: "user", at: "{{t1a}}", content: [{ type: "text", text: "好，楼下那家面馆。" }] }] } }] },
-     expect: "accepted。messages[].id 只要在这一条原文里唯一；服务按每句话的时间把两条接成一条素材线" },
-   { title: "人物列表：服务没有自己建人", method: "GET", path: "/v1/person/list",
-     expect: "只有用户本人和你们注册的角色（第 1b 组）：只写 role=participant 的“其他人”不会变成人物" },
-   { chapter: "ASR 对上了说话人", title: "带 person_id 写转写：话归到这个角色", method: "POST", path: "/v1/items:batch",
-     body: { items: [{ schema_version: "1.0", kind: "conversation", kind_version: "1", subtype: "transcript.ambient",
-       external_id: "sayver-{{rand}}-101", thread_id: "sayver-rec-{{rand}}-b", occurred_at: "{{t1}}", source: { origin: "sayver" },
-       payload: { participants: [{ id: "spk1", person_id: "{{sv_friend}}" }, { id: "spk2" }], messages: [
-         { id: "m1", role: "participant", sender: { id: "spk1" }, at: "{{t1}}",
-           content: [{ type: "text", text: "我裸辞两个月了，还在找方向。" }] },
-         { id: "m2", role: "user", at: "{{t1a}}", content: [{ type: "text", text: "来我们团队聊聊？我约老板一起吃个饭。" }] },
-         { id: "m3", role: "participant", sender: { id: "spk2" }, at: "{{t1b}}",
-           content: [{ type: "text", text: "我先去趟洗手间。" }] }] } }] },
-     desc: "先跑第 1b 组拿到 {{sv_friend}}。说话人身份写在 <code>payload.participants</code> 里，每个文件声明一次；每句只写自己的标签 <code>sender.id</code>（如 spk1）。没对上的标签不带 person_id（如 spk2）。也可以在某一句的 sender 上直接写 person_id，和表冲突时以消息为准。",
-     expect: "accepted，拿到 item_id", save: d => ({ sv_item2: d.results[0].item_id }) },
-   { title: "看归属：老周的话归到他名下", method: "GET", path: "/v1/items/{{sv_item2}}",
-     expect: "item.attributions：m1 归到老周（source=imported），m2 归到本人；没带 person_id 的 m3 没有归属。之后的叙事里老周以名字出场，他自己说的话够多时也会有人生快照" },
-   { chapter: "ASR 改口：同一段录音里认出 spk1 其实是另一个人", title: "下一个文件里 spk1 声明成王总", method: "POST", path: "/v1/items:batch",
-     body: { items: [{ schema_version: "1.0", kind: "conversation", kind_version: "1", subtype: "transcript.ambient",
-       external_id: "sayver-{{rand}}-102", thread_id: "sayver-rec-{{rand}}-b", occurred_at: "{{t1b}}", source: { origin: "sayver" },
-       payload: { participants: [{ id: "spk1", person_id: "{{sv_boss}}" }], messages: [
-         { id: "m1", role: "participant", sender: { id: "spk1" }, at: "{{t1b}}",
-           content: [{ type: "text", text: "这个方向我同意，下周给你批人。" }] }] } }] },
-     desc: "<b>同一个 thread_id 里同一个 sender.id 永远是同一个人</b>，以最新声明的身份为准：不用另调接口，照常写入、带上 ASR 现在的判断就行。" +
-           "服务发现 spk1 的身份变了，会把这段录音里之前 spk1 的句子回填成新身份，并重写受影响的段和叙事。显式写 <code>\"person_id\": null</code> 表示认不出（改回“其他人”）；不带 person_id 表示沿用之前的身份。",
-     expect: "accepted" },
-   { title: "再看上一个文件：spk1 的话已回填给王总", method: "GET", path: "/v1/items/{{sv_item2}}",
-     desc: "回填在服务处理这条写入时完成（通常几秒内）；没变时稍等再点一次。",
-     expect: "item.attributions 里 m1 现在归到王总（source=imported）；用户手动订正过的句子不会被回填覆盖" },
- ]},
- { id: "sv-progress", title: "3. 看处理进度", intro:
-   "写入之后的切段、写叙事都是异步的。两种看法：读原文的 <code>processing</code>（上一组第 2 步），或者拉变更流：第一次不带 <code>cursor</code> 拿到起点，之后带着 <code>next_cursor</code> 接着拉。",
-   steps: [
-   { title: "拉取变更：记下起点", method: "GET", path: "/v1/changes",
-     expect: "不带 cursor 从最新位置开始，返回空数组和 next_cursor；保存下来，下次带上它接着拉", save: d => ({ sv_cursor: d.next_cursor }) },
-   { title: "接着拉变更", method: "GET", path: "/v1/changes?cursor={{sv_cursor}}",
-     expect: "这之后发生的：item.created / updated（写入）、processing.completed（段闭合）、memory.created / updated（叙事写好了）" },
-   { title: "只拉叙事的变更", method: "GET", path: "/v1/changes?cursor={{sv_cursor}}&types=memory.created,memory.updated",
-     expect: "types 逗号分隔；只返回这几种" },
- ]},
-  { id: "sv-read", title: "4. 读记忆：人生叙事、人生事件、上下文包和人生快照", intro:
-   "叙事是异步生成的：一段录音最后一句到达后<b>静默 10 分钟</b>素材线闭合，当天的叙事开始写（模型 1–2 分钟）；一直在录时约每 3 小时先写一版。" +
-   "人生事件在段闭合约 30 分钟后归好；人生快照在日叙事写成约 10 分钟后更新。" +
-   "下面的步骤默认读演示用户 <code>sayver-demo</code> 的 <b>2026-11-08、11-09</b>，打开就有数据；读自己写入的数据时把日期换成写入的那一天。" +
-   "调用顺序：<code>:status</code> 看写好了没有（或者等变更流）→ <code>:get</code> 按日期取 → <code>events:list</code> / <code>events:get</code> 看这段时间他在忙的几件事 → " +
-   "<code>GET /v1/person/me</code> 读最新的人生快照 → 给 agent 回答问题用 <code>context:query</code>。",
-   steps: [
-   { title: "这两天的叙事写好了没有", method: "POST", path: "/v1/memories/life_timeline:status",
-     body: { periods: ["2026-11-08", "2026-11-09", "2026-11"] },
-     expect: "state：none 没有素材 / pending 在等素材收完或正在写 / ready 写好了；日还有 waiting_material、waiting_events" },
-   { title: "按日期取叙事（带上用到的段）", method: "POST", path: "/v1/memories/life_timeline:get",
-     body: { periods: ["2026-11-09"], include_segments: true },
-     expect: "memories[0].content 是正文，data 里有 title、logline、mood、beats，data.events 是这一章写到的事件（event_id、title、role：main 主线 / side 副线 / mention 提及）；segments 是清洗后的段" },
-   { title: "按时间范围列出（翻页）", method: "POST", path: "/v1/memories/life_timeline:list",
-     body: { time_range: { from: "2026-11-01T00:00:00+08:00", to: "2026-12-01T00:00:00+08:00" }, levels: ["day", "month"], order: "desc", limit: 20 },
-     expect: "memories + next_cursor；月的 data.children 是下一级目录，memory_id 传给 :get 下钻" },
-   { title: "人生事件：这段时间他在忙的几件事", method: "POST", path: "/v1/memories/life_timeline/events:list",
-     body: { limit: 20 },
-     expect: "events：每个事件一张卡片（title、status、category、importance、summary、milestones），默认按最近活跃排；next_cursor 翻页",
-     save: d => ({ sv_evt: (d.events[0] || {}).event_id }) },
-   { title: "一个事件的详情：时间线、关系、事件叙事、写到它的章节", method: "POST", path: "/v1/memories/life_timeline/events:get",
-     body: { event_ids: ["{{sv_evt}}"], include: ["entries", "links", "story", "chapters"] },
-     expect: "entries 是按时间排的记录；links 是和别的事件的关系（causes 导致 / enables 促成 / continues 延续 / part_of 属于 / conflicts 牵制，status 生效或失效）；story 是事件叙事（够分量才有）；chapters 是写到它的日、月、年" },
-   { title: "用户本人的人生快照（最新一版）", method: "GET", path: "/v1/person/me",
-     desc: "日叙事写成约 10 分钟后更新（变更流里是 person.updated）。",
-     expect: "person.profile：基础部分 situation 处境 / disposition 性情 / pursuits 在意与追求 / core 内核 / self_story 他的说法 / tension 张力 / arc 弧光；人生叙事负责的 life_timeline_experience 人生经历、life_timeline_ongoing 正在经历的事；signs 依据；_meta 这一版由哪一天触发、改了哪几项" },
-   { title: "人生快照有哪些版本", method: "GET", path: "/v1/person/me/snapshots",
-     expect: "versions：每天一版（as_of、trigger、changed），不带正文" },
-   { title: "批量取人生快照（含历史）", method: "POST", path: "/v1/person/snapshots:list",
-     body: { person_ids: ["me"], from_day: "2026-11-01", to_day: "2026-11-30" },
-     expect: "snapshots：每一版的完整内容；latest_only=true 时每人只要最新一版" },
-   { title: "给 agent 用：按时间读上下文包", method: "POST", path: "/v1/context:query",
-     body: { time_range: { from: "2026-11-09T00:00:00+08:00", to: "2026-11-10T00:00:00+08:00" }, access: { purpose: "回答前带上用户这一天的经历" } },
-     expect: "sections[0].memories：这段时间的叙事，几百毫秒" },
-   { title: "给 agent 用：带着问题读", method: "POST", path: "/v1/context:query",
-     body: { query: "PersonOS 最近定了先做什么？", access: { purpose: "回答用户的问题" } },
-     expect: "按相关度排，记忆带 score；按问题召回日、月、年叙事，问到某件事的进展时也会召回事件；要调模型，典型 2–4 秒" },
-]},
-];
-SAYVER_FLOWS.forEach(f => { f.group = IS_SAYVER ? "按功能（步骤顺序 = 调用顺序）" : "接入方联调 · Sayver";
-  f.steps.forEach(s => { if (!s.token) { s.as = "sayver"; s.user = s.user || "sayver-demo"; } }); });
-const FLOWS = IS_SAYVER ? SAYVER_FLOWS : [JOURNEY, ...SAYVER_FLOWS, ...TOPICS];
+const FLOWS = [JOURNEY, ...TOPICS];
 
 // ---------------- 渲染 ----------------
 const main = document.getElementById("main"), nav = document.getElementById("nav");
@@ -778,7 +564,6 @@ function openFlow(id) {
 function stepHtml(fid, i, s) {
   const k = `${fid}-${i}`;
   const who = s.admin ? "管理凭证" : s.token ? "客户端令牌 " + s.token
-    : IS_SAYVER ? `顶部填的 AK / SK · ${s.user === "-" ? "不指定用户" : "顶部填的用户 ID"}`
     : `${s.as || "默认 app"}（AK/SK）· ${s.user === "-" ? "不指定用户" : (s.user || "默认用户")}`;
   const chap = s.chapter ? `<h3 class="chapter">${s.chapter}</h3>` : "";
   return chap + stepBody(fid, i, s, k, who);
@@ -970,7 +755,7 @@ async function runAll(fid) {
 async function resetData() {
   const r = await fetch(withBase("/mock/reset"), { method: "POST" });
   for (const k of Object.keys(vars)) delete vars[k];
-  Object.keys(APPS).forEach(k => { if (!["assistant", "recorder", "sayver"].includes(k)) delete APPS[k]; });
+  Object.keys(APPS).forEach(k => { if (!["assistant", "recorder"].includes(k)) delete APPS[k]; });
   renderApps();
   toast(r.ok ? "已恢复成 mock_data 的初始数据" : "重置失败");
   if (tab === "flow") openFlow(location.hash.slice(1));
@@ -988,7 +773,6 @@ async function renderAll() {
   for (const [p, ops] of Object.entries(openapi.paths)) {
     for (const [m, op] of Object.entries(ops)) {
       const tag = (op.tags || ["其他"])[0];
-      if (IS_SAYVER && ["管理", "mock OSS", "运维"].includes(tag)) continue;
       (groups[tag] = groups[tag] || []).push({ method: m.toUpperCase(), path: p, op });
     }
   }

@@ -109,7 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get(f"{base}/playground", include_in_schema=False)
     def playground():
-        return HTMLResponse(page.replace("__MODE__", ""))
+        return HTMLResponse(page)
 
     bench = (Path(__file__).parent / "static" / "workbench.html").read_text(encoding="utf-8").replace("__BASE_PATH__", base)
 
@@ -117,11 +117,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def workbench_page():
         """记忆工作台（api.md §13）：按用户查叙事、事件、人物画像、段，原始数据和自然语言阐述两种视图。"""
         return HTMLResponse(bench)
-
-    @app.get(f"{base}/playground/sayver", include_in_schema=False)
-    def playground_sayver():
-        """接入方 Sayver 的联调页：同一个试用台，只留它的流程，身份用页面上填的 AK / SK / 用户 ID（浏览器里签名）。"""
-        return HTMLResponse(page.replace("__MODE__", "sayver"))
 
     @app.post(f"{base}/mock/reset", tags=["运维"], summary="（mock）恢复成 mock_data 的初始数据（只在内存存储下可用）")
     def reset(request: Request):

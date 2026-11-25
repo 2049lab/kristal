@@ -77,7 +77,7 @@ def test_step_splits_long_data_into_lines_without_losing_anything(records, monke
 
 def test_trace_bind_carry_and_patcher(records):
     """上下文里的链路 ID 进每条日志的 extra.trace_id；线程池不自动带，carry 包一层就带上；退出范围后恢复。"""
-    assert trace.adopt("sayver-1.a:b") == "sayver-1.a:b"
+    assert trace.adopt("wearable-1.a:b") == "wearable-1.a:b"
     assert len(trace.adopt("bad id\n")) == 32 and len(trace.adopt(None)) == 32
     with trace.bind(trace_id="t-ctx", flow="接口", user="demo:u1"):
         logger.info("in-request")
@@ -138,8 +138,8 @@ def test_langfuse_off_by_default_is_noop():
 def test_langfuse_trace_id_follows_trace_id_value(fake_langfuse):
     hexid = "4f1c2a9d8e7b46a0b3c5d6e7f8091a2b"
     assert langfuse.trace_id_of(hexid) == hexid
-    other = langfuse.trace_id_of("sayver-1")
-    assert other == langfuse.trace_id_of("sayver-1") and len(other) == 32 and other != hexid
+    other = langfuse.trace_id_of("wearable-1")
+    assert other == langfuse.trace_id_of("wearable-1") and len(other) == 32 and other != hexid
     assert langfuse.environment_name("SIT") == "sit" and langfuse.environment_name("langfuse") == "env-langfuse"
     with trace.bind(trace_id=hexid, flow="T4 生成记忆", user="demo:u1", task={"name": "memory.build"}):
         with langfuse.observe("life_timeline.day.write", model="m", input=[

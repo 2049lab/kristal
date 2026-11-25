@@ -60,11 +60,11 @@ def load_seed(ctx: Any, directory: Path, ts: str = "2026-11-01T08:00:00+08:00") 
         ctx.blobs.save(blob)
         ctx.blob_storage.write(blob, b.get("content_text", "").encode())
     if hasattr(ctx.blob_storage, "external"):   # 内存 mock：几个“调用方自己的 OSS 对象”，本地演示登记外部对象
-        ctx.blob_storage.external["sayver/audio/demo/rec-001.m4a"] = b"mock audio of sayver"
-        for v in ("v1", "v2"):                  # 本人声纹的两个版本（Sayver 联调台：登记 → 注册 → 查询 → 更换）
-            ctx.blob_storage.external[f"sayver/voiceprint/demo/{v}.m4a"] = f"mock voiceprint {v} of sayver".encode()
-        for v in ("laoyou", "boss"):            # 周围固定角色的声纹（Sayver 联调台：注册角色 → 批量取声纹 → 带 person_id 写转写）
-            ctx.blob_storage.external[f"sayver/voiceprint/demo/{v}.m4a"] = f"mock voiceprint of {v}".encode()
+        ctx.blob_storage.external["wearable/audio/demo/rec-001.m4a"] = b"mock audio of wearable"
+        for v in ("v1", "v2"):                  # 本人声纹的两个版本（Wearable 联调台：登记 → 注册 → 查询 → 更换）
+            ctx.blob_storage.external[f"wearable/voiceprint/demo/{v}.m4a"] = f"mock voiceprint {v} of wearable".encode()
+        for v in ("laoyou", "boss"):            # 周围固定角色的声纹（Wearable 联调台：注册角色 → 批量取声纹 → 带 person_id 写转写）
+            ctx.blob_storage.external[f"wearable/voiceprint/demo/{v}.m4a"] = f"mock voiceprint of {v}".encode()
     for i in seed.get("items", []):
         vis_src = VisibilitySource(i.get("visibility_source", VisibilitySource.DECLARED))
         rec = ItemRecord(
