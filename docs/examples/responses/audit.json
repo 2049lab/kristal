@@ -1,0 +1,76 @@
+{
+  "records": [
+    {
+      "audit_id": "aud_1",
+      "at": "2026-11-05T17:40:00+08:00",
+      "account_domain": "home",
+      "user_id": "u1",
+      "actor_app_id": "macos-assistant",
+      "actor_app_name": "Mac 助理",
+      "action": "items.get",
+      "purpose": "查看记忆“用户近期睡眠不好”的出处",
+      "session_id": "s1",
+      "decision": "allow",
+      "permission_ids": [
+        "perm_1"
+      ],
+      "resources": [
+        "itm_8"
+      ]
+    },
+    {
+      "audit_id": "aud_2",
+      "at": "2026-11-05T17:41:00+08:00",
+      "account_domain": "home",
+      "user_id": "u1",
+      "actor_app_id": "macos-assistant",
+      "actor_app_name": "Mac 助理",
+      "action": "tickets.read",
+      "purpose": "用户同意后取回隐藏的消息",
+      "session_id": "s1",
+      "decision": "allow",
+      "resources": [
+        "itm_1"
+      ]
+    },
+    {
+      "audit_id": "aud_3",
+      "at": "2026-11-05T17:45:00+08:00",
+      "account_domain": "home",
+      "user_id": "u1",
+      "actor_app_id": "macos-assistant",
+      "actor_app_name": "Mac 助理",
+      "action": "items.get",
+      "purpose": "回答用户“我最近睡得怎么样”",
+      "session_id": "s1",
+      "decision": "partial",
+      "resources": [
+        "itm_21"
+      ],
+      "withheld": [
+        {
+          "kind": "conversation",
+          "subtype": "agent.session",
+          "owner_app_id": "macos-assistant",
+          "owner_app_name": "Mac 助理",
+          "count": 1,
+          "by_visibility": {
+            "once": 1
+          },
+          "time_range": [
+            "2026-11-05T11:16:10+08:00",
+            "2026-11-05T11:16:10+08:00"
+          ],
+          "items": [
+            {
+              "item_id": "itm_21",
+              "occurred_at": "2026-11-05T11:16:10+08:00"
+            }
+          ],
+          "ticket": "tk_5"
+        }
+      ]
+    }
+  ],
+  "next_cursor": null
+}

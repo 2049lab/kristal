@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "kind": "event",
+  "kind_version": "1",
+  "subtype": "health.workout",
+  "external_id": "workout-20261105-1",
+  "source": {
+    "origin": "apple_watch",
+    "device_id": "sha256-3f9a1c0e"
+  },
+  "occurred_at": "2026-11-05T17:00:00+08:00",
+  "visibility": "domain",
+  "payload": {
+    "ended_at": "2026-11-05T17:30:00+08:00",
+    "value": 5.2,
+    "unit": "km",
+    "attributes": {
+      "activity": "running",
+      "calories_kcal": 320,
+      "avg_heart_rate_bpm": 148
+    }
+  }
+}

@@ -1,0 +1,519 @@
+"""基础设施层：签名算法、mock 数据加载、MySQL / Redis / S3 / Milvus 连接层（离线部分）。"""
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from kristal.infrastructure import signing
+from kristal.infrastructure.mock.seed import load_seed
+from kristal.application.container import memory_context
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_signing_roundtrip_and_encoding():
+    params = [("keys", "github.username,github.email"), ("a", "x y")]
+    assert signing.canonical_query(params) == "a=x%20y&keys=github.username%2Cgithub.email"
+    canon = signing.canonical_string("get", "/v1/memories", params, "u1", "1700000000", "n1", b"")
+    assert canon.split("\n")[0] == "GET" and canon.endswith(hashlib.sha256(b"").hexdigest())
+    sig = signing.sign("sk", canon)
+    assert signing.verify("sk", canon, sig) and not signing.verify("sk2", canon, sig)
+
+
+def test_seed_loads_mock_data():
+    ctx = memory_context("http://test")
+    summary = load_seed(ctx, ROOT / "tests" / "fixtures" / "mock_data")
+    assert {a.app_id for a in ctx.apps.list()} == {"recorder", "assistant", "wearable"} and summary.items == 6
+    assert ctx.apps.get_key("ak_mock_assistant").app_id == "assistant"
+    assert ctx.items.get("demo", "u_alice", "itm_201").kind == "conversation"
+    assert ctx.items.get("demo", "u_alice", "itm_101").processing == {"segmenting": "skipped"}
+    repo = ctx.people.repo
+    assert repo.me("demo", "u_alice").person_id == "p_1" and repo.me("demo", "u_bob").person_id == "p_101"
+    assert repo.attributions_of_items("demo", "u_alice", ["itm_101"]) and repo.samples_of("demo", "u_alice", ["p_3"])
+    assert ctx.types.get("media/recording.meeting") is not None
+    b = ctx.blobs.get("blob_101")
+    assert hashlib.sha256(ctx.blob_storage.read(b)).hexdigest() == b.sha256
+    load_seed(ctx, ROOT / "tests" / "fixtures" / "mock_data")  # 重复加载结果相同
+    assert len(ctx.items.of_user("demo", "u_alice")) == 5
+
+
+def test_seed_missing_dir_is_empty(tmp_path):
+    ctx = memory_context("http://test")
+    load_seed(ctx, tmp_path / "nope")
+    assert not ctx.apps.list()
+
+
+# ---------------- 连接层（全部离线：构造不触网，签名 URL 是本地计算） ----------------
+
+def test_redis_key_prefix_and_escaping():
+    from kristal.infrastructure.clients.redis import Redis, make_key
+    assert make_key("kristal", "ticket", "tk_1") == "kristal:ticket:tk_1"
+    # 段内的 : 和 % 被转义，不同的段组合拼不出同一个键
+    assert make_key("k", "a:b", "c") != make_key("k", "a", "b:c")
+    assert make_key("k", "50%:x") == "k:50%25%3Ax"
+    r = Redis(url="redis://localhost:6379/0")
+    assert r.key("x") == "kristal:x" and r._client is None  # 构造不触网
+    assert Redis(url="redis://h", prefix="dev").key("x") == "dev:x"
+
+
+def test_mysql_table_prefix_and_lazy():
+    import pytest
+    from kristal.infrastructure.clients.mysql import MySQL, blob_of, blob_param
+    db = MySQL(host="h", port=1, user="u", password="p", database="d")
+    assert db.table("items") == "`kristal_items`" and db._engine is None  # 构造不建连接池
+    for bad in ("Items", "x;drop", "", "1a", "a-b"):
+        with pytest.raises(ValueError):
+            db.table(bad)
+    assert blob_of(blob_param(b"\x00\xff")) == b"\x00\xff" and blob_param(None) is None
+
+
+def test_s3_keys_and_presign_offline():
+    """签名是本地计算：内网 / 外网两个域名、virtual 寻址、SigV4；key 统一加前缀，拒绝 ..。"""
+    from kristal.infrastructure.clients.s3 import S3
+    o = S3(access_key="ak", secret_key="sk", bucket="bkt", endpoint="s3.internal.example.com",
+            public_endpoint="https://s3.example.com", region="us-east-1", prefix="kristal/test")
+    assert o.prefix == "kristal/test/" and o.object_key("blobs", "/u1/", "b1") == "kristal/test/blobs/u1/b1"
+    with pytest.raises(ValueError):
+        o.object_key("blobs", "../x")
+    url, headers = o.presign_put("kristal/test/blobs/b1", "audio/mp4", expires=10)
+    assert headers == {"Content-Type": "audio/mp4"}
+    assert url.startswith("https://bkt.s3.example.com/kristal/test/blobs/b1?")  # 签给调用方用外网域名
+    assert "X-Amz-Algorithm=AWS4-HMAC-SHA256" in url and "X-Amz-Expires=60" in url  # 有效期不低于 60 秒
+    inner = o.presign_get_internal("k1")
+    assert inner.startswith("https://bkt.s3.internal.example.com/k1?")
+    path = S3(access_key="a", secret_key="b", bucket="bkt", endpoint="e.example.com", region="r", addressing="path")
+    assert path.presign_get("k").startswith("https://e.example.com/bkt/k?") and path.public_endpoint == "https://e.example.com"
+    with pytest.raises(ValueError):
+        S3(access_key="a", secret_key="b", bucket="", endpoint="e", region="r")
+
+def test_milvus_collection_naming():
+    import pytest
+    from kristal.infrastructure.clients.milvus import Milvus
+    m = Milvus(uri="http://x:1")
+    assert m.collection("memories") == "kristal_memories" and m._client is None
+    with pytest.raises(ValueError):
+        m.collection("Mem-1")
+
+
+def test_build_infra_disabled_by_default_and_secrets_hidden():
+    from kristal.starter.config import Settings
+    from kristal.starter.infra import build_infra
+    off = build_infra(Settings(_env_file=None))
+    assert off.enabled() == {"mysql": False, "redis": False, "s3": False, "milvus": False}
+    s = Settings(_env_file=None, mysql_host="h", mysql_password="pw-xyz", redis_url="redis://h:6379/0", s3_bucket="b",
+                 s3_endpoint="e", s3_access_key="ak", s3_secret_key="sk-xyz", milvus_uri="http://m:1", milvus_password="mv-xyz")
+    on = build_infra(s)
+    assert all(on.enabled().values())
+    assert not any(secret in repr(s) for secret in ("pw-xyz", "sk-xyz", "mv-xyz"))  # SecretStr 不泄露
+    on.close()
+
+
+def _fake_redis(prefix="t"):
+    import fakeredis
+    from kristal.infrastructure.clients.redis import Redis
+    r = Redis(url="redis://fake", prefix=prefix)
+    r._client = fakeredis.FakeRedis()
+    return r
+
+
+def test_redis_queue_routes_by_pool_and_delays():
+    """池 × 车道四个队列：T4（heavy 池）进 heavy-rt / heavy-bulk；延迟任务先进有序集合，到期才搬进 stream，只搬一次。"""
+    import time
+    from kristal.domain.models import Lane, Pool
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.tasks.redis import RedisTaskQueue
+    r = _fake_redis()
+    q = RedisTaskQueue(r)
+    assert q.stream("rt") == "t:queue:{rt}" and q.delayed("heavy-rt") == "t:queue:{heavy-rt}:delayed"
+    t1 = Task("item.process", {}, "i", Lane.RT)
+    t4 = Task("memory.build", {}, "b", Lane.RT, pool=Pool.HEAVY)
+    t4b = Task("memory.build", {}, "b2", Lane.BULK, pool=Pool.HEAVY)
+    q.send_many([t1, t4, t4b])
+    q.send(t4, 30)
+    c = r.client
+    assert [c.xlen(q.stream(x)) for x in ("rt", "bulk", "heavy-rt", "heavy-bulk")] == [1, 0, 1, 1]
+    assert c.zcard(q.delayed("heavy-rt")) == 1 and q.pending("heavy-rt") == 2
+    now = int(time.time() * 1000)
+    assert q.move_due("heavy-rt", now) == 0  # 还没到期
+    assert q.move_due("heavy-rt", now + 31_000) == 1 and q.move_due("heavy-rt", now + 31_000) == 0
+    assert c.xlen(q.stream("heavy-rt")) == 2 and c.zcard(q.delayed("heavy-rt")) == 0
+    # 旧消息体没有 pool：按 main 读；新消息体往返不丢 pool
+    body = t1.to_body()
+    body.pop("pool")
+    assert Task.from_body(body).pool is Pool.MAIN and Task.from_body(t4.to_body()).queue == "heavy-rt"
+
+
+def test_redis_queue_consumes_retries_and_acks(monkeypatch):
+    """消费线程逐条处理并确认（确认后删除，stream 里只留在途的）；失败的确认掉、延迟重投一张 attempt + 1 的。"""
+    import threading
+    from kristal.domain.models import Lane
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.tasks import redis as rq
+    monkeypatch.setattr(rq, "RETRY_DELAY_SECONDS", 0.01)
+    r = _fake_redis()
+    q = rq.RedisTaskQueue(r, block_ms=20, move_interval_seconds=0.02)
+    seen, done = [], threading.Event()
+
+    def handler(task):
+        seen.append((task.dedup, task.attempt))
+        if task.dedup == "bad" and task.attempt == 0:
+            raise RuntimeError("boom")
+        if len(seen) == 3:
+            done.set()
+
+    q.send_many([Task("item.process", {}, "ok", Lane.RT), Task("item.process", {}, "bad", Lane.RT)])
+    q.consume("rt", handler, 2)
+    try:
+        assert done.wait(5), seen
+    finally:
+        q.close()
+    assert sorted(seen) == [("bad", 0), ("bad", 1), ("ok", 0)]
+    assert q.pending("rt") == 0  # 都确认并删掉了
+
+
+def test_redis_queue_reclaims_unacked_messages():
+    """处理它的进程没了（拉走后一直没确认）：超过 claim_idle 由别的实例认领、重新入队一份，旧的确认掉。"""
+    from kristal.domain.models import Lane
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.tasks.redis import GROUP, RedisTaskQueue
+    r = _fake_redis()
+    q = RedisTaskQueue(r, claim_idle_seconds=0)
+    q.send(Task("item.process", {}, "x", Lane.RT))
+    stream = q.stream("rt")
+    got = r.client.xreadgroup(GROUP, "dead-consumer", {stream: ">"}, count=10)
+    assert len(got[0][1]) == 1 and r.client.xpending(stream, GROUP)["pending"] == 1
+    assert q.reclaim("rt") == 1
+    assert r.client.xpending(stream, GROUP)["pending"] == 0 and r.client.xlen(stream) == 1  # 新的一份等着被消费
+    fresh = r.client.xreadgroup(GROUP, "alive", {stream: ">"}, count=10)
+    assert Task.from_body(__import__("json").loads(fresh[0][1][0][1][b"b"])).dedup == "x"
+
+
+def test_extract_json_takes_first_object():
+    from kristal.infrastructure.llm.openai_compat import extract_json
+    assert extract_json('说明：\n```json\n{"a": 1}\n```') == {"a": 1}
+    assert extract_json('{"a": 1}\n{"b": 2}') == {"a": 1}
+    with pytest.raises(ValueError):
+        extract_json("没有对象")
+
+
+def _llm_file(tmp_path, cfg):
+    import json as _json
+    p = tmp_path / "llm.json"
+    p.write_text(_json.dumps(cfg), encoding="utf-8")
+    return p
+
+
+class _FakeClient:
+    """代替 OpenAICompatClient：记下请求体，按顺序返回预设的输出。"""
+    made: list = []
+
+    def __init__(self, ep):
+        self.ep, self.bodies, self.replies = ep, [], ['{"ok": 1}']
+        _FakeClient.made.append(self)
+
+    def complete(self, body, *, task, stage, entry, trace, timeout=None, max_retries=None, fix_round=0):
+        self.bodies.append(body)
+        return self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+
+
+_EP = {"base_url": "http://x", "api_key_env": "K1", "auth_header": "api-key"}
+_SPEC_KW = dict(system="s", render=lambda p: "u", parse=lambda o, p: o, mock=lambda p: {"mock": True},
+                temperature=0.3, max_tokens=10)
+
+
+def test_router_picks_model_by_exact_stage_and_layers_params(tmp_path):
+    """阶段精确匹配选模型；优先级 阶段 > 模型 > 提示词；extra_body 逐层合并；base 继承；同连接同模型共用客户端。"""
+    from kristal.domain.ports import PromptSpec
+    from kristal.infrastructure.llm.router import ModelRouter
+    _FakeClient.made = []
+    path = _llm_file(tmp_path, {
+        "models": {
+            "big": {**_EP, "model": "big-1", "temperature": 1, "max_tokens": 500, "extra_body": {"thinking": "on"}},
+            "big-fast": {"base": "big", "extra_body": {"thinking": "off"}},
+            "small": {**_EP, "api_key_env": "K2", "model": "small-1"},
+            "fake": {"provider": "mock"}},
+        "stages": {
+            "a.write": {"model": "big", "extra_body": {"effort": "low"}, "max_tokens": 900},
+            "a.fast": {"model": "big-fast"},
+            "b.read": {"model": "small", "temperature": 0.2},
+            "c.mock": {"model": "fake"}}})
+    r = ModelRouter.from_file(path, {"K1": "k1", "K2": "k2"}.get, client_factory=_FakeClient)
+    spec = lambda stage: PromptSpec(name="t", stage=stage, **_SPEC_KW)  # noqa: E731
+    w, f, s = (r.request_body(spec(x), {}) for x in ("a.write", "a.fast", "b.read"))
+    assert (w["model"], w["temperature"], w["max_tokens"], w["thinking"], w["effort"]) == ("big-1", 1, 900, "on", "low")
+    assert (f["model"], f["max_tokens"], f["thinking"]) == ("big-1", 500, "off")  # 继承 big，只改思考
+    assert (s["model"], s["temperature"], s["max_tokens"]) == ("small-1", 0.2, 10)  # 没配 max_tokens：用提示词的
+    assert len(_FakeClient.made) == 2 and r._clients["big"] is r._clients["big-fast"]  # 同连接同模型：共用并发上限
+    assert {c.ep.api_key for c in _FakeClient.made} == {"k1", "k2"}
+    assert r.run(spec("a.write"), {}) == {"ok": 1} and r.run(spec("c.mock"), {}) == {"mock": True}
+    from kristal.infrastructure.llm.openai_compat import Rejected
+    with pytest.raises(Rejected):
+        r.run(spec("没配的阶段"), {})
+
+
+def test_router_feeds_back_invalid_output(tmp_path):
+    from kristal.domain.ports import GenerationError, PromptSpec
+    from kristal.infrastructure.llm.router import ModelRouter
+    _FakeClient.made = []
+    path = _llm_file(tmp_path, {"models": {"m": {**_EP, "model": "m"}}, "stages": {"x": {"model": "m"}}})
+    r = ModelRouter.from_file(path, {"K1": "k"}.get, client_factory=_FakeClient)
+    c = _FakeClient.made[0]
+    c.replies = ["不是 JSON", '{"ok": 2}']
+    assert r.run(PromptSpec(name="t", stage="x", **_SPEC_KW), {}) == {"ok": 2}
+    assert c.bodies[1]["messages"][2] == {"role": "assistant", "content": "不是 JSON"}  # 把不合格的输出反馈给模型
+    c.replies = ["还是不对"]
+    with pytest.raises(GenerationError):
+        r.run(PromptSpec(name="t", stage="x", **_SPEC_KW), {})
+
+
+@pytest.mark.parametrize("cfg, msg", [
+    ({"models": {"m": {**_EP, "model": "m", "tempreature": 1}}, "stages": {}}, "不认识的字段"),
+    ({"models": {"m": {**_EP, "model": "m"}}, "stages": {"x": {"model": "m", "effort": "low"}}}, "不认识的字段"),
+    ({"models": {"m": {**_EP, "model": "m"}}, "stages": {"x": {"model": "nope"}}}, "不存在的模型"),
+    ({"models": {"a": {"base": "b"}, "b": {"base": "a"}}, "stages": {}}, "成环"),
+    ({"models": {"a": {"base": "zzz"}}, "stages": {}}, "不存在的模型"),
+    ({"models": {"m": {"model": "m"}}, "stages": {}}, "base_url"),
+    ({"models": {"m": {**_EP, "model": "m", "provider": "x"}}, "stages": {}}, "provider"),
+    ({"models": {"m": {**_EP, "api_key_env": "EMPTY", "model": "m"}}, "stages": {"x": {"model": "m"}}}, "密钥"),
+    ({"models": {}, "stages": {}, "extra": 1}, "只能有"),
+])
+def test_router_rejects_bad_config(tmp_path, cfg, msg):
+    from kristal.infrastructure.llm.router import LlmConfigError, ModelRouter
+    with pytest.raises(LlmConfigError, match=msg):
+        ModelRouter.from_file(_llm_file(tmp_path, cfg), {"K1": "k"}.get, client_factory=_FakeClient)
+
+
+def test_router_unused_model_needs_no_key_and_declared_stages_must_be_configured(tmp_path):
+    from kristal.infrastructure.llm.router import LlmConfigError, ModelRouter
+    path = _llm_file(tmp_path, {"models": {"m": {**_EP, "model": "m"}, "spare": {**_EP, "api_key_env": "NONE",
+                                                                                 "model": "s"}},
+                                "stages": {"x": {"model": "m"}, "old": {"model": "m"}}})
+    r = ModelRouter.from_file(path, {"K1": "k"}.get, client_factory=_FakeClient)  # spare 没被用到：不查密钥
+    r.require({"x"})  # old 没人声明：只告警
+    with pytest.raises(LlmConfigError, match="y"):
+        r.require({"x", "y"})
+
+
+def test_router_default_stage_and_extra_headers(tmp_path):
+    """stages.default 兜底：只配一个模型时所有阶段都用它，单独配了的阶段照旧；服务商要求的请求头写在 extra_headers。"""
+    from kristal.domain.ports import PromptSpec
+    from kristal.infrastructure.llm.openai_compat import auth_headers
+    from kristal.infrastructure.llm.router import LlmConfigError, ModelRouter
+    _FakeClient.made = []
+    path = _llm_file(tmp_path, {
+        "models": {"one": {**_EP, "model": "one-1", "extra_headers": {"x-app": "demo"}},
+                   "two": {**_EP, "model": "two-1"}},
+        "stages": {"default": {"model": "one"}, "b.read": {"model": "two"}}})
+    r = ModelRouter.from_file(path, {"K1": "k"}.get, client_factory=_FakeClient)
+    r.require({"a.write", "b.read", "c.any"})  # 没单独配的都由 default 兜底
+    spec = lambda stage: PromptSpec(name="t", stage=stage, **_SPEC_KW)  # noqa: E731
+    assert r.request_body(spec("a.write"), {})["model"] == "one-1" and r.request_body(spec("b.read"), {})["model"] == "two-1"
+    h = auth_headers(r._clients["one"].ep)
+    assert h["x-app"] == "demo" and h["api-key"] == "k" and "x-app" not in auth_headers(r._clients["two"].ep)
+    bad = _llm_file(tmp_path, {"models": {"m": {**_EP, "model": "m", "extra_headers": {"x": 1}}}, "stages": {}})
+    with pytest.raises(LlmConfigError, match="extra_headers"):
+        ModelRouter.from_file(bad, {"K1": "k"}.get, client_factory=_FakeClient)
+
+
+def test_reranker_document_formats():
+    """精排的请求体：strings（多数服务商：文档是字符串数组）/ objects（文档是 {id, text}）；返回按 index 对回分数。"""
+    import httpx
+    from kristal.infrastructure.llm.retrieval import RetrievalConfigError, build_reranker, HttpReranker
+    from kristal.infrastructure.llm.openai_compat import Endpoint
+    sent = []
+
+    def handler(request):
+        import json as _json
+        sent.append(_json.loads(request.content))
+        return httpx.Response(200, json={"results": [{"index": 1, "relevance_score": 0.9},
+                                                     {"index": 0, "relevance_score": 0.2}]})
+
+    ep = Endpoint(base_url="http://x", api_key="k")
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert HttpReranker(ep, "r", client=client).score("q", ["a", "b"]) == [0.2, 0.9]
+    HttpReranker(ep, "r", instruct="find", client=client, format="objects").score("q", ["a", "b"])
+    assert sent[0] == {"model": "r", "query": "q", "top_n": 2, "documents": ["a", "b"]}
+    assert sent[1]["documents"] == [{"id": "0", "text": "a"}, {"id": "1", "text": "b"}]
+    assert sent[1]["return_documents"] is False and sent[1]["instruct"] == "find"
+    cfg = {"rerank": {"base_url": "http://x", "api_key_env": "K", "model": "r", "format": "xml"}}
+    with pytest.raises(RetrievalConfigError, match="format"):
+        build_reranker(cfg, {"K": "k"}.get)
+
+
+def _declared():
+    from kristal.application.container import default_registries
+    from kristal.infrastructure.llm.mock import MockGenerator
+    profiles, models = default_registries(MockGenerator())
+    return profiles.stages() | models.stages()
+
+
+def test_declared_stages_are_known():
+    from kristal.domain.memory.types.life_timeline_prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
+    from kristal.application.container import default_registries
+    from kristal.infrastructure.llm.mock import MockGenerator
+    # 段内认人的两个阶段（observation.identify.*）不再声明：规则包不配这个策略了
+    assert _declared() == {"observation.understand.audio", "observation.understand.transcript", "life_timeline.style",
+                           "life_timeline.write", "life_timeline.revise", "life_timeline.plan", "life_timeline.assign",
+                           "life_timeline.event", "life_timeline.story", "life_timeline.tidy"}
+    models = default_registries(MockGenerator())[1]
+    assert {s.stage for s in (STYLE_DAY, STYLE_YEAR, DAY, MONTH, REVISE)} <= models.stages()  # 用到的阶段都声明了
+
+
+@pytest.mark.parametrize("name", ["openai", "deepseek", "gemini", "qwen", "ollama"])
+def test_example_configs_cover_every_declared_stage(name, monkeypatch):
+    """examples/config/ 的每份示例都能加载，覆盖代码声明的全部阶段（default 兜底），向量配置也合法。"""
+    from kristal.starter.config import Settings
+    from kristal.starter.runtime import Plan, build_generator, build_retrieval
+    from kristal.infrastructure.clients.connections import Infra
+    path = ROOT / "examples" / "config" / f"{name}.toml"
+    monkeypatch.setenv("KRISTAL_CONFIG", str(path))
+    monkeypatch.delenv("KRISTAL_LLM_PROVIDER")   # conftest 设的 mock 会盖过文件
+    for k in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY", "JINA_API_KEY", "GEMINI_API_KEY", "DASHSCOPE_API_KEY", "OLLAMA_API_KEY"):
+        monkeypatch.setenv(k, "k")
+    s = Settings(_env_file=None)
+    assert s.llm_provider == "config"  # 主配置文件的顶层键就是 Settings 的字段
+    g = build_generator(s, _declared() | {"person.profile"})
+    assert g.stage("person.profile") is not None and g.stage("life_timeline.write") is not None
+    r = build_retrieval(Plan("memory", "off", "memory"), s, Infra(), g)
+    assert r.embedder is not None and r.embedder.dim > 0
+
+
+def test_config_precedence_and_model_tables(tmp_path, monkeypatch):
+    """构造参数 > 环境变量 > kristal.toml > 默认值；模型配置写在同一个文件的表里；指定的文件不存在就报错。"""
+    from kristal.starter.config import Settings
+    from kristal.starter.runtime import ConfigError, build_generator
+    cfg = tmp_path / "kristal.toml"
+    cfg.write_text('port = 9001\nlog_level = "DEBUG"\nllm_provider = "config"\n'
+                   '[models.m]\nbase_url = "http://x"\napi_key_env = "K_TEST"\nmodel = "m-1"\n'
+                   '[stages]\ndefault = { model = "m" }\n', encoding="utf-8")
+    monkeypatch.setenv("KRISTAL_CONFIG", str(cfg))
+    monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "config")
+    monkeypatch.setenv("K_TEST", "k")
+    monkeypatch.setenv("KRISTAL_LOG_LEVEL", "WARNING")
+    s = Settings(_env_file=None)
+    assert (s.port, s.log_level) == (9001, "WARNING")   # 文件给了 port；环境变量盖过文件的 log_level
+    assert Settings(_env_file=None, port=1).port == 1    # 构造参数最优先
+    g = build_generator(s, _declared())
+    assert g.describe() == {"default": "m"}
+    monkeypatch.setenv("KRISTAL_CONFIG", str(tmp_path / "missing.toml"))
+    with pytest.raises(FileNotFoundError):
+        Settings(_env_file=None)
+    empty = tmp_path / "empty.toml"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("KRISTAL_CONFIG", str(empty))
+    with pytest.raises(ConfigError, match="OPENAI_API_KEY"):   # 没有任何模型配置：说清楚怎么配
+        build_generator(Settings(_env_file=None))
+    monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "nope")
+    with pytest.raises(ConfigError):
+        build_generator(Settings(_env_file=None))
+
+
+def test_openai_key_alone_is_enough(monkeypatch):
+    """只设置 OPENAI_API_KEY：所有阶段一个模型，向量用 OpenAI 的 embedding；OPENAI_BASE_URL 可换地址。"""
+    from kristal.starter.config import Settings
+    from kristal.starter.runtime import Plan, build_generator, build_retrieval
+    from kristal.infrastructure.clients.connections import Infra
+    monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "config")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://compat.example/v1")
+    s = Settings(_env_file=None, openai_model="m-small")
+    g = build_generator(s, _declared())
+    assert g.stage("life_timeline.write").model == "openai"
+    assert g.models["openai"].model == "m-small" and g._clients["openai"].ep.base_url == "http://compat.example/v1"
+    r = build_retrieval(Plan("memory", "off", "memory"), s, Infra(), g)
+    assert r.embedder.dim == 1536 and r.reranker is None
+
+
+def test_worker_lanes_from_config():
+    import pytest as _pytest
+    from kristal.starter.config import Settings
+    from kristal.starter.runtime import ConfigError
+    from kristal.starter.worker import worker_lanes
+    # 留空 = 四个队列都消费（只部署一组实例也不漏 T4）
+    assert worker_lanes(Settings(_env_file=None)) == {"rt": 4, "bulk": 2, "heavy-rt": 16, "heavy-bulk": 4}
+    assert worker_lanes(Settings(_env_file=None, worker_lanes="bulk", worker_concurrency_bulk=8)) == {"bulk": 8}
+    assert worker_lanes(Settings(_env_file=None, worker_lanes="heavy-rt,heavy-bulk", worker_concurrency_heavy_rt=32)) == {
+        "heavy-rt": 32, "heavy-bulk": 4}
+    for bad in ("fast", "rt,slow", "heavy"):
+        with _pytest.raises(ConfigError):
+            worker_lanes(Settings(_env_file=None, worker_lanes=bad))
+
+
+def test_ffmpeg_clipper_audio_image_video(tmp_path):
+    """真实 ffmpeg：音频截段转 16k 单声道 wav、图片按相对坐标裁框、视频截段；坏文件抛错（上层转成 422）。"""
+    import shutil
+    import subprocess
+    import wave
+    import pytest as _pytest
+    from kristal.infrastructure.graph.media import FfmpegClipper
+    if not shutil.which("ffmpeg"):
+        _pytest.skip("没有 ffmpeg")
+    run = lambda *a: subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *a], check=True)  # noqa: E731
+    run("-f", "lavfi", "-i", "sine=frequency=440:duration=6", str(tmp_path / "a.mp3"))
+    run("-f", "lavfi", "-i", "color=c=red:s=320x240:d=1", "-frames:v", "1", str(tmp_path / "p.png"))
+    run("-f", "lavfi", "-i", "testsrc=s=320x240:d=4", "-f", "lavfi", "-i", "sine=d=4", "-shortest",
+        str(tmp_path / "v.mp4"))
+    c = FfmpegClipper()
+    data, mime, dur = c.clip((tmp_path / "a.mp3").read_bytes(), "audio", [1000, 4000], None)
+    (tmp_path / "out.wav").write_bytes(data)
+    with wave.open(str(tmp_path / "out.wav")) as w:
+        assert mime == "audio/wav" and dur == 3000 and w.getframerate() == 16000 and w.getnchannels() == 1
+        assert abs(w.getnframes() / 16000 - 3.0) < 0.1
+    img, mime, _ = c.clip(str(tmp_path / "p.png"), "image", None, {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5})
+    assert mime == "image/jpeg" and img[:2] == b"\xff\xd8"
+    vid, mime, dur = c.clip(str(tmp_path / "v.mp4"), "video", [500, 2500], None)
+    assert mime == "video/mp4" and dur == 2000 and len(vid) > 1000
+    frame, mime, _ = c.clip(str(tmp_path / "v.mp4"), "image", None, None)  # 视频没给区间：抽一帧
+    assert mime == "image/jpeg"
+    with _pytest.raises(RuntimeError):
+        c.clip(b"not a media file", "audio", [0, 1000], None)
+
+
+def test_s3_external_size_treats_403_and_404_as_unreadable():
+    """登记外部对象：不存在（404）、没权限（403，没有列目录权限时不存在的对象也是 403）都算读不到；其他错误照常抛。"""
+    from botocore.exceptions import ClientError
+    from kristal.infrastructure.clients.s3 import S3
+    from kristal.infrastructure.storage.s3_blobs import S3BlobStorage
+    s3 = S3(access_key="a", secret_key="b", bucket="bkt", endpoint="e", region="r", prefix="p")
+
+    class Fake:
+        def __init__(self, code): self.code = code
+        def head_object(self, **kw):
+            if self.code == 200:
+                return {"ContentLength": 7}
+            raise ClientError({"Error": {"Code": str(self.code)}, "ResponseMetadata": {"HTTPStatusCode": self.code}}, "HeadObject")
+    store = S3BlobStorage(s3)
+    for code, want in ((200, 7), (404, None), (403, None)):
+        s3._clients[s3.endpoint] = Fake(code)
+        assert store.external_size("recordings/x.m4a") == want, code
+    s3._clients[s3.endpoint] = Fake(500)
+    with pytest.raises(ClientError):
+        store.external_size("recordings/x.m4a")
+    assert store.protected("p/blobs/1") is True and store.protected("recordings/x") is False
+
+
+def test_s3_sha256_streams_and_complete_rejects_mismatch():
+    """S3 上 :complete 要真的校验哈希（流式分块算，不整文件读进内存）；对象不存在为 None。"""
+    import hashlib
+    from botocore.exceptions import ClientError
+    from kristal.infrastructure.clients.s3 import S3
+    from kristal.infrastructure.storage.s3_blobs import S3BlobStorage
+    from kristal.domain.models import BlobRecord
+    s3 = S3(access_key="a", secret_key="b", bucket="bkt", endpoint="e", region="r", prefix="p")
+    data = b"x" * (3 * (1 << 20) + 5)
+
+    class Body:
+        def iter_chunks(self, n):
+            for i in range(0, len(data), n):
+                yield data[i:i + n]
+
+    class Fake:
+        def get_object(self, Key, **kw):
+            if Key.endswith("missing"):
+                raise ClientError({"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject")
+            return {"Body": Body()}
+    s3._clients[s3.endpoint] = Fake()
+    assert s3.sha256("p/blobs/x") == hashlib.sha256(data).hexdigest() and s3.sha256("p/missing") is None
+    blob = BlobRecord("b1", "d", "u", "a", "0" * 64, len(data), "audio/mp4", "pending", None, "")
+    assert S3BlobStorage(s3).sha256_of(blob) == hashlib.sha256(data).hexdigest()

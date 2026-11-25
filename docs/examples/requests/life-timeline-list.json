@@ -1,0 +1,13 @@
+{
+  "time_range": {
+    "from": "2026-01-01T00:00:00+08:00",
+    "to": "2027-01-01T00:00:00+08:00"
+  },
+  "levels": ["month"],
+  "order": "asc",
+  "limit": 12,
+  "access": {
+    "session_id": "letter-20261112-01",
+    "purpose": "人生来信：回顾今年每个月"
+  }
+}

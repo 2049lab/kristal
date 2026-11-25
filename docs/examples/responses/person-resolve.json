@@ -1,0 +1,23 @@
+{
+  "persons": {
+    "p_3": {
+      "person_id": "p_3",
+      "name": "张三",
+      "person_type": "human",
+      "confirmed": true,
+      "status": "active"
+    },
+    "p_9": {
+      "person_id": "p_3",
+      "name": "张三",
+      "person_type": "human",
+      "confirmed": true,
+      "status": "merged"
+    },
+    "p_x": {
+      "person_id": "p_x",
+      "confirmed": false,
+      "status": "unknown"
+    }
+  }
+}

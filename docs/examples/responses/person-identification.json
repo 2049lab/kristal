@@ -1,0 +1,36 @@
+{
+  "identification_id": "idn_8f2",
+  "status": "done",
+  "results": [
+    {
+      "key": "spk1",
+      "status": "matched",
+      "person_id": "p_3",
+      "person_type": "human",
+      "name": "张三",
+      "confidence": 0.93,
+      "samples_added": [
+        "smp_41"
+      ]
+    },
+    {
+      "key": "spk2",
+      "status": "matched",
+      "person_id": "p_1",
+      "person_type": "user",
+      "name": "我",
+      "confidence": 0.99
+    },
+    {
+      "key": "face_1",
+      "status": "created",
+      "person_id": "p_0mwe7x",
+      "person_type": "human",
+      "samples_added": [
+        "smp_42"
+      ]
+    }
+  ],
+  "created_at": "2026-11-12T18:00:00+08:00",
+  "updated_at": "2026-11-12T18:00:21+08:00"
+}

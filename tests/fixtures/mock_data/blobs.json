@@ -1,0 +1,64 @@
+{
+  "blobs": [
+    {
+      "blob_id": "blob_101",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "recorder",
+      "sha256": "a1d5e0db03332a0e8982d625618f000c92aeb1a26d29865c003767d2801e4299",
+      "size": 122,
+      "mime_type": "audio/mp4",
+      "name": "周一项目周会.m4a",
+      "status": "ready",
+      "content_text": "张三: 检索方案这周五之前我给结论。\n我: 我倾向用混合检索。\n说话人: 对比数据我来准备。"
+    },
+    {
+      "blob_id": "blob_102",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "recorder",
+      "sha256": "ba95cc4e8037b243370ed5a5c2d7e34a3ec213168464aac81fdfbe06d40af269",
+      "size": 101,
+      "mime_type": "audio/mp4",
+      "name": "周三方案评审.m4a",
+      "status": "ready",
+      "content_text": "说话人: 对比数据准备好了，混合检索召回率高 8%。\n张三: 那就定混合检索。"
+    },
+    {
+      "blob_id": "blob_103",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "recorder",
+      "sha256": "696c9ab43e53c9a37f7c4e5eae1d5f8088a5213e10169e55ae1c46d38b674b7f",
+      "size": 51,
+      "mime_type": "audio/mp4",
+      "name": "银行客服来电.m4a",
+      "status": "ready",
+      "content_text": "客服: 请报一下卡号后四位。\n我: 1234。"
+    },
+    {
+      "blob_id": "blob_face_zhangsan",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "recorder",
+      "sha256": "ce8e91bcf9fc9e1a25dbb34b72f95bb2721139585f79a76b46c28a798912c232",
+      "size": 18,
+      "mime_type": "image/jpeg",
+      "name": "张三.jpg",
+      "status": "ready",
+      "content_text": "fake-jpeg-zhangsan"
+    },
+    {
+      "blob_id": "blob_voice_me",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "recorder",
+      "sha256": "86a40b2ee3e76bdf99f20d884c9ae993b1ebdaed321723ed31ecc6a60e2eff10",
+      "size": 56,
+      "mime_type": "audio/mp4",
+      "name": "我的声音.m4a",
+      "status": "ready",
+      "content_text": "我: 这是我的声音样本，用来识别我自己。"
+    }
+  ]
+}

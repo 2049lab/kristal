@@ -1,0 +1,24 @@
+# DeepSeek（OpenAI 兼容）：生成用 deepseek-chat；DeepSeek 没有向量模型，向量和精排用 Jina。
+# 用法：KRISTAL_CONFIG=examples/config/deepseek.toml，并设置 DEEPSEEK_API_KEY、JINA_API_KEY。
+# 模型名以服务商当前提供的为准。
+llm_provider = "config"
+
+[models.main]
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+model = "deepseek-chat"
+
+[stages]
+default = { model = "main" }
+"life_timeline.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
+
+[embedding]
+base_url = "https://api.jina.ai/v1"
+api_key_env = "JINA_API_KEY"
+model = "jina-embeddings-v3"
+dimensions = 1024
+
+[rerank]
+base_url = "https://api.jina.ai/v1"
+api_key_env = "JINA_API_KEY"
+model = "jina-reranker-v2-base-multilingual"

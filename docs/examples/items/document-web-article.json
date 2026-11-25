@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0",
+  "kind": "document",
+  "kind_version": "1",
+  "subtype": "web.article",
+  "external_id": "url-sha256-0710f37b5ed4bdce",
+  "source": {
+    "origin": "chrome"
+  },
+  "occurred_at": "2026-11-05T10:00:00+08:00",
+  "visibility": "domain",
+  "metadata": {
+    "capture_level": "complete",
+    "body_source": "defuddle"
+  },
+  "payload": {
+    "title": "向量数据库选型笔记",
+    "url": "https://example.com/post/42?utm_source=x",
+    "canonical_url": "https://example.com/post/42",
+    "language": "zh",
+    "author": "作者甲",
+    "published_at": "2026-10-20T08:00:00+08:00",
+    "content": [
+      {
+        "type": "text",
+        "format": "markdown",
+        "text": "## 背景\n\n我们比较了三种向量数据库，延迟对比如下图："
+      },
+      {
+        "type": "image",
+        "ref": {
+          "url": "https://example.com/chart.png"
+        },
+        "mime_type": "image/png"
+      },
+      {
+        "type": "text",
+        "format": "markdown",
+        "text": "结论：数据量在千万级以内时优先考虑……"
+      }
+    ],
+    "attachments": [
+      {
+        "type": "file",
+        "ref": {
+          "url": "https://example.com/report.pdf"
+        },
+        "mime_type": "application/pdf",
+        "name": "report.pdf"
+      }
+    ]
+  }
+}

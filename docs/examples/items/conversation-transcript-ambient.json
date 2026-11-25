@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "kind": "conversation",
+  "kind_version": "1",
+  "subtype": "transcript.ambient",
+  "external_id": "rec-20261116-0007-seg-01",
+  "thread_id": "rec-20261116-0007",
+  "source": {
+    "origin": "wearable"
+  },
+  "occurred_at": "2026-11-16T10:00:00+08:00",
+  "payload": {
+    "messages": [
+      {
+        "id": "u-0001",
+        "role": "participant",
+        "at": "2026-11-16T10:00:00+08:00",
+        "content": [
+          {
+            "type": "text",
+            "text": "检索方案这周五之前我给结论。"
+          }
+        ]
+      },
+      {
+        "id": "u-0002",
+        "role": "user",
+        "at": "2026-11-16T10:00:05+08:00",
+        "content": [
+          {
+            "type": "text",
+            "text": "我倾向用混合检索，召回率高一些。"
+          }
+        ]
+      },
+      {
+        "id": "u-0003",
+        "role": "participant",
+        "at": "2026-11-16T10:00:11+08:00",
+        "content": [
+          {
+            "type": "text",
+            "text": "对比数据我周三前发出来。"
+          }
+        ]
+      }
+    ]
+  }
+}

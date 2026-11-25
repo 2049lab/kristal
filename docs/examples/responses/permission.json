@@ -1,0 +1,13 @@
+{
+  "permission_id": "perm_1",
+  "owner_app_id": "watch",
+  "owner_app_name": "手表",
+  "target": {
+    "scope": "event/health.*"
+  },
+  "grantee_app_id": "macos-assistant",
+  "grantee_app_name": "Mac 助理",
+  "level": "app",
+  "set_by": "settings",
+  "updated_at": "2026-11-05T18:00:00+08:00"
+}

@@ -1,0 +1,46 @@
+{
+  "relations": [
+    {
+      "relation_id": "rel_1",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "from_person_id": "p_1",
+      "to_person_id": "p_3",
+      "type": "上级",
+      "source": "user",
+      "created_at": "2026-11-07T08:00:00+08:00"
+    },
+    {
+      "relation_id": "rel_2",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "from_person_id": "p_1",
+      "to_person_id": "p_4",
+      "type": "同事",
+      "source": "inferred",
+      "created_at": "2026-11-07T08:00:00+08:00",
+      "confidence": 0.72
+    },
+    {
+      "relation_id": "rel_3",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "from_person_id": "p_1",
+      "to_person_id": "p_6",
+      "type": "妈妈",
+      "source": "user",
+      "created_at": "2026-11-07T08:00:00+08:00"
+    },
+    {
+      "relation_id": "rel_4",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "from_person_id": "p_3",
+      "to_person_id": "p_4",
+      "type": "同事",
+      "source": "inferred",
+      "created_at": "2026-11-07T08:00:00+08:00",
+      "confidence": 0.65
+    }
+  ]
+}

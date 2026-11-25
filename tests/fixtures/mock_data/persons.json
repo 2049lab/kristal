@@ -1,0 +1,98 @@
+{
+  "persons": [
+    {
+      "person_id": "p_1",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "person_type": "user",
+      "source": "user",
+      "created_at": "2026-11-01T08:00:00+08:00",
+      "name": "林小雨"
+    },
+    {
+      "person_id": "p_2",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "person_type": "agent",
+      "source": "imported",
+      "created_at": "2026-11-06T19:00:05+08:00",
+      "name": "AI 助理"
+    },
+    {
+      "person_id": "p_3",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "person_type": "human",
+      "source": "user",
+      "created_at": "2026-11-01T16:00:00+08:00",
+      "name": "张三",
+      "aliases": [
+        "三哥",
+        "张总"
+      ],
+      "description": "A 项目负责人",
+      "relation_to_user": "上级"
+    },
+    {
+      "person_id": "p_4",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "person_type": "human",
+      "source": "inferred",
+      "created_at": "2026-11-06T19:00:00+08:00",
+      "name": "李四",
+      "confidence": 0.86,
+      "relation_to_user": "同事"
+    },
+    {
+      "person_id": "p_5",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "person_type": "human",
+      "source": "inferred",
+      "created_at": "2026-11-03T10:00:00+08:00",
+      "confidence": 0.55
+    },
+    {
+      "person_id": "p_6",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "person_type": "human",
+      "source": "user",
+      "created_at": "2026-11-07T20:00:00+08:00",
+      "name": "王丽",
+      "aliases": [
+        "妈妈"
+      ],
+      "relation_to_user": "家人"
+    },
+    {
+      "person_id": "p_7",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "person_type": "human",
+      "source": "inferred",
+      "created_at": "2026-11-06T17:00:00+08:00",
+      "name": "银行客服",
+      "confidence": 0.6
+    },
+    {
+      "person_id": "p_101",
+      "account_domain": "demo",
+      "user_id": "u_bob",
+      "person_type": "user",
+      "source": "user",
+      "created_at": "2026-11-06T21:00:00+08:00",
+      "name": "周小北"
+    },
+    {
+      "person_id": "p_102",
+      "account_domain": "demo",
+      "user_id": "u_bob",
+      "person_type": "agent",
+      "source": "imported",
+      "created_at": "2026-11-06T21:00:04+08:00",
+      "name": "AI 助理"
+    }
+  ]
+}

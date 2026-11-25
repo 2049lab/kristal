@@ -1,0 +1,313 @@
+"""日志中心与大模型调用日志（docs/internals/observability.md）：脱敏、不截断（拆行）、链路 ID 在上下文和线程池里的传递、
+patcher 写 trace_id、langfuse 的 trace ID 和空操作、一次写入引发的整条生产链路沿用同一个 trace_id。"""
+
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from loguru import logger
+from pydantic import SecretStr
+
+from kristal.api.capture.items import ItemsBatchRequest
+from kristal.application.container import build_services
+from kristal.domain.models import Visibility
+from kristal.domain.observation.kinds.common import GapDurationSegmentation
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+from kristal.infrastructure.telemetry import langfuse, logs, trace
+from kristal.starter import log_setup
+
+from test_pipeline import REC, ROOT, START, recording
+
+
+@pytest.fixture()
+def records():
+    """抓日志记录（经过全局 patcher）。"""
+    out: list[dict] = []
+    logger.configure(patcher=log_setup._patch)
+    hid = logger.add(lambda m: out.append(m.record), level="DEBUG", format="{message}")
+    yield out
+    logger.remove(hid)
+
+
+@dataclass
+class _Row:
+    item_id: str
+    at: datetime
+    tags: set
+    secret_key: str
+
+
+def test_clean_masks_secrets_signed_urls_and_binaries_but_keeps_content():
+    data = {
+        "headers": {"Authorization": "Bearer t-1", "X-Signature": "sig", "x-admin-token": "adm", "X-App-Key": "ak_1"},
+        "token": "tok", "sk": "s3cret", "prompt_tokens": 12, "password": SecretStr("pw"), "empty_token": "",
+        "url": "https://s3.example.com/b/k.wav?X-Amz-Credential=AK%2F1&X-Amz-Expires=900&X-Amz-Signature=abc&x=1",
+        "file": b"\x00\x01binary", "visibility": Visibility.ONCE,
+        "row": _Row("itm_1", datetime(2026, 11, 19, 8, tzinfo=timezone.utc), {"b", "a"}, "k"),
+        "text": "今天和老周聊了换工作的事" * 50,
+    }
+    c = logs.clean(data)
+    assert c["headers"] == {"Authorization": "***", "X-Signature": "***", "x-admin-token": "***", "X-App-Key": "ak_1"}
+    assert (c["token"], c["sk"], c["password"], c["prompt_tokens"]) == ("***", "***", "***", 12)
+    assert c["url"] == "https://s3.example.com/b/k.wav?X-Amz-Credential=***&X-Amz-Expires=900&X-Amz-Signature=***&x=1"
+    assert c["file"]["bytes"] == 8 and len(c["file"]["sha256"]) == 64
+    assert c["visibility"] == "once"
+    assert c["row"] == {"item_id": "itm_1", "at": "2026-11-19T08:00:00+00:00", "tags": ["a", "b"], "secret_key": "***"}
+    assert c["text"] == data["text"]  # 正文原样，不截断
+    json.dumps(c)
+
+
+def test_step_splits_long_data_into_lines_without_losing_anything(records, monkeypatch):
+    monkeypatch.setattr(logs, "LINE_MAX_CHARS", 1000)
+    text = "".join(f"第{i}句话。" for i in range(800))
+    with trace.bind(trace_id="t-split", flow="T2 切段"):
+        logs.step("6 理解", "第 1/1 段理解完成", segment={"text": text})
+    mine = [r for r in records if "第 1/1 段理解完成" in r["message"]]
+    assert len(mine) > 3
+    assert all(r["message"].startswith("[T2 切段 · 6 理解] 第 1/1 段理解完成（数据较长分") for r in mine)
+    assert len({r["message"].split("log=")[1][:6] for r in mine}) == 1
+    joined = "".join(r["message"].split("）| ", 1)[1] for r in mine)
+    assert json.loads(joined) == {"segment": {"text": text}}
+    assert all(r["extra"]["trace_id"] == "t-split" for r in mine)
+
+
+def test_trace_bind_carry_and_patcher(records):
+    """上下文里的链路 ID 进每条日志的 extra.trace_id；线程池不自动带，carry 包一层就带上；退出范围后恢复。"""
+    assert trace.adopt("wearable-1.a:b") == "wearable-1.a:b"
+    assert len(trace.adopt("bad id\n")) == 32 and len(trace.adopt(None)) == 32
+    with trace.bind(trace_id="t-ctx", flow="接口", user="demo:u1"):
+        logger.info("in-request")
+        with ThreadPoolExecutor(2) as ex:
+            ex.submit(trace.carry(lambda: logger.info("carried"))).result()
+            ex.submit(lambda: logger.info("not-carried")).result()
+        t = threading.Thread(target=trace.carry(lambda: logger.info("thread-carried")))
+        t.start()
+        t.join()
+    logger.info("outside")
+    got = {r["message"]: (r["extra"]["trace_id"], r["extra"].get("userId")) for r in records}
+    assert got["in-request"] == ("t-ctx", "demo:u1") and got["carried"] == ("t-ctx", "demo:u1")
+    assert got["thread-carried"][0] == "t-ctx"
+    assert got["not-carried"][0] == "" and got["outside"][0] == ""
+
+
+class _FakeObs:
+    def __init__(self, sink, kw):
+        self.sink, self.kw = sink, kw
+        self.id = f"span{len([1 for k, _ in sink if k == 'start'])}"
+        sink.append(("start", kw))
+
+    def update_trace(self, **kw):
+        self.sink.append(("trace", kw))
+
+    def update(self, **kw):
+        self.sink.append(("update", kw))
+
+    def end(self):
+        self.sink.append(("end", {"name": self.kw["name"]}))
+
+
+class _FakeLangfuse:
+    def __init__(self):
+        self.calls: list = []
+
+    def start_observation(self, **kw):
+        return _FakeObs(self.calls, kw)
+
+    def flush(self):
+        self.calls.append(("flush", {}))
+
+
+@pytest.fixture()
+def fake_langfuse():
+    fake = _FakeLangfuse()
+    langfuse.configure(public_key="", secret_key="", host="", environment="", client=fake)
+    yield fake
+    langfuse.configure(public_key="", secret_key="", host="", environment="")
+
+
+def test_langfuse_off_by_default_is_noop():
+    assert not langfuse.enabled()
+    with langfuse.observe("x", input={"a": 1}) as o:
+        o.update(output="y", usage={"input": 1})
+
+
+def test_langfuse_trace_id_follows_trace_id_value(fake_langfuse):
+    hexid = "4f1c2a9d8e7b46a0b3c5d6e7f8091a2b"
+    assert langfuse.trace_id_of(hexid) == hexid
+    other = langfuse.trace_id_of("wearable-1")
+    assert other == langfuse.trace_id_of("wearable-1") and len(other) == 32 and other != hexid
+    assert langfuse.environment_name("Staging") == "staging" and langfuse.environment_name("langfuse") == "env-langfuse"
+    with trace.bind(trace_id=hexid, flow="T4 生成记忆", user="demo:u1", task={"name": "memory.build"}):
+        with langfuse.observe("life_timeline.day.write", model="m", input=[
+                {"role": "user", "content": "听 https://x/a.wav?X-Amz-Signature=zz"}], metadata={"stage": "s"}) as o:
+            o.update(output="写好了", usage={"input": 10, "output": 5, "reasoning": None})
+        with pytest.raises(RuntimeError):
+            with langfuse.observe("fails"):
+                raise RuntimeError("boom")
+    start = fake_langfuse.calls[0][1]
+    assert start["trace_context"] == {"trace_id": hexid} and start["name"] == "life_timeline.day.write"
+    assert start["input"][0]["content"] == "听 https://x/a.wav?X-Amz-Signature=***"
+    assert start["metadata"]["service"] == "kristal" and start["metadata"]["flow"] == "T4 生成记忆"
+    assert ("trace", {"user_id": "demo:u1", "tags": ["kristal"],
+                      "metadata": {"service": "kristal", "trace_id": hexid}}) in fake_langfuse.calls
+    assert ("update", {"output": "写好了", "usage_details": {"input": 10, "output": 5}}) in fake_langfuse.calls
+    assert any(k == "update" and v.get("level") == "ERROR" for k, v in fake_langfuse.calls)
+    assert sum(k == "end" for k, _ in fake_langfuse.calls) == 2
+
+
+def test_whole_pipeline_keeps_the_request_trace_id(records):
+    """一次写入（带 trace_id）引发的 T1 → T2 → T3 → T4 和后续任务，日志都带同一个 ID；每个任务的流程名是中文名。"""
+    clock = ManualClock(START + timedelta(hours=1))
+    queue = LocalTaskQueue(clock)
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue,
+                         generator=MockGenerator(), segmentation=GapDurationSegmentation(gap=300, max_duration=900,
+                                                                                         silence=600),
+                         debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30)
+    tid = "4f1c2a9d8e7b46a0b3c5d6e7f8091a2b"
+    with trace.bind(trace_id=tid, flow="写入（POST /v1/items:batch）"):
+        svc.items.write_batch(REC, ItemsBatchRequest(items=[recording("r1", 0), recording("r2", 2)]), trace=tid)
+    queue.run_until_idle()
+    clock.advance(30 * 60)
+    queue.run_until_idle()
+    flows = {r["message"].split("]")[0].split(" · ")[0].lstrip("[") for r in records if r["extra"]["trace_id"] == tid}
+    assert {"写入（POST /v1/items:batch）", "T1 原文处理", "T2 切段", "T3 消费变化", "T4 生成记忆"} <= flows
+    starts = [r for r in records if "· 任务] 开始执行" in r["message"]]
+    assert starts and all(r["extra"]["trace_id"] == tid for r in starts)
+    understood = [r for r in records if "· 6 理解]" in r["message"]]
+    assert understood and "这周把检索方案定下来" in understood[0]["message"]  # 环节日志带完整内容
+
+
+def test_merged_signal_says_which_trace_it_joined(records):
+    """补法 1（observability.md §1）：同一对象已有一张在途时，后来的请求合并进去；按后来请求的 ID 查，日志写明合并进了哪个 ID。"""
+    from kristal.application.pipeline.tasks import Dispatcher
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+    dedup = MemoryDedup()
+    d = Dispatcher(LocalTaskQueue(ManualClock(START)), dedup, MemoryLocker(), MemoryCounter())
+    a, b = "a" * 32, "b" * 32
+    with trace.bind(trace_id=a):
+        assert d.submit(Task("observation.segment", {}, "obs:x", "rt", a))
+    with trace.bind(trace_id=b):
+        assert not d.submit(Task("observation.segment", {}, "obs:x", "rt", b))
+        assert d.submit_many([Task("memory.consume", {}, "obs:x", "rt", b), Task("memory.consume", {}, "c:1", "rt", b)]) == 1
+    mine = [r for r in records if r["extra"]["trace_id"] == b and "合并进去" in r["message"]]
+    assert len(mine) == 2 and all(f"trace_id={a}" in r["message"] or f"['{a}']" in r["message"] for r in mine)
+    assert all(f'"merged_into_trace":"{a}"' in r["message"] for r in mine)
+    assert dedup.holder("obs:x") == a and dedup.holder("c:1") == b
+    dedup.release("obs:x")
+    assert dedup.holder("obs:x") is None
+
+
+def test_redis_dedup_holder_reads_old_marker_as_unknown():
+    """升级前写的去重标记值是 "1"：读成未知，不当成链路 ID。"""
+    from kristal.infrastructure.storage.redis_kv import RedisDedup
+
+    class FakeClient:
+        def __init__(self):
+            self.kv = {}
+
+        def set(self, k, v, nx=False, ex=None):
+            if nx and k in self.kv:
+                return None
+            self.kv[k] = v.encode()
+            return True
+
+        def get(self, k):
+            return self.kv.get(k)
+
+        def delete(self, k):
+            self.kv.pop(k, None)
+
+    class FakeRedis:
+        client = FakeClient()
+
+        def key(self, *parts):
+            return ":".join(parts)
+
+    dd = RedisDedup(FakeRedis())
+    assert dd.claim("k", 60, "t-1") and not dd.claim("k", 60, "t-2") and dd.holder("k") == "t-1"
+    FakeRedis.client.kv["task:old"] = b"1"
+    assert dd.holder("old") is None and dd.holder("missing") is None
+
+
+def test_langfuse_groups_calls_by_task_and_skips_empty_groups(fake_langfuse):
+    """一个任务里的模型调用归到同一个 span 下（名字带处理的对象）；第一次调模型才建 span，没调模型的任务不留空组；
+    线程池里并行的调用（trace.carry）共用这一组。"""
+    from kristal.application.pipeline.tasks import Dispatcher, TaskHandler
+    from kristal.domain.ports import Task
+    from kristal.infrastructure.memory.pipeline import MemoryCounter, MemoryDedup, MemoryLocker
+
+    class Build(TaskHandler):
+        name = "memory.build"
+
+        def run(self, task):
+            with langfuse.observe("life_timeline.style"):
+                pass
+            with ThreadPoolExecutor(2) as ex:
+                list(ex.map(trace.carry(lambda n: langfuse.observe(n).__enter__()), ["a", "b"]))
+
+    class Quiet(TaskHandler):
+        name = "memory.consume"
+
+        def run(self, task):
+            pass
+
+    d = Dispatcher(LocalTaskQueue(ManualClock(START)), MemoryDedup(), MemoryLocker(), MemoryCounter())
+    d.register(Build())
+    d.register(Quiet())
+    tid = "c" * 32
+    d.handle(Task("memory.build", {"account_domain": "d", "user_id": "u", "unit": "day:2026-11-11"}, "b:1", "rt", tid))
+    d.handle(Task("memory.consume", {"account_domain": "d", "user_id": "u"}, "c:1", "rt", tid))
+    starts = [kw for k, kw in fake_langfuse.calls if k == "start"]
+    groups = [kw for kw in starts if kw["as_type"] == "span"]
+    assert [g["name"] for g in groups] == ["T4 生成记忆 · day:2026-11-11"]  # 只有调了模型的任务有组
+    gens = [kw for kw in starts if kw["as_type"] != "span"]
+    assert len(gens) == 3 and all(g["trace_context"] == {"trace_id": tid, "parent_span_id": "span0"} for g in gens)
+    assert ("end", {"name": "T4 生成记忆 · day:2026-11-11"}) in fake_langfuse.calls
+    # 组是 trace 的根节点：用户、标签要设在它上面（langfuse 取根节点上的 trace 属性），紧跟在组建好之后
+    i = next(n for n, (k, kw) in enumerate(fake_langfuse.calls) if k == "start" and kw["as_type"] == "span")
+    assert fake_langfuse.calls[i + 1] == ("trace", {"user_id": "d:u", "tags": ["kristal"],
+                                                    "metadata": {"service": "kristal", "trace_id": tid}})
+
+
+def test_every_route_logs_full_request_and_response(tmp_path):
+    """所有接口都经同一个切面记完整入参出参：业务接口、healthz、文档页（非 JSON 的响应只记大小和 sha256）。"""
+    from fastapi.testclient import TestClient
+    from kristal.starter.config import Settings
+    from kristal.starter.web.app import create_app
+    s = Settings(log_dir=tmp_path, mock_data_dir=ROOT / "tests" / "fixtures" / "mock_data", _env_file=None)
+    c = TestClient(create_app(s), base_url="http://testserver" + s.base_path)  # 会重设 sink，抓日志的 sink 之后再挂
+    records: list[dict] = []
+    hid = logger.add(lambda m: records.append(m.record), format="{message}")
+    try:
+        for path in ("/healthz", "/docs", "/v1/person/me"):
+            c.get(path, headers={"X-Trace-Id": "route-" + path.strip("/").replace("/", "-"),
+                                 "X-App-Key": "ak_mock_assistant", "X-User-Id": "u_alice"})
+    finally:
+        logger.remove(hid)
+    for path in ("/healthz", "/docs", "/v1/person/me"):
+        tid = "route-" + path.strip("/").replace("/", "-")
+        mine = [r["message"] for r in records if r["extra"]["trace_id"] == tid]
+        assert any("· 收到请求]" in m for m in mine) and any("· 返回响应]" in m for m in mine), path
+    docs = next(r["message"] for r in records if r["extra"]["trace_id"] == "route-docs" and "返回响应" in r["message"])
+    assert '"sha256"' in docs and "<html" not in docs.lower()
+    health = next(r["message"] for r in records if r["extra"]["trace_id"] == "route-healthz" and "返回响应" in r["message"])
+    assert '"status":"ok"' in health
+
+
+def test_json_log_keeps_tag_like_content(tmp_path, capsys):
+    """JSON 输出（KRISTAL_LOG_JSON）：正文里的 “<要素名>”、HTML 原样保留，不被当成颜色标签解析。"""
+    import json
+
+    log_setup.setup_logging(tmp_path, "INFO", json=True)
+    with trace.bind(trace_id="t-json"):
+        logger.info("请求 | {}", '{"elements": {"<要素名>": "…"}, "html": "<b>x</b>"}')
+    logger.complete()
+    line = [x for x in capsys.readouterr().err.splitlines() if "要素名" in x][0]
+    rec = json.loads(line)["record"]
+    assert "<要素名>" in rec["message"] and "<b>x</b>" in rec["message"] and rec["extra"]["trace_id"] == "t-json"
+    logger.remove()

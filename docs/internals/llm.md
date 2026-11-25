@@ -1,0 +1,101 @@
+# 生成模型：端口、配置、可靠性
+
+管观察层的理解、人生叙事的生成怎么调模型。代码：`domain/ports.py`（`PromptSpec`、`Generator`、`GenerationError`、`RateLimited`）、`infrastructure/llm/openai_compat.py`（通用客户端）、`infrastructure/llm/router.py`（按阶段选模型）、`infrastructure/llm/mock.py`；示例配置 `examples/config/`；提示词：`domain/observation/understanding.py`、`domain/memory/types/life_timeline_prompts.py`。
+
+## 1. 端口
+
+一个模型任务 = 一个 `PromptSpec`：名字、阶段（按阶段选模型和参数，见 §2）、system 提示词、`render(payload)` 渲染用户消息、`parse(输出, payload)` 校验规整、`mock(payload)` 确定性结果、温度、最大 token。
+`render` 可以返回一个字符串，也可以返回**内容数组**（文字 + `input_audio` / `image_url` / `video_url`），媒体都是签名 URL（不传 base64，避免请求体过大）：身份比对、外貌描述用的就是这种。业务代码只调 `generator.run(spec, payload, trace=...)`，拿到校验过的 JSON 对象，不知道背后是哪个模型。
+
+| 实现 | 用在哪 | 做法 |
+|---|---|---|
+| `MockGenerator` | 单测、本地联调（`KRISTAL_LLM_PROVIDER=mock`） | 用 spec 自带的 mock 产出，再走同一个 parse |
+| `ModelRouter` | 真实部署（`config`） | 按 `spec.stage` 在模型配置里精确匹配阶段 → 模型，拼请求体，交给这个模型的 `OpenAICompatClient`（`/chat/completions`，非流式）；模型配成 `provider: mock` 时用 spec 的 mock |
+
+两层：`OpenAICompatClient` 只认地址、密钥、认证方式、请求体（重试、超时、429、日志都在这里）；模型特有的参数（模型名、温度、思考开关……）写在配置里，由 `ModelRouter` 拼进请求体。新增一个模型只是多一条配置，只有接口和 OpenAI 协议不兼容时才写新的客户端。
+
+## 2. 配置
+
+模型配置写在 `kristal.toml` 的 `[models.*]`、`[stages]`、`[embedding]`、`[rerank]` 几段里（当前目录或 `KRISTAL_CONFIG` 指向的文件；库调用时也可以直接传）。`KRISTAL_LLM_PROVIDER`：`auto`（默认，有模型配置就用，没有启动报错）/ `config` / `mock`（确定性输出，单测用）。只设了 `OPENAI_API_KEY` 时用 OpenAI 的默认配置（`KRISTAL_OPENAI_MODEL`，默认 `gpt-4o-mini`）。密钥在文件里只写环境变量名（`api_key_env`），值从进程环境或 `.env` 读，不进文件。
+
+### 2.1 阶段由代码声明
+
+| 谁声明 | 怎么声明 | 现有的阶段 |
+|---|---|---|
+| 每种记忆类型 | `MemoryModel.stages`（类属性），自己定义有哪些步骤，约定以记忆类型开头 | 人生叙事：`life_timeline.style`（立意）、`life_timeline.write`（落笔，日和月、年上卷共用）、`life_timeline.revise`（修正）、`life_timeline.plan`（读取时的检索规划，web 进程调用）、`life_timeline.assign`（归事件）、`life_timeline.event`（事件梗概）、`life_timeline.story`（事件叙事）、`life_timeline.tidy`（整理） |
+| 每个清洗规则包 | 规则包里调模型的策略带 `stages`；理解是 `LlmUnderstander(generator, "observation.understand.<规则包>")`，段内认人（可选，现在都不配）是 `LlmIdentityResolver(generator, "observation.identify.<规则包>")` | `observation.understand.audio`、`observation.understand.transcript`（配了段内认人时还有 `observation.identify.audio`、`observation.identify.transcript`） |
+| 人物 | `domain/graph/identify_prompts.STAGES`、`profile_prompts.STAGES` | `person.identify`（比对和复核共用）、`person.describe`（外貌、声音）、`person.profile`（配角的画像）、`person.profile.user`（本人的画像）；`domain/graph/interpretation/registry.STAGES`：`person.interpret.growth`、`.parallel`、`.letter`（画像的第二层）|
+
+加一种记忆类型：在 `stages` 里声明它的步骤，在模型配置的 `stages` 里给每个步骤配模型。
+
+### 2.2 配置文件
+
+```toml
+[models.main]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "gpt-4o-mini"
+
+[models.writer]            # 继承 main，只改模型
+base = "main"
+model = "gpt-4o"
+
+[stages]
+default = { model = "main" }                       # 没单独配的阶段都用它
+"life_timeline.write" = { model = "writer" }
+"life_timeline.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
+```
+
+| 字段 | 说明 |
+|---|---|
+| `models.<名字>` | 连接：`base_url`、`api_key_env`、`auth_header`（`bearer` / `api-key`）、`extra_headers`（服务商要求的额外请求头）；模型默认参数：`model`（请求里的模型名）、`temperature`、`max_tokens`、`extra_body`（如思考强度）；可靠性：`timeout_seconds`、`max_retries`、`concurrency`（每进程并发上限） |
+| `models.<名字>.base` | 继承另一条配置，只改几项（字段覆盖，`extra_body` 合并），如同一个模型开 / 关思考各一条 |
+| `stages.<阶段>` | `model`（必填）+ 这个阶段的覆盖项 `extra_body`、`max_tokens`、`temperature`、`timeout_seconds`、`max_retries` |
+| `stages.default` | 没单独配的阶段都用它 |
+
+- **优先级**：阶段 > 模型 > 提示词自带的默认值；`extra_body` 从模型到阶段逐层合并。
+- **启动校验**（配置有错，web 和 worker 都直接起不来）：字段写错、阶段引用了不存在的模型、`base` 引用不存在或成环、被阶段用到的模型密钥为空、代码声明的阶段既没单独配也没有 `default`。配了但没人声明的阶段只告警。没被任何阶段用到的模型不要求密钥。
+
+### 2.3 示例配置
+
+[`examples/config/`](../../examples/config/) 有 OpenAI、DeepSeek、Gemini、通义千问和 Ollama（本地部署）的示例。
+写给人读的阶段（`life_timeline.write`、`.revise`、`.event`、`.story`、`person.profile*`）建议用强一些的模型；
+读路径上的 `life_timeline.plan` 要快速失败（超时短、不重试，失败时退回按时间读）。思考模型的思考 token 也算在 `max_tokens`
+里，太小会在思考中途截断（日志 `finish=length`）。
+
+### 2.4 检索用的模型（`embedding`、`rerank` 两段）
+
+代码：`infrastructure/llm/retrieval.py`（`OpenAIEmbedder`、`HttpReranker`、mock）。和生成模型同一个配置文件；web 和 worker 都装（web 检索、worker 写向量索引）。没配 `embedding` 时带问题读取不走语义检索；没配 `rerank` 时不精排。
+
+| 段 | 默认 | 说明 |
+|---|---|---|
+| `embedding` | 例：`text-embedding-3-small`，`dimensions: 1536`；字段 `base_url`、`api_key_env`、`model`、`dimensions`、`query_instruct` 等 | `/v1/embeddings`，一次最多 16 段；问题按 `query_instruct` 写成 `Instruct: … Query: …`，超时 `query_timeout_seconds`（2 秒）、不重试；写索引时超时 `timeout_seconds`（10 秒）、重试 2 次。**改维度要重建向量索引**（Milvus 集合、数据库里的 `vectors` 表） |
+| `rerank` | 例：Jina、Cohere、SiliconFlow 的 rerank 模型；`format`：`strings`（文档是字符串数组，默认）/ `objects`（`{id, text}`） | `/v1/rerank`，`instruct` 说明要判断什么；超时 2 秒、不重试 |
+
+阶段的覆盖项另有 `timeout_seconds`、`max_retries`：`life_timeline.plan` 配成 6 秒、不重试（读路径上要快速失败，退回按时间读）。前面有网关时，读路径上的超时要低于网关的超时，否则模型慢时整个请求被网关切断。
+
+## 3. 失败怎么处理
+
+| 情况 | 处理 |
+|---|---|
+| 网络错误、超时、5xx | 指数退避重试（最多 `MAX_RETRIES` 次） |
+| 429 | 退避重试仍限速 → 抛 `RateLimited`，任务延迟 30 秒重投、不计失败次数，不占着 worker |
+| 其他 4xx | 不重试（配置或请求有误），抛 `GenerationError` |
+| 输出不是 JSON / 校验不过 | 先剥掉 ```json 包裹，取第一个完整的 JSON 对象；不合格时把上一次的输出和不合格的原因反馈给模型让它修改，最多三次，仍不合格抛 `GenerationError` |
+| `GenerationError` | 任务失败交给队列重试，同一对象失败 5 次标记 failed（[pipeline.md §3.3](pipeline.md#33-失败和重试)） |
+
+模型都在事务之外调用；调用失败不会写半截结果。
+
+## 4. 日志
+
+每次调用记完整的请求体（system、user 消息全文和模型参数）、第几次、状态码、耗时、返回全文、token 数（含思考 token）、`max_tokens`、思考强度、`finish_reason`；输出不合格时记原因和原文，通过后记解析出的结果。认证头不记，媒体 URL 去掉签名参数。同一份内容同时作为 generation 上报 langfuse，trace 由 `trace_id` 定（[observability.md](observability.md)）。思考模型不限思考强度时，一天的立意、落笔、修正加上月和年的汇总可能要十几分钟，大部分 token 是思考；按阶段配思考强度（`extra_body`）。
+
+## 5. 提示词的约定
+
+- 对所有素材类型通用，不提“录音”“转写”；素材类型由 `kind/subtype` 和各层 `context` 合并成的说明告诉模型。
+- 人物只用代号：用户本人统一写 `{{me}}`（读取时按记忆类型的人称显示：第一人称“我”，旁观者视角显示本人的名字，没有名字时显示“你”；每段第一次写到本人都写 `{{me}}`，不用“他”代替，同一段里主语没变的后续句子可以省略主语），其他人 `{{p_3}}`；不写名字和关系称谓；原话里的名字可以放在引号里。输出由 `PersonCodec` 校验：输入里没有的代号换成“某人”，引号外漏出来的名字换回代号。
+- 引用素材用短标（`c1`、`d2`），不暴露真实 ID，解析后再换回。
+- 叙事的写法见 [life-timeline.md](life-timeline.md)；人物画像的写法见 [concepts §8.7](../concepts.md#87-人物画像)，
+  去 AI 味的清单两者共用一份（`domain/writing.py`）。
+- 媒体输入（比对、描述）：一次最多 16 段 `【初值】`，音频统一截成 16k 单声道 wav，
+  图片按框裁，视频有区间截段、没区间抽一帧；每段都是对象存储外网域名的签名 URL（模型服务通常访问不到内网域名）。

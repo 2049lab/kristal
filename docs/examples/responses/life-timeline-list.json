@@ -1,0 +1,53 @@
+{
+  "memories": [
+    {
+      "memory_id": "mem_40",
+      "memory_type": "life_timeline",
+      "version": 7,
+      "content": "十月，张三把检索项目交到他手里……",
+      "content_template": "十月，{{p_3}} 把检索项目交到 {{me}} 手里……",
+      "data": {
+        "level": "month",
+        "period": "2026-10",
+        "title": "接下检索项目的十月",
+        "logline": "从旁观到接手，第一次独自扛起一个项目",
+        "mood": "紧绷，后来松下来",
+        "themes": ["职业上的自我证明"],
+        "portrait": "",
+        "cast": [],
+        "moments": [],
+        "beats": [
+          { "text": "10 月 3 日接手项目", "memory_ids": ["mem_21"], "periods": ["2026-10-03"] }
+        ],
+        "heat": 0.64,
+        "highlights": [],
+        "children": [
+          { "memory_id": "mem_21", "period": "2026-10-03", "title": "接手的那天", "logline": "周会上被点名接手检索项目", "mood": "意外", "heat": 0.8 }
+        ]
+      },
+      "time_range": ["2026-10-03T09:00:00+08:00", "2026-10-30T22:10:00+08:00"],
+      "mentions": [{ "person_id": "p_3", "name": "张三", "confirmed": true }],
+      "identity_confirmed": true,
+      "sources": [],
+      "sources_total": 0,
+      "visibility": "app",
+      "created_at": "2026-10-04T01:00:00+08:00",
+      "updated_at": "2026-10-31T01:00:00+08:00"
+    }
+  ],
+  "next_cursor": null,
+  "complete": false,
+  "withheld": [
+    {
+      "kind": "event",
+      "subtype": "health.blood_pressure",
+      "owner_app_id": "watch",
+      "owner_app_name": "手表",
+      "count": 3,
+      "by_visibility": { "once": 3 },
+      "time_range": ["2026-11-09T07:00:00+08:00", "2026-11-09T22:00:00+08:00"],
+      "items": [{ "item_id": "itm_610", "occurred_at": "2026-11-09T22:00:00+08:00" }],
+      "ticket": "tk_31"
+    }
+  ]
+}

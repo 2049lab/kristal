@@ -1,0 +1,11 @@
+{
+  "app_id": "macos-assistant",
+  "name": "Mac 助理",
+  "owner": "owner@example.com",
+  "account_domain": "home",
+  "read_scopes": [
+    "event/health.*",
+    "document/*"
+  ],
+  "trust": "first_party"
+}

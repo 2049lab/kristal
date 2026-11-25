@@ -1,0 +1,86 @@
+{
+  "modality": "voice",
+  "material": {
+    "ref": {
+      "blob_id": "blob_31"
+    },
+    "transcript": {
+      "segments": [
+        {
+          "time_ms": [
+            12000,
+            18000
+          ],
+          "sender": {
+            "id": "spk1"
+          },
+          "text": "大家好，今天把检索方案定下来"
+        },
+        {
+          "time_ms": [
+            30000,
+            36000
+          ],
+          "sender": {
+            "id": "spk2"
+          },
+          "text": "我这边倾向混合检索"
+        }
+      ]
+    }
+  },
+  "subjects": [
+    {
+      "key": "spk1",
+      "samples": [
+        {
+          "ref": {
+            "blob_id": "blob_31"
+          },
+          "range_ms": [
+            12000,
+            18000
+          ]
+        }
+      ],
+      "hint": {
+        "name": "张总"
+      }
+    },
+    {
+      "key": "spk2",
+      "samples": [
+        {
+          "ref": {
+            "blob_id": "blob_31"
+          },
+          "range_ms": [
+            30000,
+            36000
+          ]
+        }
+      ],
+      "hint": {
+        "role": "user"
+      }
+    },
+    {
+      "key": "face_1",
+      "samples": [
+        {
+          "ref": {
+            "blob_id": "blob_photo_9"
+          },
+          "region": {
+            "x": 0.12,
+            "y": 0.2,
+            "w": 0.18,
+            "h": 0.3
+          },
+          "modality": "face"
+        }
+      ]
+    }
+  ],
+  "create_unknown": true
+}

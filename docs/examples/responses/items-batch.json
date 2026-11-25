@@ -1,0 +1,53 @@
+{
+  "results": [
+    {
+      "external_id": "hr-20261105-0800",
+      "status": "accepted",
+      "item_id": "itm_101",
+      "version": 1,
+      "visibility": "app",
+      "visibility_source": "declared"
+    },
+    {
+      "external_id": "shot-declared-session",
+      "status": "accepted",
+      "item_id": "itm_103",
+      "version": 1,
+      "visibility": "once",
+      "visibility_source": "adjusted"
+    },
+    {
+      "external_id": "hr-20261105-0801",
+      "status": "duplicate",
+      "item_id": "itm_102",
+      "version": 1,
+      "visibility": "app",
+      "visibility_source": "declared"
+    },
+    {
+      "external_id": "claude-code-f9431ed6",
+      "status": "updated",
+      "item_id": "itm_1",
+      "version": 4,
+      "visibility": "app",
+      "visibility_source": "declared",
+      "messages": {
+        "added": 2,
+        "updated": 0,
+        "unchanged": 3
+      }
+    },
+    {
+      "external_id": "bad-1",
+      "status": "rejected",
+      "error": {
+        "code": 42201,
+        "msg": "occurred_at 必填",
+        "error": "schema_invalid",
+        "details": {
+          "path": "$.occurred_at"
+        }
+      }
+    }
+  ]
+}

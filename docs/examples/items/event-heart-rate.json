@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "kind": "event",
+  "kind_version": "1",
+  "subtype": "health.heart_rate",
+  "external_id": "hr-20261105-0800",
+  "source": {
+    "origin": "apple_watch",
+    "device_id": "sha256-3f9a1c0e"
+  },
+  "occurred_at": "2026-11-05T16:00:00+08:00",
+  "visibility": "app",
+  "payload": {
+    "value": 72,
+    "unit": "bpm"
+  }
+}

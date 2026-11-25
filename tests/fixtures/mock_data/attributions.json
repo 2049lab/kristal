@@ -1,0 +1,216 @@
+{
+  "attributions": [
+    {
+      "attribution_id": "attr_1",
+      "item_id": "itm_101",
+      "locator": {
+        "time_ms": [
+          0,
+          4500
+        ]
+      },
+      "role": "speaker",
+      "person_id": "p_3",
+      "source": "user",
+      "cluster_id": "voice:zhangsan"
+    },
+    {
+      "attribution_id": "attr_2",
+      "item_id": "itm_101",
+      "locator": {
+        "time_ms": [
+          5000,
+          9500
+        ]
+      },
+      "role": "speaker",
+      "person_id": "p_1",
+      "source": "inferred",
+      "confidence": 0.96,
+      "cluster_id": "voice:me"
+    },
+    {
+      "attribution_id": "attr_3",
+      "item_id": "itm_101",
+      "locator": {
+        "time_ms": [
+          10000,
+          14500
+        ]
+      },
+      "role": "speaker",
+      "person_id": "p_5",
+      "source": "inferred",
+      "confidence": 0.55,
+      "cluster_id": "voice:unknown-1"
+    },
+    {
+      "attribution_id": "attr_4",
+      "item_id": "itm_102",
+      "locator": {
+        "time_ms": [
+          0,
+          4500
+        ]
+      },
+      "role": "speaker",
+      "person_id": "p_5",
+      "source": "inferred",
+      "confidence": 0.55,
+      "cluster_id": "voice:unknown-1"
+    },
+    {
+      "attribution_id": "attr_5",
+      "item_id": "itm_102",
+      "locator": {
+        "time_ms": [
+          5000,
+          9500
+        ]
+      },
+      "role": "speaker",
+      "person_id": "p_3",
+      "source": "inferred",
+      "confidence": 0.93,
+      "cluster_id": "voice:zhangsan"
+    },
+    {
+      "attribution_id": "attr_6",
+      "item_id": "itm_103",
+      "locator": {
+        "time_ms": [
+          0,
+          4500
+        ]
+      },
+      "role": "speaker",
+      "person_id": "p_7",
+      "source": "inferred",
+      "confidence": 0.6,
+      "cluster_id": "voice:bank"
+    },
+    {
+      "attribution_id": "attr_7",
+      "item_id": "itm_103",
+      "locator": {
+        "time_ms": [
+          5000,
+          9500
+        ]
+      },
+      "role": "speaker",
+      "person_id": "p_1",
+      "source": "inferred",
+      "confidence": 0.95,
+      "cluster_id": "voice:me"
+    },
+    {
+      "attribution_id": "attr_8",
+      "item_id": "itm_201",
+      "locator": {
+        "message_id": "m1"
+      },
+      "role": "speaker",
+      "person_id": "p_1",
+      "source": "imported",
+      "cluster_id": "itm_201:user"
+    },
+    {
+      "attribution_id": "attr_9",
+      "item_id": "itm_201",
+      "locator": {
+        "message_id": "m1"
+      },
+      "role": "mentioned",
+      "person_id": "p_3",
+      "source": "inferred",
+      "confidence": 0.9
+    },
+    {
+      "attribution_id": "attr_10",
+      "item_id": "itm_201",
+      "locator": {
+        "message_id": "m1"
+      },
+      "role": "mentioned",
+      "person_id": "p_4",
+      "source": "inferred",
+      "confidence": 0.86
+    },
+    {
+      "attribution_id": "attr_11",
+      "item_id": "itm_201",
+      "locator": {
+        "message_id": "m2"
+      },
+      "role": "speaker",
+      "person_id": "p_2",
+      "source": "imported",
+      "cluster_id": "itm_201:assistant"
+    },
+    {
+      "attribution_id": "attr_12",
+      "item_id": "itm_201",
+      "locator": {
+        "message_id": "m3"
+      },
+      "role": "speaker",
+      "person_id": "p_1",
+      "source": "imported",
+      "cluster_id": "itm_201:user"
+    },
+    {
+      "attribution_id": "attr_13",
+      "item_id": "itm_202",
+      "locator": {
+        "message_id": "m1"
+      },
+      "role": "speaker",
+      "person_id": "p_1",
+      "source": "imported",
+      "cluster_id": "itm_202:user"
+    },
+    {
+      "attribution_id": "attr_14",
+      "item_id": "itm_202",
+      "locator": {
+        "message_id": "m1"
+      },
+      "role": "mentioned",
+      "person_id": "p_6",
+      "source": "inferred",
+      "confidence": 0.9
+    },
+    {
+      "attribution_id": "attr_15",
+      "item_id": "itm_202",
+      "locator": {
+        "message_id": "m2"
+      },
+      "role": "speaker",
+      "person_id": "p_2",
+      "source": "imported",
+      "cluster_id": "itm_202:assistant"
+    },
+    {
+      "attribution_id": "attr_16",
+      "item_id": "itm_301",
+      "locator": {
+        "message_id": "m1"
+      },
+      "role": "speaker",
+      "person_id": "p_101",
+      "source": "imported"
+    },
+    {
+      "attribution_id": "attr_17",
+      "item_id": "itm_301",
+      "locator": {
+        "message_id": "m2"
+      },
+      "role": "speaker",
+      "person_id": "p_102",
+      "source": "imported"
+    }
+  ]
+}

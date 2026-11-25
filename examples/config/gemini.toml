@@ -1,0 +1,25 @@
+# Gemini（OpenAI 兼容接口）：生成和向量都走 Gemini。
+# 用法：KRISTAL_CONFIG=examples/config/gemini.toml，并设置 GEMINI_API_KEY。
+# 模型名以服务商当前提供的为准。
+llm_provider = "config"
+
+[models.main]
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key_env = "GEMINI_API_KEY"
+model = "gemini-2.5-flash"
+
+[models.writer]
+base = "main"
+model = "gemini-2.5-pro"
+
+[stages]
+default = { model = "main" }
+"life_timeline.write" = { model = "writer" }
+"life_timeline.revise" = { model = "writer" }
+"life_timeline.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
+
+[embedding]
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key_env = "GEMINI_API_KEY"
+model = "gemini-embedding-001"
+dimensions = 1536
