@@ -96,7 +96,7 @@ class BuildUnit(TaskHandler):
             rt.labels.ensure(d, u, [label])
             same = existing is not None and existing.same_content(draft, label_id)
             ts = timeutil.iso(rt.clock.now())  # 和“距上次生成”的判断用同一个时钟
-            rec = MemoryRecord(MemoryRecord.id_of(key, mt, unit, draft.index), d, u, mt, unit, draft.facet,
+            rec = MemoryRecord(MemoryRecord.id_of(key, mt, unit, draft.index), d, u, mt, unit, draft.level,
                                draft.content_template, draft.data, draft.start_at, draft.end_at, label_id, label,
                                list(draft.sources), built,
                                version=(existing.version if same else existing.version + 1) if existing else 1,

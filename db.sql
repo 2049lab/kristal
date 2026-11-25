@@ -275,7 +275,7 @@ CREATE TABLE `mem_memories` (
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
 	`memory_type` varchar(32) NOT NULL COMMENT '记忆类型，如 life_timeline',
 	`unit` varchar(64) NOT NULL COMMENT '工作单元，如 day:2026-11-10、month:2026-11',
-	`facet` varchar(32) NOT NULL COMMENT '类型自定义的过滤维度（人生叙事：day / month / year）',
+	`level` varchar(32) NOT NULL COMMENT '类型自定义的过滤维度（人生叙事：day / month / year）',
 	`content_template` mediumtext COMMENT '正文，人物用代号（读取时换成当前名字）',
 	`data` mediumtext COMMENT 'JSON：类型专属内容（人生叙事：标题、情绪、主题、小确幸、热度、关键片段……）',
 	`start_ms` bigint(20) NOT NULL COMMENT '覆盖的开始时间，毫秒',

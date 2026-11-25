@@ -28,7 +28,7 @@ def test_workbench_pages_and_views(tmp_path):
     for path in ("memories", "events", "segments"):
         page = c.get(f"/v1/workbench/{path}", params={"user_id": "u_alice"}, headers=WB).json()
         assert all(x["text"] and isinstance(x["raw"], dict) for x in page["items"])
-    assert c.get("/v1/workbench/memories", params={"user_id": "u_alice", "facet": "x"}, headers=WB).status_code == 400
+    assert c.get("/v1/workbench/memories", params={"user_id": "u_alice", "level": "x"}, headers=WB).status_code == 400
     assert c.get("/v1/workbench/memories", params={"user_id": "u_alice", "cursor": "bad"}, headers=WB).status_code == 400
 
 

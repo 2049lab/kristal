@@ -17,7 +17,7 @@ from loguru import logger
 from kristal.domain.ports import VectorDoc, VectorHit
 from kristal.infrastructure.clients.milvus import Milvus
 
-_STR = {"chunk_id": 64, "user_key": 40, "account_domain": 64, "user_id": 128, "memory_id": 40, "facet": 32,
+_STR = {"chunk_id": 64, "user_key": 40, "account_domain": 64, "user_id": 128, "memory_id": 40, "level": 32,
         "period": 16, "label_id": 40}
 HNSW = {"M": 16, "efConstruction": 200}   # 【初值】
 SEARCH_EF = 64                            # 【初值】
@@ -85,7 +85,7 @@ class MilvusVectorIndex:
         name = self._collection(doc.memory_type)
         uk = user_key(doc.account_domain, doc.user_id)
         rows = [{"chunk_id": f"{doc.memory_id}#{i}", "user_key": uk, "account_domain": doc.account_domain,
-                 "user_id": doc.user_id, "memory_id": doc.memory_id, "facet": doc.facet, "period": doc.period,
+                 "user_id": doc.user_id, "memory_id": doc.memory_id, "level": doc.level, "period": doc.period,
                  "label_id": doc.label_id, "chunk": i, "start_ms": doc.start_ms, "end_ms": doc.end_ms,
                  "version": doc.version, "vector": v} for i, v in enumerate(vectors)]
         if rows:
@@ -98,13 +98,13 @@ class MilvusVectorIndex:
                                   filter=f"{self._user(account_domain, user_id)} and memory_id == {_q(memory_id)}")
 
     def search(self, account_domain: str, user_id: str, memory_type: str, vector: list[float],
-               label_ids: list[str], facets: list[str], limit: int, lo_ms: int | None = None,
+               label_ids: list[str], levels: list[str], limit: int, lo_ms: int | None = None,
                hi_ms: int | None = None) -> list[VectorHit]:
         if not label_ids:
             return []
         expr = f"{self._user(account_domain, user_id)} and {_in('label_id', label_ids)}"
-        if facets:
-            expr += f" and {_in('facet', list(facets))}"
+        if levels:
+            expr += f" and {_in('level', list(levels))}"
         if lo_ms is not None:
             expr += f" and end_ms >= {int(lo_ms)}"
         if hi_ms is not None:

@@ -84,7 +84,7 @@ def unit_of_period(period: str) -> str:
     raise invalid_request(f"周期格式不对：{period}（应为 2026、2026-11 或 2026-11-09）")
 
 
-CHAPTER_FACETS = tuple(x.value for x in LifeLevel)
+CHAPTER_LEVELS = tuple(x.value for x in LifeLevel)
 
 
 def _day_of(ms_: int | None) -> str:
@@ -232,7 +232,7 @@ def units_of_periods(periods: Sequence[str], levels: Sequence[str]) -> list[str]
     out: list[str] = []
     for p in periods:
         own = _period_level(p)
-        for lv in (LifeLevel(x) for x in levels if x in CHAPTER_FACETS):  # 事件没有周期，精确路不取
+        for lv in (LifeLevel(x) for x in levels if x in CHAPTER_LEVELS):  # 事件没有周期，精确路不取
             if lv is own:
                 out.append(unit_of(own, p))
             elif _ORDER[lv] > _ORDER[own]:
@@ -246,7 +246,7 @@ def units_of_periods(periods: Sequence[str], levels: Sequence[str]) -> list[str]
 
 
 def _in_scope(r: MemoryRecord, q: RecallQuery, scope: RecallScope, levels: Sequence[str]) -> bool:
-    return (r.label_id in scope.label_ids and r.memory_id not in scope.exclude and r.facet in levels
+    return (r.label_id in scope.label_ids and r.memory_id not in scope.exclude and r.level in levels
             and (q.time_lo is None or r.end_at >= q.time_lo) and (q.time_hi is None or r.start_at < q.time_hi))
 
 
@@ -678,7 +678,7 @@ class LifeTimelineModel(MemoryModel):
 
     def chapter_links(self, record: MemoryRecord) -> list[LifeChapterLink] | None:
         """叙事的一章写到了哪些事件（立意时判定，存在 data.events）→ 章节关系表的行；事件、事件叙事不是章节，返回 None。"""
-        if record.facet not in CHAPTER_FACETS:
+        if record.level not in CHAPTER_LEVELS:
             return None
         return [LifeChapterLink(record.memory_id, x["event_id"], record.account_domain, record.user_id, record.unit,
                                 x["role"], int(record.start_at.timestamp() * 1000)) for x in record.data.get("events", [])]
@@ -834,7 +834,7 @@ class LifeTimelineModel(MemoryModel):
             "events": _chapter_events(payload, inp),
         }
         return MemoryDraft(codec.decode(out["narrative"]), data, segs[0].start_at, max(s.end_at for s in segs),
-                           tuple(sources), facet=LifeLevel.DAY.value, notes=notes)
+                           tuple(sources), level=LifeLevel.DAY.value, notes=notes)
 
     # ---- 事件的梗概（event:<id>）：输入是它的全部记录、出处段的标题和概括、关键段的原文、关系；配料表 = 记录的出处段 ----
     def _gather_event(self, key: UserKey, unit: str, reader: MemoryReader) -> BuildInput:
@@ -931,7 +931,7 @@ class LifeTimelineModel(MemoryModel):
                 "logline": codec.decode(out["logline"])}
         return MemoryDraft(codec.decode(out["narrative"]), data, min(s.start_at for s in inp.primary),
                            max(s.end_at for s in inp.primary), tuple(sorted(weights.items(), key=lambda x: -x[1])),
-                           facet="story")
+                           level="story")
 
     def _event(self, inp: BuildInput, gen: Generator, trace: str) -> MemoryDraft:
         ev, entries = inp.extra["event"], inp.extra["entries"]
@@ -968,7 +968,7 @@ class LifeTimelineModel(MemoryModel):
                                 "segment_ids": [refs[m["ref"]].segment_id]} for m in out["milestones"]],
                 "themes": out["themes"], "cast": [c for c in (codec.long(x) for x in out["cast"]) if c and c != "me"]}
         return MemoryDraft(data["summary"], data, min(s.start_at for s in inp.primary), max(s.end_at for s in inp.primary),
-                           tuple(sorted(weights.items(), key=lambda x: -x[1])), facet="event")
+                           tuple(sorted(weights.items(), key=lambda x: -x[1])), level="event")
 
     def _rollup(self, inp: BuildInput, level: LifeLevel, period: str, gen: Generator, trace: str) -> MemoryDraft:
         children = inp.children
@@ -1017,7 +1017,7 @@ class LifeTimelineModel(MemoryModel):
         sources = sorted(weights.items(), key=lambda x: -x[1])
         sources += _input_only(sources, inp.extra.get("prior_segments", []))
         return MemoryDraft(codec.decode(out["narrative"]), data, children[0].start_at,
-                           max(c.end_at for c in children), tuple(sources), facet=level.value, notes=notes)
+                           max(c.end_at for c in children), tuple(sources), level=level.value, notes=notes)
 
     # ---------------- 消费 ----------------
     def routes(self) -> list[RecallRoute]:
@@ -1071,7 +1071,7 @@ class LifeTimelineModel(MemoryModel):
         """第 0 块：周期、标题、一句话、情绪、母题；之后正文按段落各一块（过短的并到下一段，过长的按 CHUNK_CHARS 切）。
         事件：标题 + 梗概一块。"""
         d = record.data
-        if record.facet == "event":
+        if record.level == "event":
             return [f"{render(d.get('title', ''))}：{render(d.get('summary', ''))}"]
         head = "；".join(x for x in (d.get("period", ""), render(d.get("title", "")), render(d.get("logline", "")),
                                     d.get("mood", ""), "、".join(d.get("themes") or [])) if x)
@@ -1089,9 +1089,9 @@ class LifeTimelineModel(MemoryModel):
 
     def present(self, record: MemoryRecord, render: Callable[[str], str]) -> dict[str, Any]:
         data = dict(record.data)
-        if record.facet == "story":
+        if record.level == "story":
             return {**data, "title": render(data.get("title", "")), "logline": render(data.get("logline", ""))}
-        if record.facet == "event":
+        if record.level == "event":
             return {**data, "title": render(data.get("title", "")), "summary": render(data.get("summary", "")),
                     "impact_why": render(data.get("impact_why", "")),
                     "milestones": [{**m, "text": render(m["text"])} for m in data.get("milestones", [])],

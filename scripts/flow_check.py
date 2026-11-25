@@ -2,7 +2,7 @@
 
 用法：
     kristal &                                   # 先起服务（relaxed 或 strict 都行）
-    python scripts/flow_check.py --base http://127.0.0.1:8000/api/mem
+    python scripts/flow_check.py --base http://127.0.0.1:8000
 
 每次运行前服务应是刚启动的状态（数据 = mock_data/）。脚本自己签名，所以 strict 模式也能跑。
 结果打印到终端并写入 logs/flow_check.log。
@@ -416,7 +416,7 @@ def silent_wav(seconds: int) -> bytes:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default="http://127.0.0.1:8000/api/mem", help="服务地址，含根路径")
+    ap.add_argument("--base", default="http://127.0.0.1:8000", help="服务地址，含根路径（配了 KRISTAL_BASE_PATH 时带上它）")
     ap.add_argument("--admin-token", default="flow-check")
     args = ap.parse_args()
     c, rep = Client(args.base, args.admin_token), Report()

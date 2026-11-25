@@ -193,7 +193,7 @@ class LifeEventsAppService:
                 if m is None or scope.classify(m)[0] != "readable":
                     continue  # 读不到的章节不列（不进 withheld：事件本身能读，章节要读时走 life_timeline:get）
                 render = renderer_for(self.ctx, self.models, m, scope.people(self.ctx))
-                chapters.setdefault(c.event_id, []).append({"memory_id": m.memory_id, "level": m.facet,
+                chapters.setdefault(c.event_id, []).append({"memory_id": m.memory_id, "level": m.level,
                                                             "period": m.data.get("period", ""),
                                                             "title": render(m.data.get("title", "")), "role": c.role})
         events = self._render(scope, readable, include, stories=stories, chapters=chapters, entries=entries, links=links,

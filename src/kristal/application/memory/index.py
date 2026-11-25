@@ -47,7 +47,7 @@ class IndexMemory(TaskHandler):
         m = found[0]
         texts = model.chunks(m, index_renderer(rt.models, m))
         vectors = r.embedder.embed(texts) if texts else []
-        doc = VectorDoc(d, u, mt, mid, m.facet, str(m.data.get("period", m.unit)), int(m.start_at.timestamp() * 1000),
+        doc = VectorDoc(d, u, mt, mid, m.level, str(m.data.get("period", m.unit)), int(m.start_at.timestamp() * 1000),
                         int(m.end_at.timestamp() * 1000), m.label_id, m.version)
         r.vectors.replace(doc, vectors)
         step("写入", f"记忆 {mid} 第 {m.version} 版切成 {len(texts)} 块、共 {sum(len(t) for t in texts)} 字，整体替换向量索引里的块",

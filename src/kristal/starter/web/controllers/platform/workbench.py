@@ -21,9 +21,9 @@ def overview(user_id: str, c: Caller = CallerDep, s: Services = ServicesDep):
 
 
 @router.get("/memories", responses={200: {"model": WorkbenchPage}}, summary="记忆工作台：人生叙事")
-def memories(user_id: str, facet: str = "day", limit: int = Limit, cursor: str | None = None,
+def memories(user_id: str, level: str = "day", limit: int = Limit, cursor: str | None = None,
              c: Caller = CallerDep, s: Services = ServicesDep):
-    return s.workbench.memories(c.account_domain, user_id, facet, limit, cursor)
+    return s.workbench.memories(c.account_domain, user_id, level, limit, cursor)
 
 
 @router.get("/events", responses={200: {"model": WorkbenchPage}}, summary="记忆工作台：人生事件")

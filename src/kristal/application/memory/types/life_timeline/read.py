@@ -99,7 +99,7 @@ class LifeTimelineAppService:
                                  WITHHELD_SCAN, list(cs.exclude), order=order, after=after):
                 if in_page(m.time_key):
                     held.append((m, scope.visible.confirm[m.label_id]))
-        return held + scope.item_once(MEMORY_TYPE, lambda m: m.facet in levels and in_page(m.time_key)
+        return held + scope.item_once(MEMORY_TYPE, lambda m: m.level in levels and in_page(m.time_key)
                                       and (lo is None or m.end_at >= lo) and (hi is None or m.start_at < hi))
 
     # ---------------- :get ----------------
@@ -112,8 +112,8 @@ class LifeTimelineAppService:
         if req.memory_ids:
             readable, held = self.read.by_ids(scope, req.memory_ids, MEMORY_TYPE)
             # 只认日、月、年的章节：事件、事件叙事的 ID 当作没有（它们由 life_timeline/events 接口读）
-            readable = [m for m in readable if m.facet in CHAPTER_LEVELS]
-            held = [(m, g) for m, g in held if m.facet in CHAPTER_LEVELS]
+            readable = [m for m in readable if m.level in CHAPTER_LEVELS]
+            held = [(m, g) for m, g in held if m.level in CHAPTER_LEVELS]
         elif scope.rt is not None:
             key = scope.key
             by_unit = {m.unit: m for m in scope.rt.memories.of_units(key.account_domain, key.user_id, MEMORY_TYPE,

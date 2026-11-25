@@ -382,7 +382,7 @@ class MySQLDirtyRepo:
         self.db.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
 
 
-_MEM_COLS = ("memory_id, account_domain, user_id, memory_type, unit, facet, content_template, data, start_ms, end_ms, "
+_MEM_COLS = ("memory_id, account_domain, user_id, memory_type, unit, level, content_template, data, start_ms, end_ms, "
              "label_id, visibility, sources_total, built_revision, version, created_at, updated_at")
 _N_MEM = len(_MEM_COLS.split(","))  # 插入的占位符个数跟着列走
 
@@ -410,7 +410,7 @@ class MySQLMemoryRepo:
                                        f"({placeholders(len(part))}) AND account_domain=%s AND user_id=%s",
                                        (*part, d, u)):
                 srcs.setdefault(s["memory_id"], []).append((s["segment_id"], float(s["weight"])))
-        return [MemoryRecord(r["memory_id"], r["account_domain"], r["user_id"], r["memory_type"], r["unit"], r["facet"],
+        return [MemoryRecord(r["memory_id"], r["account_domain"], r["user_id"], r["memory_type"], r["unit"], r["level"],
                              r["content_template"] or "", loads(r["data"], {}), from_ms(r["start_ms"]), from_ms(r["end_ms"]),
                              r["label_id"], _label(r.get("label_groups")),
                              sorted(srcs.get(r["memory_id"], []), key=lambda x: -x[1]), int(r["built_revision"]),
@@ -456,7 +456,7 @@ class MySQLMemoryRepo:
             cur = tx.fetch_one(f"SELECT built_revision FROM {self.t} WHERE memory_id=%s FOR UPDATE", (m.memory_id,))
             if cur is not None and int(cur["built_revision"]) > m.built_revision:
                 return False
-            vals = (m.memory_id, m.account_domain, m.user_id, m.memory_type, m.unit, m.facet, m.content_template,
+            vals = (m.memory_id, m.account_domain, m.user_id, m.memory_type, m.unit, m.level, m.content_template,
                     dumps(m.data), ms(m.start_at), ms(m.end_at), m.label_id, str(m.visibility), len(m.sources),
                     m.built_revision, m.version, m.created_at, m.updated_at)
             if cur is None:
@@ -487,7 +487,7 @@ class MySQLMemoryRepo:
         return True
 
     def by_time(self, domain: str, user: str, memory_type: str, label_ids: Sequence[str], lo, hi,
-                facets: Sequence[str], limit: int, exclude: Sequence[str], order: str = "desc",
+                levels: Sequence[str], limit: int, exclude: Sequence[str], order: str = "desc",
                 after: tuple[int, str] | None = None) -> list[MemoryRecord]:
         if not label_ids:
             return []
@@ -495,9 +495,9 @@ class MySQLMemoryRepo:
         where = (f"m.account_domain=%s AND m.user_id=%s AND m.memory_type=%s "
                  f"AND m.label_id IN ({placeholders(len(label_ids))})")
         params: list[Any] = [domain, user, memory_type, *label_ids]
-        if facets:
-            where += f" AND m.facet IN ({placeholders(len(facets))})"
-            params += list(facets)
+        if levels:
+            where += f" AND m.level IN ({placeholders(len(levels))})"
+            params += list(levels)
         if lo is not None:
             where, params = where + " AND m.end_ms >= %s", params + [ms(lo)]
         if hi is not None:

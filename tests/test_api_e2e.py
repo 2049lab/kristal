@@ -41,7 +41,7 @@ def _unwrap(response):
 def make(tmp_path, raw=False, **kw):
     s = Settings(log_dir=tmp_path / "logs", mock_data_dir=ROOT / "mock_data", public_base_url="http://testserver",
                  _env_file=None, **kw)
-    # 测试里写协议路径 /v1/...，由 base_url 补上根路径（/api/mem）
+    # 测试里写协议路径 /v1/...，由 base_url 补上根路径（默认为空）
     c = TestClient(create_app(s), base_url="http://testserver" + s.base_path)
     if not raw:
         c.event_hooks = {"request": [], "response": [_unwrap]}
@@ -112,7 +112,7 @@ def test_envelope(tmp_path):
 
 
 def test_strict_signature(tmp_path):
-    c = make(tmp_path, auth_mode="strict")
+    c = make(tmp_path, auth_mode="strict", base_path="/api/mem")  # 签名的 PATH 包含根路径
     ts, nonce = str(int(time.time())), uuid.uuid4().hex
     params = [("session_id", "chat-20261106-review")]
     canon = signing.canonical_string("GET", "/api/mem/v1/items/itm_201", params, "u_alice", ts, nonce, b"")
@@ -124,8 +124,8 @@ def test_strict_signature(tmp_path):
 
 
 def test_base_path(tmp_path):
-    """全部路径都在根路径下，网关按前缀转发（docs/api.md §1.2）；根路径可配置，配成空串就挂在根上。"""
-    c = make(tmp_path, raw=True)
+    """全部路径都在根路径下，网关按前缀转发（docs/api.md §1.2）；根路径可配置，默认为空、挂在根上。"""
+    c = make(tmp_path, raw=True, base_path="/api/mem")
     root = TestClient(c.app)
     assert root.get("/v1/items/itm_101", headers=AS).status_code == 404
     assert root.get("/healthz").status_code == 404
@@ -138,7 +138,7 @@ def test_base_path(tmp_path):
     assert all(p.startswith("/api/mem/") for p in root.get("/api/mem/openapi.json").json()["paths"])
     assert root.post("/api/mem/mock/reset").status_code == 200
 
-    bare = make(tmp_path, raw=True, base_path="")
+    bare = make(tmp_path, raw=True)
     assert bare.get("/v1/items/itm_101", headers=AS).json()["code"] == 0
     assert TestClient(bare.app).get("/healthz").status_code == 200
 
@@ -155,7 +155,7 @@ def test_blob_upload_recording_and_correction(client):
     data = b"mock audio bytes"
     sha = hashlib.sha256(data).hexdigest()
     r = client.post("/v1/blobs", headers=REC, json={"sha256": sha, "size": len(data), "mime_type": "audio/mp4"}).json()
-    assert r["upload"]["url"].startswith("http://testserver/api/mem/mock-oss/")
+    assert r["upload"]["url"].startswith("http://testserver/mock-oss/")
     assert client.put(r["upload"]["url"], content=data).status_code == 200
     assert client.post(f"/v1/blobs/{r['blob_id']}:complete", headers=REC).json()["status"] == "ready"
     item = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",

@@ -83,14 +83,14 @@ class RepoMemoryQuery:
         self.timings: dict[str, float] = {}  # 这次读取各步的耗时（毫秒），记日志
         self._lookups: dict[tuple[str, str], Any] = {}
 
-    def by_time(self, key: UserKey, memory_type: str, label_ids, lo, hi, facets, limit, exclude):
+    def by_time(self, key: UserKey, memory_type: str, label_ids, lo, hi, levels, limit, exclude):
         return self.memories.by_time(key.account_domain, key.user_id, memory_type, list(label_ids), lo, hi,
-                                     list(facets), limit, list(exclude))
+                                     list(levels), limit, list(exclude))
 
     def of_units(self, key: UserKey, memory_type: str, units) -> list[MemoryRecord]:
         return self.memories.of_units(key.account_domain, key.user_id, memory_type, list(units))
 
-    def semantic(self, key: UserKey, memory_type: str, text: str, label_ids, facets, limit, lo, hi):
+    def semantic(self, key: UserKey, memory_type: str, text: str, label_ids, levels, limit, lo, hi):
         r = self.retrieval
         if r is None or not r.semantic_ready or not label_ids or not text:
             return []
@@ -99,7 +99,7 @@ class RepoMemoryQuery:
 
         def go():
             [vec] = r.embedder.embed([text], query=True, instruct=model.retrieval_task if model else "")
-            return r.vectors.search(key.account_domain, key.user_id, memory_type, vec, list(label_ids), list(facets),
+            return r.vectors.search(key.account_domain, key.user_id, memory_type, vec, list(label_ids), list(levels),
                                     limit, int(lo.timestamp() * 1000) if lo else None,
                                     int(hi.timestamp() * 1000) if hi else None)
         hits, ms = within("语义检索", r.embed_timeout, go)

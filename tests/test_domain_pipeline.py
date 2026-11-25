@@ -433,7 +433,7 @@ def test_life_timeline_day_and_rollup_with_mock_model():
     assert [s.segment_id for s in inp.primary] == ["s1", "s2"] and [s.segment_id for s in inp.context] == ["s0"]
     assert inp.label.visibility == "once" and len(inp.label.groups) == 2  # 配料表 = 全部输入（含承接的摘要）
     [draft] = m.generate(inp, gen)
-    assert draft.facet == "day" and draft.data["level"] == "day" and draft.data["period"] == "2026-11-10"
+    assert draft.level == "day" and draft.data["level"] == "day" and draft.data["period"] == "2026-11-10"
     own = [w for s, w in draft.sources if s != "s0"]
     assert draft.data["heat"] == heat(own, 2 / 10) and draft.data["highlights"][0]["segment_id"] == "s1"
     # 承接的段也记进来源（权重 0）：指定条目的 deny / once 按来源找记忆
@@ -443,7 +443,7 @@ def test_life_timeline_day_and_rollup_with_mock_model():
                        draft.data, draft.start_at, draft.end_at, "lbl", inp.label, list(draft.sources), 3)
     month = m.gather(key, "month:2026-11", FakeReader([], [day]))
     [md] = m.generate(month, gen)
-    assert [c["memory_id"] for c in md.data["children"]] == ["mem_d"] and md.data["heat"] == heat([draft.data["heat"]], 1 / 30) and md.facet == "month"
+    assert [c["memory_id"] for c in md.data["children"]] == ["mem_d"] and md.data["heat"] == heat([draft.data["heat"]], 1 / 30) and md.level == "month"
     assert month.label == inp.label  # 上卷的配料表 = 子节点的并集
     # 每一章都是立意 → 落笔 → 修正；修正之后还有去 AI 味的强信号才多一次定点改句（月的 mock 照抄了日的正文）
     assert [c for c in gen.calls if c != "writing.edit"] == ["life_timeline.style", "life_timeline.day", "life_timeline.revise",

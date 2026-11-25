@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     port: int = 8000
     web_workers: int = 1     # web 的进程数：服务无状态，每个进程各自建连接池；单进程的读吞吐约 45 次/秒（SIT 实测），按 CPU 核数调大【初值】
     # 全部路径挂在这个前缀下（docs/api.md §1.2），网关按它转发；签名的 PATH 也包含它
-    base_path: str = "/api/mem"
+    base_path: str = ""
     auth_mode: Literal["relaxed", "strict"] = "relaxed"
     admin_token: str = ""
     timestamp_skew_seconds: int = 300

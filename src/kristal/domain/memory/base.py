@@ -81,13 +81,13 @@ class MemoryQuery(Protocol):
     调模型、向量化都带超时，失败返回 None / 空，由类型自己退回更简单的做法。"""
 
     def by_time(self, key: UserKey, memory_type: str, label_ids: Sequence[str], lo: datetime | None,
-                hi: datetime | None, facets: Sequence[str], limit: int, exclude: Sequence[str]) -> list[MemoryRecord]: ...
+                hi: datetime | None, levels: Sequence[str], limit: int, exclude: Sequence[str]) -> list[MemoryRecord]: ...
 
     def of_units(self, key: UserKey, memory_type: str, units: Sequence[str]) -> list[MemoryRecord]:
         """按工作单元取，不过滤配料表（调用方按 scope 过滤）。"""
 
     def semantic(self, key: UserKey, memory_type: str, text: str, label_ids: Sequence[str],
-                 facets: Sequence[str], limit: int, lo: datetime | None, hi: datetime | None) -> list[VectorHit]:
+                 levels: Sequence[str], limit: int, lo: datetime | None, hi: datetime | None) -> list[VectorHit]:
         """语义检索（问题向量化 → 向量索引），块级命中；不可用时返回空。"""
 
     def renderer(self, record: MemoryRecord) -> Callable[[str], str]:

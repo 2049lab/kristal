@@ -34,15 +34,15 @@ class MemoryVectorIndex:
                 del self._chunks[k]
 
     def search(self, account_domain: str, user_id: str, memory_type: str, vector: list[float],
-               label_ids: list[str], facets: list[str], limit: int, lo_ms: int | None = None,
+               label_ids: list[str], levels: list[str], limit: int, lo_ms: int | None = None,
                hi_ms: int | None = None) -> list[VectorHit]:
         if not label_ids:
             return []
-        labels, fs = set(label_ids), set(facets)
+        labels, fs = set(label_ids), set(levels)
         with self._lock:
             hits = [VectorHit(d.memory_id, _cos(vector, v), i) for (_, i), (d, v) in self._chunks.items()
                     if (d.account_domain, d.user_id, d.memory_type) == (account_domain, user_id, memory_type)
-                    and d.label_id in labels and (not fs or d.facet in fs)
+                    and d.label_id in labels and (not fs or d.level in fs)
                     and (lo_ms is None or d.end_ms >= lo_ms) and (hi_ms is None or d.start_ms < hi_ms)]
         return sorted(hits, key=lambda h: -h.score)[:limit]
 

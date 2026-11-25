@@ -329,12 +329,12 @@ class MemoryMemoryRepo:
             return [copy.deepcopy(h) for h in self._h.get(memory_id, []) if (h["account_domain"], h["user_id"]) == (domain, user)]
 
     def by_time(self, domain: str, user: str, memory_type: str, label_ids: Sequence[str], lo, hi,
-                facets: Sequence[str], limit: int, exclude: Sequence[str], order: str = "desc",
+                levels: Sequence[str], limit: int, exclude: Sequence[str], order: str = "desc",
                 after: tuple[int, str] | None = None) -> list[MemoryRecord]:
-        labels, ex, fs, desc = set(label_ids), set(exclude), set(facets), order == "desc"
+        labels, ex, fs, desc = set(label_ids), set(exclude), set(levels), order == "desc"
         with self._lock:
             hits = [m for m in self._mine(domain, user) if m.memory_type == memory_type and m.label_id in labels
-                    and m.memory_id not in ex and (not fs or m.facet in fs)
+                    and m.memory_id not in ex and (not fs or m.level in fs)
                     and (lo is None or m.end_at >= lo) and (hi is None or m.start_at < hi)
                     and (after is None or (m.time_key < after if desc else m.time_key > after))]
             hits.sort(key=lambda m: m.time_key, reverse=desc)

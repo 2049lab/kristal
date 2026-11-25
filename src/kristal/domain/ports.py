@@ -164,7 +164,7 @@ class VectorDoc:
     user_id: str
     memory_type: str
     memory_id: str
-    facet: str
+    level: str
     period: str
     start_ms: int
     end_ms: int
@@ -191,7 +191,7 @@ class VectorIndex(Protocol):
     def delete(self, account_domain: str, user_id: str, memory_type: str, memory_id: str) -> None: ...
 
     def search(self, account_domain: str, user_id: str, memory_type: str, vector: list[float],
-               label_ids: list[str], facets: list[str], limit: int, lo_ms: int | None = None,
+               label_ids: list[str], levels: list[str], limit: int, lo_ms: int | None = None,
                hi_ms: int | None = None) -> list[VectorHit]:
         """块级命中，按相似度从高到低；label_ids 为空时返回空。"""
 
@@ -216,7 +216,7 @@ class NoVectorIndex:
         return None
 
     def search(self, account_domain: str, user_id: str, memory_type: str, vector: list[float],
-               label_ids: list[str], facets: list[str], limit: int, lo_ms: int | None = None,
+               label_ids: list[str], levels: list[str], limit: int, lo_ms: int | None = None,
                hi_ms: int | None = None) -> list[VectorHit]:
         return []
 

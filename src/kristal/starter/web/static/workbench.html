@@ -89,11 +89,11 @@
 <script>
 const BASE = "__BASE_PATH__";
 const TABS = [
-  {key: "day", name: "日叙事", path: "memories", facet: "day"},
-  {key: "month", name: "月叙事", path: "memories", facet: "month"},
-  {key: "year", name: "年叙事", path: "memories", facet: "year"},
-  {key: "event", name: "事件梗概", path: "memories", facet: "event"},
-  {key: "story", name: "事件叙事", path: "memories", facet: "story"},
+  {key: "day", name: "日叙事", path: "memories", level: "day"},
+  {key: "month", name: "月叙事", path: "memories", level: "month"},
+  {key: "year", name: "年叙事", path: "memories", level: "year"},
+  {key: "event", name: "事件梗概", path: "memories", level: "event"},
+  {key: "story", name: "事件叙事", path: "memories", level: "story"},
   {key: "events", name: "人生事件", path: "events"},
   {key: "persons", name: "人物画像", path: "persons"},
   {key: "segments", name: "段", path: "segments"},
@@ -160,7 +160,7 @@ async function call(path, params) {
 
 function renderTabs() {
   const c = state.counts;
-  const cnt = (t) => !c ? "" : t.path === "memories" ? c.memories[t.facet] : c[t.key];
+  const cnt = (t) => !c ? "" : t.path === "memories" ? c.memories[t.level] : c[t.key];
   $("tabs").innerHTML = TABS.map(t => `<div class="tab ${t.key === state.tab ? "on" : ""}" data-k="${t.key}">${t.name}` +
     (c ? `<em>${cnt(t) >= 1000 ? "1000+" : cnt(t)}</em>` : "") + "</div>").join("");
 }
@@ -197,7 +197,7 @@ async function load(reset) {
   if (reset) { state.cursor = null; state.items = 0; $("list").innerHTML = '<div class="msg">加载中…</div>'; }
   $("more").disabled = true;
   try {
-    const params = {limit: $("limit").value}; if (tab.facet) params.facet = tab.facet; if (state.cursor) params.cursor = state.cursor;
+    const params = {limit: $("limit").value}; if (tab.level) params.level = tab.level; if (state.cursor) params.cursor = state.cursor;
     const page = await call(tab.path, params);
     if (reset) $("list").innerHTML = "";
     page.items.forEach(it => $("list").appendChild(card(it)));

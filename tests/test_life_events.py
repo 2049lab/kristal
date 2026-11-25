@@ -242,7 +242,7 @@ def test_segments_to_event_line_and_api(env):
     assert p.cursors.get(D, U, CONSUMER) == p.segments.latest_revision(D, U)
     assert gen.calls.count("life_timeline.assign") == 1  # 30 分钟（测试里 120 秒）防抖内闭合的两段一次归完
     card = p.memories.get(D, U, "life_timeline", event_unit(ev.event_id))
-    assert card is not None and card.facet == "event" and card.data["event_id"] == ev.event_id
+    assert card is not None and card.level == "event" and card.data["event_id"] == ev.event_id
     assert card.data["period"] == "2026-11-10" and len(card.data["period"]) <= 16  # 向量索引的 period 列上限 16
     assert {s for s, _ in card.sources} == {s.segment_id for s in segs}
     assert card.label.groups == {g for s in segs for g in s.label.groups}  # 配料表 = 记录的出处段
@@ -395,7 +395,7 @@ def test_story_written_above_threshold_only(env):
     p.regenerate(D, U, "life_timeline", [f"story:{ev.event_id}"], "t")  # 梗概没变时不会带起叙事：直接重写这一单元
     queue.run_until_idle()
     story = p.memories.get(D, U, "life_timeline", f"story:{ev.event_id}")
-    assert story is not None and story.facet == "story" and story.content_template
+    assert story is not None and story.level == "story" and story.content_template
     got = svc.life_events.get(REC, LifeEventsGetRequest(event_ids=[ev.event_id]))["events"][0]
     assert got["story"]["narrative"] and "{{" not in got["story"]["narrative"]
     assert svc.life_timeline.get(REC, LifeTimelineGetRequest(memory_ids=[story.memory_id]))["memories"] == []

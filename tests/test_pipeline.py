@@ -459,11 +459,11 @@ def test_rate_limited_response_carries_retry_after():
     from kristal.starter.web.app import create_app
     app = create_app(Settings(_env_file=None, mock_data_dir=None))  # 不读本机 .env（里面有真实基建和 KMS 引用）
 
-    @app.get("/api/mem/_probe_429")
+    @app.get("/_probe_429")
     def probe():
         raise rate_limited("写入太多", retry_after=37)
 
-    r = TestClient(app).get("/api/mem/_probe_429")
+    r = TestClient(app).get("/_probe_429")
     body = r.json()
     assert r.status_code == 429 and r.headers["Retry-After"] == "37"
     assert body["code"] == 42901 and body["data"]["error"] == "rate_limited" and body["data"]["details"]["retry_after"] == 37
@@ -735,7 +735,7 @@ def test_extension_without_touching_orchestration(env):
                 return []
             segs = inp.primary
             return [MemoryDraft(f"聊了 {len(segs)} 个话题", {"count": len(segs)}, segs[0].start_at, segs[-1].end_at,
-                                tuple((s.segment_id, 1.0) for s in segs), facet="day")]
+                                tuple((s.segment_id, 1.0) for s in segs), level="day")]
 
         def routes(self):
             return []

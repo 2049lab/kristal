@@ -25,8 +25,8 @@ from kristal.infrastructure.telemetry.logs import clean
 from ..support import AppContext
 
 MEMORY_TYPE = "life_timeline"
-FACETS = ("day", "month", "year", "event", "story")
-FACET_NAMES = {"day": "日叙事", "month": "月叙事", "year": "年叙事", "event": "事件梗概", "story": "事件叙事"}
+LEVELS = ("day", "month", "year", "event", "story")
+LEVEL_NAMES = {"day": "日叙事", "month": "月叙事", "year": "年叙事", "event": "事件梗概", "story": "事件叙事"}
 COUNT_CAP = 1000
 # 下面的叫法跟着提示词里对各字段的定义走（提示词改了说法，这里一起改）
 WHOSE_NAMES = {"me": "{{me}}自己的事", "others": "在场其他人的事", "third": "不在场的人的事", "shared": "{{me}}和在场的人一起的事"}
@@ -98,7 +98,7 @@ class WorkbenchAppService:
     def overview(self, d: str, u: str) -> WorkbenchOverview:
         rt, labels = self.rt, self._labels(d, u)
         mem = {f: len(rt.memories.by_time(d, u, MEMORY_TYPE, labels, None, None, [f], COUNT_CAP, [], "desc"))
-               for f in FACETS}
+               for f in LEVELS}
         events = rt.life_events.list(d, u, [], [], None, None, "last_desc", None, COUNT_CAP) if rt.life_events else []
         segs = rt.segments.before(d, u, timeutil.now() + timedelta(days=1), COUNT_CAP)
         return WorkbenchOverview(account_domain=d, memories=mem, events=len(events), persons=len(self._people(d, u)), segments=len(segs))
@@ -107,10 +107,10 @@ class WorkbenchAppService:
         return list(self.rt.labels.all_of(d, u))
 
     # ---- 人生叙事（日、月、年、事件梗概、事件叙事）
-    def memories(self, d: str, u: str, facet: str, limit: int, cursor: str | None) -> WorkbenchPage:
-        if facet not in FACETS:
-            raise invalid_request(f"facet 只能是 {' / '.join(FACETS)}")
-        rows = self.rt.memories.by_time(d, u, MEMORY_TYPE, self._labels(d, u), None, None, [facet], limit + 1, [],
+    def memories(self, d: str, u: str, level: str, limit: int, cursor: str | None) -> WorkbenchPage:
+        if level not in LEVELS:
+            raise invalid_request(f"level 只能是 {' / '.join(LEVELS)}")
+        rows = self.rt.memories.by_time(d, u, MEMORY_TYPE, self._labels(d, u), None, None, [level], limit + 1, [],
                                         "desc", _cursor(cursor))
         page = rows[:limit]
         nxt = f"{_ms(page[-1].start_at)}:{page[-1].memory_id}" if len(rows) > limit else None
@@ -124,7 +124,7 @@ class WorkbenchAppService:
     def _memory_item(self, r: Any, show: Callable[[str | None], str], off: str) -> WorkbenchItem:
         x = r.data or {}
         title = show(x.get("title")) or r.unit
-        head = (f"**{FACET_NAMES.get(r.facet, r.facet)}** · `{r.unit}` · 第 {r.version} 版 · "
+        head = (f"**{LEVEL_NAMES.get(r.level, r.level)}** · `{r.unit}` · 第 {r.version} 版 · "
                 f"{_when(_ms(r.start_at), off)} 到 {_when(_ms(r.end_at), off)} · 更新于 {r.updated_at or '—'}")
         beats = "\n".join(f"- {show(b.get('text'))}" for b in x.get("beats") or [])
         moments = "\n".join(f"- {show(b.get('text'))}" for b in x.get("moments") or [])
@@ -136,7 +136,7 @@ class WorkbenchAppService:
             f"**经历日志**：{show(x.get('logline'))}" if x.get("logline") else "",
             f"**梗概**：{show(x.get('summary'))}" if x.get("summary") else "",
             f"**对人生的分量**：{x['impact']}（{show(x.get('impact_why'))}）" if x.get("impact") is not None else "",
-            "**正文**\n\n" + show(r.content_template) if r.content_template and r.facet != "event" else "",
+            "**正文**\n\n" + show(r.content_template) if r.content_template and r.level != "event" else "",
             f"**情绪推断**：{x['mood']}" if x.get("mood") else "",
             f"**人生主题**：{'、'.join(x['themes'])}" if x.get("themes") else "",
             f"**这一天的画像**：{show(x.get('portrait'))}" if x.get("portrait") else "",
@@ -144,7 +144,7 @@ class WorkbenchAppService:
             "**人生事件的转折点**\n" + milestones if milestones else "",
             "**配角**\n" + cast if cast else "", "**这一天结束时的状态**\n" + state if state else "",
             f"**配料表**：{len(r.sources)} 段素材，生成依据 revision {r.built_revision}")
-        return WorkbenchItem(id=r.memory_id, title=title, subtitle=f"{FACET_NAMES.get(r.facet, r.facet)} · {r.unit} · v{r.version}",
+        return WorkbenchItem(id=r.memory_id, title=title, subtitle=f"{LEVEL_NAMES.get(r.level, r.level)} · {r.unit} · v{r.version}",
                              text=text, raw=clean({**r.__dict__, "label": None}))
 
     # ---- 人生事件

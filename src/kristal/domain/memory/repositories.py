@@ -75,7 +75,7 @@ class MemoryRepo(Protocol):
         """这条记忆的全部版本，按版本号从小到大：每项 version、reason、built_revision、content_template、data、created_at。"""
 
     def by_time(self, account_domain: str, user_id: str, memory_type: str, label_ids: Sequence[str],
-                lo: datetime | None, hi: datetime | None, facets: Sequence[str], limit: int,
+                lo: datetime | None, hi: datetime | None, levels: Sequence[str], limit: int,
                 exclude: Sequence[str], order: str = "desc", after: TimeKey | None = None) -> list[MemoryRecord]:
         """和 [lo, hi) 有交集的记忆，配料表必须在 label_ids 里（权限下推），按 (开始时间, memory_id) 排序取 limit 条：
         order 为 desc 时从近到远。after 是游标：只取排在它之后的（keyset 分页，翻页期间新写入的不会让已翻过的页错位）。"""

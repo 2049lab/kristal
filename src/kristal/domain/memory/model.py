@@ -87,7 +87,7 @@ class MemoryDraft:
     start_at: datetime
     end_at: datetime
     sources: tuple[tuple[str, float], ...]
-    facet: str = ""      # 类型自定义的过滤维度（人生叙事是层级 day / month / year），召回时按它筛
+    level: str = ""      # 类型自定义的过滤维度（人生叙事是层级 day / month / year），召回时按它筛
     index: int = 0       # 同一个工作单元里的第几条；同一位置重建 ID 不变
     # 生成过程的诊断（只放 ID、取值、计数，不放内容）：T4 记进日志，不存储、不对外，如选了哪个文风模板、修正的结论
     notes: dict[str, Any] = field(default_factory=dict, compare=False)
@@ -102,7 +102,7 @@ class MemoryRecord:
     user_id: str
     memory_type: str
     unit: str
-    facet: str
+    level: str
     content_template: str
     data: dict[str, Any]
     start_at: datetime
