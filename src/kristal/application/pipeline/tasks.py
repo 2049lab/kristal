@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import random
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -212,7 +213,8 @@ class Dispatcher:
         except LockBusy:
             # 退避：对象被长任务（如模型调用）占着时，不每 5 秒空转一次；每多忙一次等待翻倍，最长 60 秒
             busy = int(task.args.get("_busy", 0))
-            delay = min(60.0, self.config.lock_busy_delay * (2 ** busy))
+            # 加随机抖动：同时撞锁的一批任务不要同时醒来、再一起撞一次
+            delay = min(60.0, self.config.lock_busy_delay * (2 ** busy)) * random.uniform(0.5, 1.0)
             step("任务", f"对象正被别的实例处理，{delay:.0f} 秒后重投（第 {busy + 1} 次忙）", task=task.to_body(), lock=key,
                  delay_seconds=delay)
             self.submit(replace(task, args={**task.args, "_busy": busy + 1}), delay)
@@ -247,3 +249,14 @@ class Dispatcher:
                     return
 
         threading.Thread(target=trace.carry(loop), daemon=True, name=f"renew-{key[:24]}").start()
+
+
+def acquire_short(locker: Locker, key: str, ttl_seconds: int, wait_seconds: float = 5.0):
+    """只保护一小段读写（几十毫秒）的锁：先在本地短暂等一会儿（带抖动的小间隔），等不到才交给任务退避重投。
+    直接失败再按秒级退避，会让一批同时到达的任务在短锁上排出分钟级的长尾。"""
+    end = time.monotonic() + wait_seconds
+    while True:
+        lock = locker.acquire(key, ttl_seconds)
+        if lock is not None or time.monotonic() >= end:
+            return lock
+        time.sleep(random.uniform(0.01, 0.05))

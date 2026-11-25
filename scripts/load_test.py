@@ -397,6 +397,13 @@ def pipeline(args) -> int:
             for it in [ctx.items.get("demo", u, x) for x in undone[:5]]:   # 排查用：卡住的原文停在哪个状态
                 print(f"   卡住 {it.item_id} thread={it.thread_id} v={it.version} received={it.received_version} "
                       f"processing={dict(it.processing)} observation={it.observation_id}")
+            now = clock.now()
+            with queue._cv:   # 排查用：队列里还剩什么、多久后到期；锁和去重键现在被谁占着
+                left = [(round((d - now).total_seconds(), 1), t.name, t.dedup, t.args.get("_busy"))
+                        for h in queue._heaps.values() for d, _, t in h]
+            print(f"   队列剩余 {sorted(left)[:10]} 执行中 {queue._inflight}")
+            print(f"   锁 {[(k, round(v[1] - time.time())) for k, v in rt.dispatcher.locker._held.items() if v[1] > time.time()][:10]}")
+            print(f"   去重键 {[k for k in rt.dispatcher.dedup._k if 'hot' in k or 'item' in k][:10]}")
         if problems:
             bad.append((u, problems))
     hot_oid = Observation.id_of("demo", hot_user, "recorder", "hot-thread")
@@ -795,6 +802,8 @@ def main() -> int:
     from loguru import logger
     logger.remove()  # 压测时只看结果；业务日志太多会拖慢测量
     logger.add(sys.stderr, level="WARNING")
+    if os.environ.get("LOAD_TEST_LOG_FILE"):   # 排查用：业务日志写到这个文件（会拖慢测量）
+        logger.add(os.environ["LOAD_TEST_LOG_FILE"], level="INFO", enqueue=True)
     return {"delivery": delivery, "pipeline": pipeline, "persons": persons}[args.mode](args)
 
 

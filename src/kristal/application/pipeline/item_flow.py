@@ -14,7 +14,7 @@ from kristal.domain.ports import Task
 from kristal.infrastructure.telemetry.logs import step
 
 from ..support import AppContext
-from .tasks import LockBusy, TaskHandler, TaskName
+from .tasks import LockBusy, TaskHandler, TaskName, acquire_short
 
 BIND_LOCK_TTL = 60  # 秒：比对和回填只读写表，远小于这个时间
 
@@ -73,7 +73,7 @@ class ItemProcess(TaskHandler):
         oid = Observation.id_of(item.account_domain, item.user_id, item.owner_app_id, thread)
         if declared_speakers(str(item.kind), item.payload):
             # 说话人标签 → 人物（concepts §8.3）：同一条素材线的比对串行；锁被占着就退避重投（这时还没挂到素材线，重投会重新比对）
-            lock = rt.dispatcher.locker.acquire(f"bind:{item.account_domain}:{item.user_id}:{oid}", BIND_LOCK_TTL)
+            lock = acquire_short(rt.dispatcher.locker, f"bind:{item.account_domain}:{item.user_id}:{oid}", BIND_LOCK_TTL)
             if lock is None:
                 raise LockBusy(f"bind:{oid}")
             try:

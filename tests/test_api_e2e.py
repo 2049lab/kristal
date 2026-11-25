@@ -41,6 +41,7 @@ def _unwrap(response):
 
 _SQLITE = os.environ.get("KRISTAL_TEST_STORAGE") == "sqlite"
 _MYSQL = os.environ.get("KRISTAL_TEST_STORAGE") == "mysql"
+_LIVE: list = []   # MySQL 模式下建过的服务：下一个用例清表前先停掉
 
 
 def make(tmp_path, raw=False, **kw):
@@ -52,6 +53,9 @@ def make(tmp_path, raw=False, **kw):
         from urllib.parse import urlparse
 
         from conftest import mysql_db
+        for prev in _LIVE:              # 上一个服务先停下（放掉租约、停后台线程），再清表
+            prev.state.runtime.stop()
+        _LIVE.clear()
         mysql_db().close()
         u = urlparse(os.environ["KRISTAL_TEST_MYSQL_URL"])
         kw.update(storage="mysql", mysql_host=u.hostname, mysql_port=u.port or 3306, mysql_user=u.username or "root",
@@ -60,7 +64,10 @@ def make(tmp_path, raw=False, **kw):
     s = Settings(log_dir=tmp_path / "logs", mock_data_dir=ROOT / "mock_data", public_base_url="http://testserver",
                  _env_file=None, **kw)
     # 测试里写协议路径 /v1/...，由 base_url 补上根路径（默认为空）
-    c = TestClient(create_app(s), base_url="http://testserver" + s.base_path)
+    app = create_app(s)
+    if _MYSQL and s.storage == "mysql":
+        _LIVE.append(app)
+    c = TestClient(app, base_url="http://testserver" + s.base_path)
     if not raw:
         c.event_hooks = {"request": [], "response": [_unwrap]}
     return c

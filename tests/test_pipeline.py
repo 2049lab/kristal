@@ -500,7 +500,7 @@ def test_dispatcher_branches():
     assert d.submit(Task("t", {"mode": "ok"}, "a")) and not d.submit(Task("t", {"mode": "ok"}, "a"))  # 去重
     held = locker.acquire("k", 60)
     queue.drain()
-    assert calls == [] and queue.sent[-1][1] == 5  # 锁忙：延迟 5 秒重投
+    assert calls == [] and 2.5 <= queue.sent[-1][1] <= 5  # 锁忙：延迟约 5 秒重投（带抖动）
     held.release()
     queue.run_until_idle()
     assert calls == ["ok"]
@@ -1587,3 +1587,19 @@ def test_month_not_lost_when_a_day_is_rewritten_during_its_build(env):
     p.submit_build("demo", "u_alice", "life_timeline", "month:2026-11", Lane.BULK, "t", reason="children_changed")
     queue.run_until_idle()
     assert p.dirty.get("demo", "u_alice", "life_timeline", "month:2026-11") is None
+
+
+def test_acquire_short_waits_briefly_for_short_locks():
+    """只保护一小段读写的锁：被占着时先在本地短暂等；持有者马上放掉就拿得到，一直占着才交给退避。"""
+    import threading
+    import time
+
+    from kristal.application.pipeline.tasks import acquire_short
+    from kristal.infrastructure.memory.pipeline import MemoryLocker
+    locker = MemoryLocker()
+    held = locker.acquire("k", 60)
+    threading.Timer(0.2, held.release).start()
+    t0 = time.monotonic()
+    got = acquire_short(locker, "k", 60, wait_seconds=3)
+    assert got is not None and time.monotonic() - t0 < 2
+    assert acquire_short(locker, "k", 60, wait_seconds=0.2) is None        # 一直被占着：等不到就返回 None

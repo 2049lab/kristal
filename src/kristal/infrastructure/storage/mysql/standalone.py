@@ -148,8 +148,9 @@ class SqlLease:
         def loop() -> None:
             while not self._stop.wait(self.ttl_ms / 3000):
                 try:
-                    if not self.renew():
+                    if not self.renew():   # 已经不是持有者：报一次就停，不再续
                         logger.error("单实例租约被别的进程接管 name={} holder={}", self.name, self.holder)
+                        return
                 except Exception:  # noqa: BLE001  数据库抖动：下一轮再续
                     logger.exception("租约续期失败 name={}", self.name)
         self._thread = threading.Thread(target=loop, daemon=True, name="lease")
