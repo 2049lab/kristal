@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
-from dotenv import dotenv_values
-
 from kristal.infrastructure.clients.connections import Infra
 from kristal.infrastructure.clients.milvus import Milvus
 from kristal.infrastructure.clients.mq import MQ
@@ -14,26 +9,7 @@ from kristal.infrastructure.clients.mysql import MySQL
 from kristal.infrastructure.clients.redis import Redis
 from kristal.infrastructure.clients.ros import ROS
 
-from .config import PROJECT_ROOT, Settings
-from .log_setup import restore_after_redinfra
-from .secrets import key_pair, secret
-
-# 公司 SDK（redinfra、Events、redkms）直接读这些不带前缀的进程环境变量；线上由平台注入，本地开发写在 .env 里
-PLATFORM_ENV_PREFIXES = ("XHS_", "EDS_", "APPID", "NAMESPACE", "SERVICE_ENV_TAG", "events_", "COUNTRY", "SEC_ID",
-                         "NEW_SEC_ID", "KMS_", "PRO_META")
-
-
-def export_platform_env(env_file: Path = PROJECT_ROOT / ".env") -> list[str]:
-    """把 .env 里的平台变量导出到进程环境（已存在的不覆盖，平台注入优先）。只导平台变量，
-    KRISTAL_* 仍只经 Settings 读取，免得污染进程环境、影响单测里显式构造的 Settings。"""
-    if not env_file.exists():
-        return []
-    exported = []
-    for k, v in dotenv_values(env_file).items():
-        if k.startswith(PLATFORM_ENV_PREFIXES) and v and k not in os.environ:
-            os.environ[k] = v
-            exported.append(k)
-    return exported
+from .config import Settings
 
 
 def build_infra(s: Settings) -> Infra:
@@ -43,20 +19,10 @@ def build_infra(s: Settings) -> Infra:
                             password=s.mysql_password.get_secret_value(), database=s.mysql_database,
                             table_prefix=s.mysql_table_prefix, pool_size=s.mysql_pool_size,
                             max_overflow=s.mysql_max_overflow)
-    if s.redis_cluster:
-        infra.redis = Redis(cluster=s.redis_cluster,
-                            on_first_connect=lambda: restore_after_redinfra(s.log_dir, s.log_level))
+    if s.redis_url:
+        infra.redis = Redis(url=s.redis_url, prefix=s.redis_prefix, cluster=s.redis_cluster)
     if s.ros_bucket:
-        if bool(s.ros_access_key_kms_key_id) != bool(s.ros_secret_key_kms_key_id):
-            raise ValueError("ROS 的两个 KMS 凭证引用要么都配、要么都不配")
-        if s.ros_credentials_kms_alias and s.ros_access_key_kms_key_id:
-            raise ValueError("ROS 的 KMS 凭证：别名（JSON）和 AK、SK 两个引用只能配一种")
-        plain = (s.ros_access_key.get_secret_value(), s.ros_secret_key.get_secret_value())
-        if all(plain) or not s.ros_credentials_kms_alias:   # 明文优先；其次 AK、SK 两个 KMS 引用
-            ak = secret("ROS_ACCESS_KEY", plain[0], s.ros_access_key_kms_key_id)
-            sk = secret("ROS_SECRET_KEY", plain[1], s.ros_secret_key_kms_key_id)
-        else:                                              # HCMP 托管的别名：一个 JSON 里有 AK 和 SK
-            ak, sk = key_pair("ROS_CREDENTIALS", s.ros_credentials_kms_alias)
+        ak, sk = s.ros_access_key.get_secret_value(), s.ros_secret_key.get_secret_value()
         infra.ros = ROS(access_key=ak, secret_key=sk,
                         bucket=s.ros_bucket, endpoint=s.ros_endpoint, public_endpoint=s.ros_public_endpoint,
                         region=s.ros_region, addressing=s.ros_addressing, prefix=s.ros_prefix,

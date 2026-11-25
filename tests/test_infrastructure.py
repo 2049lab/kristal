@@ -46,17 +46,15 @@ def test_seed_missing_dir_is_empty(tmp_path):
 
 # ---------------- 连接层（全部离线：构造不触网，签名 URL 是本地计算） ----------------
 
-def test_redis_key_prefix_and_escaping(monkeypatch):
+def test_redis_key_prefix_and_escaping():
     from kristal.infrastructure.clients.redis import Redis, make_key
-    assert make_key("sit", "ticket", "tk_1") == "sit:mem:ticket:tk_1"
+    assert make_key("kristal", "ticket", "tk_1") == "kristal:ticket:tk_1"
     # 段内的 : 和 % 被转义，不同的段组合拼不出同一个键
-    assert make_key("sit", "a:b", "c") != make_key("sit", "a", "b:c")
-    assert make_key("sit", "50%:x") == "sit:mem:50%25%3Ax"
-    r = Redis(cluster="c")
-    monkeypatch.delenv("XHS_ENV", raising=False)
-    assert r.key("x") == "local:mem:x"
-    monkeypatch.setenv("XHS_ENV", "sit")
-    assert r.key("x") == "sit:mem:x"
+    assert make_key("k", "a:b", "c") != make_key("k", "a", "b:c")
+    assert make_key("k", "50%:x") == "k:50%25%3Ax"
+    r = Redis(url="redis://localhost:6379/0")
+    assert r.key("x") == "kristal:x" and r._client is None  # 构造不触网
+    assert Redis(url="redis://h", prefix="dev").key("x") == "dev:x"
 
 
 def test_mysql_table_prefix_and_lazy():
@@ -103,26 +101,13 @@ def test_build_infra_disabled_by_default_and_secrets_hidden():
     from kristal.starter.infra import build_infra
     off = build_infra(Settings(_env_file=None))
     assert off.enabled() == {"mysql": False, "redis": False, "ros": False, "milvus": False, "mq": False}
-    s = Settings(_env_file=None, mysql_host="h", mysql_password="pw-xyz", redis_cluster="c", ros_bucket="b",
+    s = Settings(_env_file=None, mysql_host="h", mysql_password="pw-xyz", redis_url="redis://h:6379/0", ros_bucket="b",
                  ros_endpoint="e", ros_access_key="ak", ros_secret_key="sk-xyz", milvus_uri="http://m:1", milvus_password="mv-xyz",
                  mq_topic_rt="t-rt", mq_topic_bulk="t-bulk", mq_group_rt="g-rt", mq_group_bulk="g-bulk")
     on = build_infra(s)
     assert all(on.enabled().values())
     assert not any(secret in repr(s) for secret in ("pw-xyz", "sk-xyz", "mv-xyz"))  # SecretStr 不泄露
     on.close()
-
-
-def test_export_platform_env_only_platform_keys(tmp_path, monkeypatch):
-    import os
-    from kristal.starter.infra import export_platform_env
-    env = tmp_path / ".env"
-    env.write_text("XHS_SERVICE=mem\nEDS_HTTP_HOST=1.2.3.4:1\nXHS_ENV=sit\nKRISTAL_PORT=9\n", encoding="utf-8")
-    monkeypatch.delenv("XHS_SERVICE", raising=False)
-    monkeypatch.delenv("EDS_HTTP_HOST", raising=False)
-    monkeypatch.setenv("XHS_ENV", "prod")  # 平台已注入的不覆盖
-    monkeypatch.delenv("KRISTAL_PORT", raising=False)
-    assert sorted(export_platform_env(env)) == ["EDS_HTTP_HOST", "XHS_SERVICE"]
-    assert os.environ["XHS_ENV"] == "prod" and "KRISTAL_PORT" not in os.environ
 
 
 def test_mq_lanes_and_lazy():
@@ -193,30 +178,6 @@ def test_mq_task_queue_routes_by_pool_with_fallback():
     body = t1.to_body()
     body.pop("pool")
     assert Task.from_body(body).pool is Pool.MAIN and Task.from_body(t4.to_body()).queue == "heavy-rt"
-
-
-def test_stdlib_logging_survives_bad_calls_under_redinfra():
-    """redinfra 把 root 设成 level=0 + 不吞异常的 InterceptHandler；Events SDK 里有
-    `logging.debug(type(x), x)` 这种写错的调用，不加防护时异常会冒到发送链路，producer 启动失败。"""
-    import logging
-    from kristal.starter import log_setup
-
-    class Raising(logging.Handler):
-        def emit(self, record):
-            record.getMessage()
-
-    root = logging.getLogger()
-    saved = (root.level, root.handlers[:], root.filters[:])
-    try:
-        logging.basicConfig(handlers=[Raising()], level=0, force=True)  # 等同 redinfra.init_logger
-        log_setup.harden_stdlib_logging("INFO")
-        logging.debug(type(1), 1)
-        logging.warning(type(1), 1)
-        assert root.level == logging.INFO
-    finally:
-        root.setLevel(saved[0])
-        root.handlers[:] = saved[1]
-        root.filters[:] = saved[2]
 
 
 def test_mq_resets_state_in_forked_child():
@@ -426,38 +387,6 @@ def test_ffmpeg_clipper_audio_image_video(tmp_path):
     assert mime == "image/jpeg"
     with _pytest.raises(RuntimeError):
         c.clip(b"not a media file", "audio", [0, 1000], None)
-
-
-def test_secret_plain_first_then_kms(monkeypatch):
-    """密钥：明文优先，不碰 KMS；没有明文按 KMS 引用读（redkms）；读失败报错但不带明文；ROS 两个 KMS 引用要成对。"""
-    import sys
-    import types
-    from kristal.starter import secrets
-    calls = []
-    fake = types.ModuleType("redkms")
-    fake.get_secret_value = lambda k: calls.append(k) or {"kms/ak": "AK-FROM-KMS"}.get(k, "")
-    monkeypatch.setitem(sys.modules, "redkms", fake)
-    secrets.kms_secret.cache_clear()
-    assert secrets.secret("X", "plain", "kms/ak") == "plain" and calls == []
-    assert secrets.secret("X", "", "kms/ak") == "AK-FROM-KMS" and calls == ["kms/ak"]
-    assert secrets.secret("X", "", "") == ""
-    with pytest.raises(RuntimeError, match="kms/missing"):
-        secrets.secret("X", "", "kms/missing")
-    from kristal.starter.config import Settings
-    from kristal.starter.infra import build_infra
-    with pytest.raises(ValueError, match="KMS"):
-        build_infra(Settings(_env_file=None, ros_bucket="b", ros_endpoint="e", ros_access_key_kms_key_id="kms/ak"))
-    # HCMP 托管的别名：一个 JSON 值里有 AK 和 SK
-    vals = {"hcmp/ak": '{"accessKeyId": "AK1", "accessKeySecret": "SK1"}', "hcmp/bad": "plain", "hcmp/half": '{"ak": "x"}'}
-    fake.get_secret_value = lambda k: vals.get(k, "")
-    secrets.kms_secret.cache_clear()
-    assert secrets.key_pair("R", "hcmp/ak") == ("AK1", "SK1")
-    for alias, msg in (("hcmp/bad", "不是 JSON"), ("hcmp/half", "找不到")):
-        with pytest.raises(RuntimeError, match=msg) as e:
-            secrets.key_pair("R", alias)
-        assert "plain" not in str(e.value) and '"x"' not in str(e.value), "错误里不带密钥内容"
-    ros = build_infra(Settings(_env_file=None, ros_bucket="b", ros_endpoint="e", ros_credentials_kms_alias="hcmp/ak")).ros
-    assert ros._keys == ("AK1", "SK1")
 
 
 def test_ros_external_size_treats_403_and_404_as_unreadable():

@@ -30,17 +30,17 @@ class Settings(BaseSettings):
     log_dir: Path = PROJECT_ROOT / "logs"
     log_level: str = "INFO"
     log_line_max_chars: int = 16000  # 一条日志的数据超过它拆成多行、不截断（docs/internals/observability.md §2.2）【初值】
+    log_json: bool = False           # stderr 每行一条 JSON（容器里交给日志采集）
     # —— langfuse（大模型调用日志，docs/internals/observability.md §3）：公钥和私钥都有才启用 ——
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")
-    langfuse_secret_key_kms_key_id: str = ""   # 线上不放明文私钥时配 KMS 引用
-    langfuse_host: str = "https://xray-langfuse.devops.xiaohongshu.com/langfuse-microapp"
-    langfuse_environment: str = ""             # 留空取 XHS_ENV，都没有时 local
+    langfuse_host: str = ""                    # 留空用 langfuse SDK 的默认地址（Langfuse Cloud）
+    langfuse_environment: str = ""             # 留空为 local
     langfuse_release: str = ""
     mock_data_dir: Path | None = PROJECT_ROOT / "mock_data"  # None：不加载 mock 数据（共享存储下的脚本）
     public_base_url: str = "http://127.0.0.1:8000"  # 对外的 scheme://host[:port]，不含 base_path
 
-    # —— MySQL（RedHub）：host 留空 = 不启用 ——
+    # —— MySQL：host 留空 = 不启用 ——
     mysql_host: str = ""
     mysql_port: int = 3306
     mysql_user: str = ""
@@ -50,10 +50,10 @@ class Settings(BaseSettings):
     mysql_pool_size: int = 20      # 一个进程一个池：接口线程和消费线程共用（消费线程多在等模型，不长期占连接）【初值】
     mysql_max_overflow: int = 20
 
-    # —— Redis（公司 corvus，经 redinfra 服务发现）：集群名留空 = 不启用 ——
-    # 服务身份和发现地址用平台注入的 XHS_ENV / XHS_SERVICE / XHS_REGION / XHS_ZONE / EDS_HTTP_HOST（不带前缀），
-    # 本地开发写在 .env 里，启动时导出到进程环境（见 starter/infra.py）
-    redis_cluster: str = ""
+    # —— Redis：地址留空 = 不启用 ——
+    redis_url: str = ""                # redis://[:密码@]主机:端口/库，TLS 用 rediss://
+    redis_cluster: bool = False        # Redis Cluster 模式
+    redis_prefix: str = "kristal"      # 所有 key 的前缀：多个部署共用一个 Redis 时用它隔离
 
     # —— ROS（公司对象存储，S3 协议；和 personal-context-apps 同桶、同凭证）：bucket 留空 = 不启用 ——
     ros_bucket: str = ""
@@ -62,12 +62,9 @@ class Settings(BaseSettings):
     ros_region: str = "ros-cn-sh"
     ros_addressing: Literal["virtual", "path"] = "virtual"   # virtual：<bucket>.<endpoint>；path：<endpoint>/<bucket>
     ros_prefix: str = ""               # 本服务的对象 key 前缀（受保护：不许登记成外部对象），和同桶的其他业务隔离
-    # 凭证：明文优先（本地 .env）；没有明文时按 KMS 引用读（线上），两项都空时走 boto3 默认凭证链
+    # 凭证：两项都空时走 boto3 默认凭证链（环境变量、实例角色等）
     ros_access_key: SecretStr = SecretStr("")
     ros_secret_key: SecretStr = SecretStr("")
-    ros_access_key_kms_key_id: str = ""
-    ros_secret_key_kms_key_id: str = ""
-    ros_credentials_kms_alias: str = ""   # HCMP 托管的 AK 别名：一个 KMS 值是 JSON（AK + SK），和上面两项二选一
     ros_url_expires_seconds: int = 900
 
     # —— 消息队列（公司 Events / Pulsar）：实时车道 topic 留空 = 不启用 ——

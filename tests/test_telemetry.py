@@ -234,42 +234,6 @@ def test_redis_dedup_holder_reads_old_marker_as_unknown():
     assert dd.holder("old") is None and dd.holder("missing") is None
 
 
-def test_container_initializes_redinfra_logging_at_startup(monkeypatch, tmp_path):
-    """容器里（XHS_K8S）启动时就初始化 redinfra 的 stdout sink：不等第一次用 Redis（往往在某个请求中间），
-    否则那之前的日志（第一个请求的“收到请求”）只进了 stderr、日志中心采不到。之后建池时不重复补文件 sink。"""
-    import sys
-    import types
-    calls: list[str] = []
-    seen: list[dict] = []
-    logger_mod = types.ModuleType("redinfra.log.logger")
-    logger_mod._initialized = False
-
-    def init_logger(level="INFO", *a, **k):
-        if logger_mod._initialized:
-            return
-        calls.append(level)
-        logger.remove()
-        logger.add(lambda m: seen.append(m.record), format="{message}")  # 代替 redinfra 的 stdout JSON sink
-        logger_mod._initialized = True
-
-    log_mod = types.ModuleType("redinfra.log")
-    log_mod.init_logger = init_logger
-    monkeypatch.setitem(sys.modules, "redinfra", types.ModuleType("redinfra"))
-    monkeypatch.setitem(sys.modules, "redinfra.log", log_mod)
-    monkeypatch.setitem(sys.modules, "redinfra.log.logger", logger_mod)
-    monkeypatch.setenv("XHS_K8S", "1")
-    monkeypatch.setattr(log_setup, "_restored", False)
-    log_setup.setup_logging(tmp_path, "INFO")
-    with trace.bind(trace_id="t-first", flow="接口"):
-        logs.step("收到请求", "第一个请求")
-    log_setup.restore_after_redinfra(tmp_path, "INFO")  # 建池时：redinfra 已初始化，不再补文件 sink
-    logger.complete()
-    assert calls == ["INFO"]
-    assert any(r["extra"]["xrayTraceId"] == "t-first" and "收到请求" in r["message"] for r in seen)
-    assert (tmp_path / "kristal.log").read_text(encoding="utf-8").count("第一个请求") == 1
-    logger.remove()
-
-
 def test_langfuse_groups_calls_by_task_and_skips_empty_groups(fake_langfuse):
     """一个任务里的模型调用归到同一个 span 下（名字带处理的对象）；第一次调模型才建 span，没调模型的任务不留空组；
     线程池里并行的调用（trace.carry）共用这一组。"""
@@ -335,23 +299,15 @@ def test_every_route_logs_full_request_and_response(tmp_path):
     assert '"status":"ok"' in health
 
 
-def test_xray_stdout_format_keeps_tag_like_content():
-    """redinfra 的 xray 格式把整行 JSON 当格式模板返回，正文里的 “<要素名>”、HTML 会被 loguru 当颜色标签解析而丢日志（SIT 2026-11-19）。"""
-    import io
+def test_json_log_keeps_tag_like_content(tmp_path, capsys):
+    """JSON 输出（KRISTAL_LOG_JSON）：正文里的 “<要素名>”、HTML 原样保留，不被当成颜色标签解析。"""
     import json
 
-    import pytest
-    formatter = pytest.importorskip("redinfra.log.formatter")
-    from loguru import logger
-
-    from kristal.starter.log_setup import xray_safe
-
-    buf = io.StringIO()
-    hid = logger.add(buf, format=xray_safe(formatter.xray_log_format), colorize=False)
-    try:
-        logger.bind(xrayTraceId="t1").info("请求 | {}", '{"elements": {"<要素名>": "…"}, "html": "<b>x</b>"}')
-    finally:
-        logger.remove(hid)
-    line = [x for x in buf.getvalue().splitlines() if "要素名" in x][0]
-    d = json.loads(line)
-    assert "<要素名>" in d["msg"] and "<b>x</b>" in d["msg"]
+    log_setup.setup_logging(tmp_path, "INFO", json=True)
+    with trace.bind(trace_id="t-json"):
+        logger.info("请求 | {}", '{"elements": {"<要素名>": "…"}, "html": "<b>x</b>"}')
+    logger.complete()
+    line = [x for x in capsys.readouterr().err.splitlines() if "要素名" in x][0]
+    rec = json.loads(line)["record"]
+    assert "<要素名>" in rec["message"] and "<b>x</b>" in rec["message"] and rec["extra"]["xrayTraceId"] == "t-json"
+    logger.remove()

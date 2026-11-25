@@ -21,7 +21,7 @@ from kristal.infrastructure.storage.redis_kv import RedisLocker
 from kristal.infrastructure.telemetry import langfuse
 
 from .config import Settings
-from .infra import build_infra, export_platform_env
+from .infra import build_infra
 from .log_setup import setup_telemetry
 from .runtime import ConfigError, Runtime, build_runtime
 
@@ -86,7 +86,6 @@ class Worker:
 
 def run() -> None:
     """`kristal-worker`：只干活、不对外提供接口。"""
-    export_platform_env()
     s = Settings()
     setup_telemetry(s)
     infra = build_infra(s)

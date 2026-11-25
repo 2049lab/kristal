@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -134,7 +133,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.info("mock 数据已重置")
         return {"code": 0, "msg": "ok", "data": None, trace.HEADER: middleware.trace_id_of(request)}
 
-    logger.info("kristal 启动 auth_mode={} base_path={} mock_data={} infra={} xhs_env={} xhs_service={}",
-                settings.auth_mode, base or "/", settings.mock_data_dir, app.state.infra.enabled(),
-                os.environ.get("XHS_ENV", "-"), os.environ.get("XHS_SERVICE", "-"))
+    logger.info("kristal 启动 auth_mode={} base_path={} mock_data={} infra={}",
+                settings.auth_mode, base or "/", settings.mock_data_dir, app.state.infra.enabled())
     return app
