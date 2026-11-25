@@ -229,8 +229,10 @@ def pipeline(args) -> int:
     workers = {"main": args.workers, "heavy": args.heavy_workers} if args.heavy_workers else args.workers
     queue = TimedQueue(clock, autostart=True, workers=workers)
     gen = SlowMock()
+    # 人生叙事的几个延迟默认按防抖推算（归事件 30 倍、事件叙事 180 倍），压测里收短到防抖的几倍，链路才能在时限内跑完
     rt = memory_pipeline(ctx, clock, queue, gen, GapDurationSegmentation(silence=args.silence),
-                         debounce_seconds=args.debounce)
+                         debounce_seconds=args.debounce, assign_delay=args.debounce * 3,
+                         event_debounce=args.debounce * 2, story_debounce=args.debounce * 5)
     svc = assemble(ctx, rt.models)
     users = [f"load-u{i}" for i in range(args.users)]
     rec = lambda u: Caller("recorder", "demo", u, None, "aksk")  # noqa: E731
@@ -310,7 +312,7 @@ def pipeline(args) -> int:
             now = time.time()
             self.touched.update({i: now for i in item_ids})
 
-        def lagging_users(self, shard, consumer, limit):
+        def lagging_users(self, shard, consumer, limit, closed_before=None):
             return [("demo", u) for u in users if shard_of("demo", u) == shard
                     and rt.cursors.get("demo", u, consumer) < rt.segments.latest_revision("demo", u)][:limit]
 
@@ -392,6 +394,9 @@ def pipeline(args) -> int:
             problems.append(f"叙事 {units}")
         if undone:
             problems.append(f"未完成原文 {len(undone)}")
+            for it in [ctx.items.get("demo", u, x) for x in undone[:5]]:   # 排查用：卡住的原文停在哪个状态
+                print(f"   卡住 {it.item_id} thread={it.thread_id} v={it.version} received={it.received_version} "
+                      f"processing={dict(it.processing)} observation={it.observation_id}")
         if problems:
             bad.append((u, problems))
     hot_oid = Observation.id_of("demo", hot_user, "recorder", "hot-thread")
