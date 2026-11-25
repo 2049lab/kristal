@@ -38,7 +38,7 @@ AS, REC, AS_BOB, REC_BOB = caller("assistant"), caller("recorder"), caller("assi
 
 @pytest.fixture()
 def svc():
-    return build_services(ROOT / "mock_data", "http://test")
+    return build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test")
 
 
 def code(e: pytest.ExceptionInfo) -> int:
@@ -286,7 +286,7 @@ def env():
     clock = ManualClock(START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
     gen = Recorder()
-    s = build_services(ROOT / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
+    s = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
                        segmentation=GapDurationSegmentation(gap=300, max_duration=900, silence=600),
                        debounce_seconds=60)
     return s, clock, queue, gen
@@ -713,7 +713,7 @@ def test_identify_unclippable_file_fails_the_ticket(svc):
 def test_pipeline_registers_person_tasks():
     """接了生产链路时，人物的耗时任务都有处理器、都在 heavy 池（没注册的任务会被当成未知任务丢掉）。"""
     from kristal.domain.models import Pool
-    svc = build_services(ROOT / "mock_data", "http://test", pipeline=True)
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True)
     handlers = svc.ctx.pipeline.dispatcher.handlers
     for name in ("person.identify", "person.describe", "person.profile"):
         assert name in handlers and handlers[name].pool is Pool.HEAVY, name

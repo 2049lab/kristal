@@ -23,7 +23,7 @@ def test_signing_roundtrip_and_encoding():
 
 def test_seed_loads_mock_data():
     ctx = memory_context("http://test")
-    summary = load_seed(ctx, ROOT / "mock_data")
+    summary = load_seed(ctx, ROOT / "tests" / "fixtures" / "mock_data")
     assert {a.app_id for a in ctx.apps.list()} == {"recorder", "assistant", "wearable"} and summary.items == 6
     assert ctx.apps.get_key("ak_mock_assistant").app_id == "assistant"
     assert ctx.items.get("demo", "u_alice", "itm_201").kind == "conversation"
@@ -34,7 +34,7 @@ def test_seed_loads_mock_data():
     assert ctx.types.get("media/recording.meeting") is not None
     b = ctx.blobs.get("blob_101")
     assert hashlib.sha256(ctx.blob_storage.read(b)).hexdigest() == b.sha256
-    load_seed(ctx, ROOT / "mock_data")  # 重复加载结果相同
+    load_seed(ctx, ROOT / "tests" / "fixtures" / "mock_data")  # 重复加载结果相同
     assert len(ctx.items.of_user("demo", "u_alice")) == 5
 
 

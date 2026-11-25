@@ -32,7 +32,6 @@ from .memory.types.life_timeline.read import LifeTimelineAppService
 from .platform.admin import AdminAppService
 from .platform.config import ConfigAppService
 from .platform.observe import ObserveAppService
-from .platform.workbench import WorkbenchAppService
 from .support import AppContext
 
 
@@ -51,7 +50,6 @@ class Services:
     context: ContextAppService
     life_timeline: LifeTimelineAppService
     life_events: LifeEventsAppService
-    workbench: WorkbenchAppService
 
 
 def memory_context(public_base_url: str) -> AppContext:
@@ -80,8 +78,7 @@ def assemble(ctx: AppContext, memory_models=None) -> Services:
     authorization.memories = reader
     return Services(ctx, TokenAppService(ctx), BlobAppService(ctx), ItemAppService(ctx), authorization, config,
                     ObserveAppService(ctx), AdminAppService(ctx, config), PersonAppService(ctx),
-                    IdentityAppService(ctx), context, life_timeline, LifeEventsAppService(ctx, models, reader),
-                    WorkbenchAppService(ctx))
+                    IdentityAppService(ctx), context, life_timeline, LifeEventsAppService(ctx, models, reader))
 
 
 def default_registries(generator, segmentation=None, debounce_seconds: float | None = None,

@@ -163,7 +163,7 @@ def test_whole_pipeline_keeps_the_request_trace_id(records):
     """一次写入（带 trace_id）引发的 T1 → T2 → T3 → T4 和后续任务，日志都带同一个 ID；每个任务的流程名是中文名。"""
     clock = ManualClock(START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
-    svc = build_services(ROOT / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue,
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue,
                          generator=MockGenerator(), segmentation=GapDurationSegmentation(gap=300, max_duration=900,
                                                                                          silence=600),
                          debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30)
@@ -279,7 +279,7 @@ def test_every_route_logs_full_request_and_response(tmp_path):
     from fastapi.testclient import TestClient
     from kristal.starter.config import Settings
     from kristal.starter.web.app import create_app
-    s = Settings(log_dir=tmp_path, mock_data_dir=ROOT / "mock_data", _env_file=None)
+    s = Settings(log_dir=tmp_path, mock_data_dir=ROOT / "tests" / "fixtures" / "mock_data", _env_file=None)
     c = TestClient(create_app(s), base_url="http://testserver" + s.base_path)  # 会重设 sink，抓日志的 sink 之后再挂
     records: list[dict] = []
     hid = logger.add(lambda m: records.append(m.record), format="{message}")

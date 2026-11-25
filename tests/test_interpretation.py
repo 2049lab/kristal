@@ -330,21 +330,6 @@ def test_life_timeline_juncture_cards_need_a_turn_or_an_outcome():
     assert "之后又提起：1 次（2026-11-02）" in got.text and "（放弃）" in got.text and "想全职交易" in got.text
 
 
-def test_workbench_shows_the_interpretation_for_the_user(env):
-    """记忆工作台的人物页：本人带画像的解读（阐述里一节，raw 里原样），配角没有。"""
-    svc, clock, queue, gen = env
-    write(svc, recording("r1", texts=talk("10 日")))
-    queue.run_until_idle()
-    items = {x.id: x for x in svc.workbench.persons("demo", "u_alice", 100, None).items}
-    me = items[me_id(svc)]
-    assert "#### 画像的解读（每一项最近一次写出内容的那一版）" in me.text and "**人生来信**（依据 2026-11-10" in me.text
-    assert "**成长与变化**" in me.text and "（还没写出过）" in me.text
-    assert me.raw["interpretation"]["letter"]["value"].startswith("mock 人生来信")
-    assert "画像的解读" not in items["p_3"].text and "interpretation" not in items["p_3"].raw
-
-
-# ---------------------------------------------------------------- 写入：每天只存当天写出内容的项，空串不覆盖
-
 def _bump(svc, me, day, core):
     """画像出了新的一版（直接写快照）：来信的素材变了，下一次会重新调模型。"""
     s = repo(svc).snapshots_at("demo", "u_alice", [me], "9999-12-31")[me]

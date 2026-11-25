@@ -61,7 +61,7 @@ def make(tmp_path, raw=False, **kw):
         kw.update(storage="mysql", mysql_host=u.hostname, mysql_port=u.port or 3306, mysql_user=u.username or "root",
                   mysql_password=u.password or "", mysql_database=u.path.lstrip("/"), mysql_table_prefix="kt_",
                   seed_mock_data=True, data_dir=tmp_path / "data")
-    s = Settings(log_dir=tmp_path / "logs", mock_data_dir=ROOT / "mock_data", public_base_url="http://testserver",
+    s = Settings(log_dir=tmp_path / "logs", mock_data_dir=ROOT / "tests" / "fixtures" / "mock_data", public_base_url="http://testserver",
                  _env_file=None, **kw)
     # 测试里写协议路径 /v1/...，由 base_url 补上根路径（默认为空）
     app = create_app(s)
@@ -154,13 +154,9 @@ def test_base_path(tmp_path):
     root = TestClient(c.app)
     assert root.get("/v1/items/itm_101", headers=AS).status_code == 404
     assert root.get("/healthz").status_code == 404
-    for path in ("/api/mem/healthz", "/api/mem/docs", "/api/mem/openapi.json", "/api/mem/playground"):
+    for path in ("/api/mem/healthz", "/api/mem/docs", "/api/mem/openapi.json"):
         assert root.get(path).status_code == 200, path
-    page = root.get("/api/mem/playground").text
-    assert '"/api/mem"' in page and "__BASE_PATH__" not in page
     assert all(p.startswith("/api/mem/") for p in root.get("/api/mem/openapi.json").json()["paths"])
-    # 重置只在内存存储下提供；数据库存储下明确拒绝（409）
-    assert root.post("/api/mem/mock/reset").status_code == (409 if _SQLITE or _MYSQL else 200)
 
     bare = make(tmp_path, raw=True)
     assert bare.get("/v1/items/itm_101", headers=AS).json()["code"] == 0
@@ -319,7 +315,6 @@ def test_recording_to_context_over_http(tmp_path):
     token = c.post("/v1/tokens", headers=REC, json={"scopes": ["items:read"]}).json()["token"]
     r = c.post("/v1/memories/life_timeline:list", headers={"Authorization": f"Bearer {token}"}, json={})
     assert r.status_code == 403
-    assert c.post("/mock/reset").status_code == (409 if _SQLITE or _MYSQL else 200)
 
 
 def test_life_events_routes(client):

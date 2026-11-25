@@ -224,7 +224,7 @@ def pipeline(args) -> int:
 
     rep = Report()
     ctx = memory_context("http://load")
-    load_seed(ctx, ROOT / "mock_data")
+    load_seed(ctx, ROOT / "tests" / "fixtures" / "mock_data")
     clock = SystemClock()
     workers = {"main": args.workers, "heavy": args.heavy_workers} if args.heavy_workers else args.workers
     queue = TimedQueue(clock, autostart=True, workers=workers)
@@ -240,7 +240,7 @@ def pipeline(args) -> int:
     for u in users:  # 每个用户一个自己的音频文件（不能引用别的用户的文件）
         blob = BlobRecord(f"blob_{u}", "demo", u, "recorder", "0" * 64, 1, "audio/mp4", "ready", None, "")
         ctx.blobs.save(blob)
-        stories[u] = load_story(ROOT / "mock_data" / "story.json", blob.blob_id)
+        stories[u] = load_story(ROOT / "tests" / "fixtures" / "mock_data" / "story.json", blob.blob_id)
     write_lat, read_lat, errors = [], [], []
     lock = threading.Lock()
     stop = threading.Event()

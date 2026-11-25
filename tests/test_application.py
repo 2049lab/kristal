@@ -27,7 +27,7 @@ AS, REC, AS_BOB = caller("assistant"), caller("recorder"), caller("assistant", "
 
 @pytest.fixture()
 def svc():
-    return build_services(ROOT / "mock_data", "http://test")
+    return build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test")
 
 
 def recording(external_id: str, **extra):

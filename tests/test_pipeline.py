@@ -30,7 +30,7 @@ def env():
     clock = ManualClock(START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
     gen = MockGenerator()
-    svc = build_services(ROOT / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
                          segmentation=GapDurationSegmentation(gap=300, max_duration=900, silence=600),
                          debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30)
     return svc, clock, queue, gen
@@ -248,7 +248,7 @@ def test_context_recipe_levels_and_segments(env):
 
 
 def test_context_without_pipeline_returns_empty_sections():
-    svc = build_services(ROOT / "mock_data", "http://test")
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test")
     pkg = ctx_query(svc, REC)
     assert pkg["complete"] and pkg["sections"] == [{"memory_type": "life_timeline", "complete": True, "memories": []}]
 
@@ -525,7 +525,7 @@ def test_mock_story_end_to_end(env):
     """mock_data/story.json：多文件合段、乱序到达、闲聊、覆盖 → 3 天 + 1 月 + 1 年的叙事，上下文包按时间排列。"""
     svc, clock, queue, gen = env
     from kristal.infrastructure.mock.story import load_story
-    story = load_story(ROOT / "mock_data" / "story.json")
+    story = load_story(ROOT / "tests" / "fixtures" / "mock_data" / "story.json")
     clock.set(datetime(2026, 11, 12, 1, 0, tzinfo=timezone.utc))
     p = rt(svc)
     *steps, overwrite = story["steps"]
@@ -841,7 +841,7 @@ def test_drill_down_year_month_day_segments(env):
     """逐级下钻：年 → 月 → 日 → Segment，每一级按上一级 beats 里的 ID 取；每一级都有人物速写和关键节点。"""
     svc, clock, queue, gen = env
     from kristal.infrastructure.mock.story import load_story
-    story = load_story(ROOT / "mock_data" / "story.json")
+    story = load_story(ROOT / "tests" / "fixtures" / "mock_data" / "story.json")
     clock.set(datetime(2026, 11, 12, 1, 0, tzinfo=timezone.utc))
     for step in story["steps"]:
         write(svc, *step["items"])
@@ -1014,7 +1014,7 @@ def test_life_timeline_status(env):
 
 
 def test_life_timeline_without_pipeline_is_empty():
-    svc = build_services(ROOT / "mock_data", "http://test")
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test")
     assert lt_list(svc, REC)["memories"] == [] and lt_get(svc, REC, periods=["2026"])["memories"] == []
     assert lt_status(svc, REC, periods=["2026-11-10"])["units"][0]["state"] == "none"
 

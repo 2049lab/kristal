@@ -38,7 +38,7 @@ def bind_env():
     clock = ManualClock(tp.START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
     gen = tp.Spy()
-    svc = build_services(tp.ROOT / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
+    svc = build_services(tp.ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
                          segmentation=GapDurationSegmentation(gap=300, max_duration=900, silence=600),
                          debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30)
     return svc, clock, queue, gen
@@ -90,7 +90,7 @@ def test_profile_task_redelivered_skips_model_but_rewritten_day_runs(monkeypatch
     gen = tp.Spy()
     from kristal.application.container import build_services
     from kristal.domain.observation.kinds.common import GapDurationSegmentation
-    svc = build_services(tp.ROOT / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
+    svc = build_services(tp.ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
                          segmentation=GapDurationSegmentation(gap=300, max_duration=900, silence=600),
                          debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30)
     tp.write(svc, tp.recording("d10", 0, texts=tp.talk("10 日")))

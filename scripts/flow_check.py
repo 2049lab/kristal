@@ -4,7 +4,7 @@
     kristal &                                   # 先起服务（relaxed 或 strict 都行）
     python scripts/flow_check.py --base http://127.0.0.1:8000
 
-每次运行前服务应是刚启动的状态（数据 = mock_data/）。脚本自己签名，所以 strict 模式也能跑。
+每次运行前服务应是刚启动的状态，并加载了示例数据（KRISTAL_MOCK_DATA_DIR=tests/fixtures/mock_data）。脚本自己签名，所以 strict 模式也能跑。
 结果打印到终端并写入 logs/flow_check.log。
 """
 

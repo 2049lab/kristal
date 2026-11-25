@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     langfuse_host: str = ""                    # 留空用 langfuse SDK 的默认地址（Langfuse Cloud）
     langfuse_environment: str = ""             # 留空为 local
     langfuse_release: str = ""
-    mock_data_dir: Path | None = PROJECT_ROOT / "mock_data"  # 内存存储启动时加载；None：不加载
+    mock_data_dir: Path | None = None  # 示例数据目录（测试用 tests/fixtures/mock_data）：内存存储启动时加载；None：不加载
     seed_mock_data: bool = False   # 数据库（SQLite / MySQL）是空的时把 mock 数据写进去：演示、端到端测试用，别对真实数据开
     public_base_url: str = "http://127.0.0.1:8000"  # 对外的 scheme://host[:port]，不含 base_path
 

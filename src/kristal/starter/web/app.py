@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
 from loguru import logger
 
 
-from kristal.domain.errors import DomainError
+from kristal import __version__
 from kristal.infrastructure.telemetry import langfuse, trace
 
 from ..config import Settings
@@ -22,23 +19,19 @@ from .controllers.capture import blobs, items
 from .controllers.graph import identity, persons
 from .controllers.memory import context
 from .controllers.memory.types import life_timeline
-from .controllers.platform import admin, config, observe, workbench
+from .controllers.platform import admin, config, observe
 
 
-DESCRIPTION = """v1 接口协议的 **mock 实现**：数据在内存里，重启即恢复成 `mock_data/`。字段和规则以仓库里的 `docs/api.md` 为准。
+DESCRIPTION = """Kristal 的 HTTP 接口。字段和规则以仓库里的 `docs/api.md` 为准。
 
 **根路径**：全部接口都在 `__BASE_PATH__` 之下，签名的 PATH 也包含它。
 
 **响应结构**：所有响应都是 `{code, msg, data, trace_id}`，`code` 为 0 表示成功；下面每个接口的响应模型描述的是 `data`。
 
-**链路 ID**：可传请求头 `X-Trace-Id`，服务沿用；不传由服务生成。响应头和响应体里都有，排查问题时提供它。
+**认证**：默认 strict，每个请求用 app 的 AK/SK 签名（docs/api.md §1.1，`KristalClient` 会代为签名）；管理接口用
+`X-Admin-Token`（服务端配置 `KRISTAL_ADMIN_TOKEN`）。
 
-**怎么调**：点右上角 **Authorize**，填 `AK` = `ak_mock_assistant`、`UserId` = `u_alice`（默认 relaxed 模式只校验 AK）；
-管理接口填 `Admin`。之后每个接口点 **Try it out** 直接发请求。按流程点的试用台在 `__BASE_PATH__/playground`。
-
-**试一遍授权流程**：`GET /v1/items/itm_103`（银行来电，密级 once）拿到 `withheld[0].ticket` →
-`POST /v1/tickets:approve` 填 `{"level":"once","grants":[{"ticket":"tk_…","all":true}]}` →
-`POST /v1/tickets/{ticket_id}:read` 取回。"""
+**链路 ID**：可传请求头 `X-Trace-Id`，服务沿用；不传由服务生成。响应头和响应体里都有，排查问题时提供它。"""
 
 TAGS = [{"name": n, "description": d} for n, d in [
     ("令牌", "后端用 AK/SK 换短期令牌给客户端"), ("文件", "申请上传 → PUT 到对象存储 → 通知完成；或登记已有对象"),
@@ -46,7 +39,7 @@ TAGS = [{"name": n, "description": d} for n, d in [
     ("删除", "进入观察层的原文（证据）不能删"), ("上下文包", "通用入口：按组合规则跨记忆类型组装上下文"),
     ("人生叙事", "人生叙事的专属接口：按时间和层级列出、逐级下钻、生产状态"), ("授权", "票据、数据目录、权限设置"),
     ("配置", "app 列表、Profile、类型、origin"), ("人物", "社交图谱：人物、样本、关系、订正归属；用户本人用 me"),
-    ("观测", "变更流、审计"), ("管理", "平台用：X-Admin-Token"), ("记忆工作台", "内部排查用：第一方 app 的 AK/SK，只读"), ("mock OSS", "mock 的文件上传、下载地址"),
+    ("观测", "变更流、审计"), ("管理", "平台用：X-Admin-Token"), ("文件存储", "没配 S3 时文件内容的上传、下载地址"),
     ("运维", "健康检查")]]
 
 
@@ -65,7 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     setup_telemetry(settings)
     base = settings.base_path
     app = FastAPI(
-        title="mem0 plus（mock）", version="0.1.0", description=DESCRIPTION.replace("__BASE_PATH__", base or "/"), openapi_tags=TAGS,
+        title="Kristal", version=__version__, description=DESCRIPTION.replace("__BASE_PATH__", base or "/"), openapi_tags=TAGS,
         docs_url=f"{base}/docs", redoc_url=f"{base}/redoc", openapi_url=f"{base}/openapi.json",
         swagger_ui_parameters={"persistAuthorization": True, "displayRequestDuration": True,
                                "docExpansion": "none", "filter": True})
@@ -87,7 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     middleware.install(app, base)
     # identity 要在 persons 之前：它的固定路径会被 /v1/person/{person_id} 吃掉
     for module in (tokens, blobs, items, context, life_timeline, identity, persons, authorization, config, observe,
-                   admin, workbench):
+                   admin):
         app.include_router(module.router, prefix=base)
     app.include_router(blobs.oss, prefix=base)
 
@@ -99,30 +92,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                                  "deployment": plan.deployment},
                 trace.FIELD: middleware.trace_id_of(request)}
 
-    page = (Path(__file__).parent / "static" / "playground.html").read_text(encoding="utf-8")
-
-    page = page.replace("__BASE_PATH__", base)
-
-    @app.get(f"{base}/playground", include_in_schema=False)
-    def playground():
-        return HTMLResponse(page)
-
-    bench = (Path(__file__).parent / "static" / "workbench.html").read_text(encoding="utf-8").replace("__BASE_PATH__", base)
-
-    @app.get(f"{base}/workbench", include_in_schema=False)
-    def workbench_page():
-        """记忆工作台（api.md §13）：按用户查叙事、事件、人物画像、段，原始数据和自然语言阐述两种视图。"""
-        return HTMLResponse(bench)
-
-    @app.post(f"{base}/mock/reset", tags=["运维"], summary="（mock）恢复成 mock_data 的初始数据（只在内存存储下可用）")
-    def reset(request: Request):
-        if app.state.runtime.plan.storage != "memory":
-            raise DomainError(409, "conflict", "共享存储下不提供重置：用 scripts/seed_mock.py 维护 mock 数据")
-        _shutdown(app)
-        app.state.runtime = build_runtime(settings, app.state.infra, service_url)
-        app.state.services = app.state.runtime.services
-        logger.info("mock 数据已重置")
-        return {"code": 0, "msg": "ok", "data": None, trace.FIELD: middleware.trace_id_of(request)}
 
     logger.info("kristal 启动 auth_mode={} base_path={} mock_data={} infra={}",
                 settings.auth_mode, base or "/", settings.mock_data_dir, app.state.infra.enabled())

@@ -30,7 +30,7 @@ def env():
     clock = ManualClock(START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
     gen = MockGenerator()
-    svc = build_services(ROOT / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue, generator=gen,
                          segmentation=GapDurationSegmentation(gap=300, max_duration=900, silence=600),
                          debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30)
     return svc, clock, queue, gen
