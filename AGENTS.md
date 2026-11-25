@@ -6,8 +6,7 @@ Kristal is a multi-faceted memory framework for AI. Raw data from many apps and 
 each memory type is a **facet** built on top of it; all facets converge into one consumption layer; a shared person
 directory and user profile sit alongside; every write and read is auditable.
 
-> **Status: pre-alpha.** The framework is being extracted from a production system and open-sourced incrementally.
-> Sections marked *(target)* describe the structure the migrated code will follow.
+> **Status: pre-alpha.** APIs may change between minor versions.
 
 **The rules that matter most**
 
@@ -24,7 +23,7 @@ directory and user profile sit alongside; every write and read is auditable.
 
 ---
 
-## 1. Repository layout *(target)*
+## 1. Repository layout
 
 ```
 kristal/
@@ -35,8 +34,9 @@ kristal/
 ├── .env.template      configuration template without secrets; copy to .env locally (.env is never committed)
 ├── docs/              documentation, see §2
 ├── src/kristal/       framework code, see §3
-├── tests/             tests by layer, see §7
-├── examples/          runnable examples and sample data (fictional)
+├── tests/             tests by layer, see §7; sample data in tests/fixtures/mock_data (fictional)
+├── .github/           CI
+├── examples/          example configuration (model providers)
 └── scripts/           maintenance, benchmark and load-test scripts
 ```
 
@@ -98,7 +98,7 @@ starter → api ← application → domain
 | `domain/` | pure rules: entities, error codes, read authorization, validation, extension-point interfaces | any other layer |
 | `infrastructure/` | adapters: `clients/` (database, cache, object store, vector store, queue), `storage/` (repositories on shared storage), `memory/` (in-memory implementations for tests and local runs), `tasks/`, `llm/`, `telemetry/` | api, application, starter |
 
-### 3.2 Subdomains *(target)*
+### 3.2 Subdomains
 
 Every layer uses the **same subdomain names**, so a feature is found in the same-named package of each layer. Code
 shared across subdomains lives at the layer root.
@@ -267,13 +267,14 @@ cp .env.template .env                                     # optional; kristal.to
 | unit + end-to-end (in-memory) | `python -m pytest` | before every commit |
 | the same suites on SQLite | `KRISTAL_TEST_STORAGE=sqlite python -m pytest` | after changing storage, repositories or SQL |
 | the same suites on MySQL | `KRISTAL_TEST_STORAGE=mysql KRISTAL_TEST_MYSQL_URL=mysql://user:pw@host:3306/empty_db python -m pytest` | same |
-| flow check against a running server | `KRISTAL_ADMIN_TOKEN=flow-check KRISTAL_PIPELINE=local KRISTAL_PIPELINE_SILENCE_SECONDS=3 KRISTAL_PIPELINE_DEBOUNCE_SECONDS=3 kristal &` then `python scripts/flow_check.py --base http://127.0.0.1:8000` | after changing endpoints, permissions or sample data |
+| flow check against a running server | `KRISTAL_STORAGE=memory KRISTAL_MOCK_DATA_DIR=tests/fixtures/mock_data KRISTAL_LLM_PROVIDER=mock KRISTAL_ADMIN_TOKEN=flow-check KRISTAL_PIPELINE=local KRISTAL_PIPELINE_SILENCE_SECONDS=3 KRISTAL_PIPELINE_DEBOUNCE_SECONDS=3 kristal serve &` then `python scripts/flow_check.py --base http://127.0.0.1:8000` | after changing endpoints, permissions or sample data |
 | layer boundaries | included in pytest (`tests/test_boundary.py`) | same |
 | static checks | `python -m pyflakes src scripts tests` | before every commit |
-| integration with real backends | `python -m pytest -m integration` with backends configured in `.env` | after changing storage, tasks or the pipeline |
+| Redis and multi-instance | add `KRISTAL_TEST_REDIS_URL=redis://...`; `KRISTAL_TEST_CLUSTER=1` with `KRISTAL_MYSQL_*`, `KRISTAL_REDIS_URL`, `KRISTAL_S3_*` | after changing storage, tasks or the pipeline |
+| load tests | `scripts/load_test.py delivery / pipeline / persons`, `scripts/standalone_stress.py`, `scripts/read_bench.py` ([docs/internals/testing.md](docs/internals/testing.md)) | after changing the pipeline, locking or storage |
 | facet evaluation | benchmark scripts under `scripts/` on public datasets | after changing prompts, models or facets |
 
-- Tests are organized by layer: `test_domain.py`, `test_infrastructure.py`, `test_application.py`, `test_api_e2e.py`.
+- Tests are organized by layer and chain; see [docs/internals/testing.md](docs/internals/testing.md). CI runs memory and SQLite on Python 3.11 / 3.12, plus MySQL with Redis.
 - Fix bugs by first writing a failing test that reproduces them.
 - Integration tests clean up everything they create (`try/finally`) and verify zero leftovers.
 - When an endpoint or the sample data changes, update the examples and docs that exercise them in the same change.
@@ -292,8 +293,7 @@ cp .env.template .env                                     # optional; kristal.to
 
 ## 9. Releases
 
-- Package: [`kristal` on PyPI](https://pypi.org/project/kristal/) (0.0.1 published as a placeholder).
-  Repository: `2049lab/kristal` (private until the initial migration is reviewed).
+- Package: [`kristal` on PyPI](https://pypi.org/project/kristal/). Repository: `2049lab/kristal`.
 - Versioning follows SemVer; while in `0.x`, minor versions may break APIs and must say so in the release notes.
 - Release steps: bump `version` in `pyproject.toml` and `kristal.__version__`, tag `vX.Y.Z`, build with
   `python -m build`, run `twine check dist/*`, then upload. Upload tokens are scoped to the `kristal` project and are

@@ -1,16 +1,24 @@
 # Kristal documentation
 
-Kristal is pre-alpha; the framework is being migrated from an internal system. Current protocol docs
-(`concepts.md`, `data-model.md`, `api.md`) and `internals/` will be added during the migration.
-
 ## Reading order
 
-1. `concepts.md` → `data-model.md` → `api.md`: external behavior (once migrated)
-2. `internals/`: how Kristal works inside
-3. `decisions/`: why things are the way they are
+1. [concepts.md](concepts.md): concepts and rules (items, observations, segments, memory types, context package,
+   persons and profiles, visibility, authorization, time zones)
+2. [data-model.md](data-model.md): every field of every object
+3. [api.md](api.md): HTTP endpoints, authentication, errors
+4. `internals/`: how Kristal works inside
 
-`design/` holds proposals and `archive/` holds outdated docs; neither is a basis for implementation (see [AGENTS.md](../AGENTS.md#2-documentation)).
+| Internal doc | What it covers |
+|---|---|
+| [architecture.md](internals/architecture.md) | layers, subdomains, extension points |
+| [pipeline.md](internals/pipeline.md) | the production pipeline (T1–T4), tasks, concurrency, the context package |
+| [storage.md](internals/storage.md) | repositories, tables, concurrent writes |
+| [infrastructure.md](internals/infrastructure.md) | component selection, deployment modes, connection layer |
+| [llm.md](internals/llm.md) | model stages, configuration, retries |
+| [prompts.md](internals/prompts.md) | prompt principles and writing rules |
+| [life-timeline.md](internals/life-timeline.md), [life-events.md](internals/life-events.md) | the life timeline memory type and its events |
+| [profile.md](internals/profile.md) | person profiles and interpretation |
+| [observability.md](internals/observability.md) | logs, trace IDs, LLM call tracing |
+| [testing.md](internals/testing.md) | tests, storage variants, flow check, load tests |
 
-## Accepted proposals
-
-- [Migrating the internal memory server into Kristal](design/2026-11-25-migration-plan.md)
+`design/` holds proposals; it is not a basis for implementation (see [AGENTS.md](../AGENTS.md#2-documentation)).
