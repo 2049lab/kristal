@@ -1,0 +1,55 @@
+{
+  "apps": [
+    {
+      "app_id": "recorder",
+      "name": "会议录音",
+      "owner": "recorder-team@example.com",
+      "account_domain": "demo",
+      "read_scopes": [],
+      "trust": "first_party",
+      "status": "active",
+      "keys": [
+        {
+          "ak": "ak_mock_recorder",
+          "sk": "sk_mock_recorder_not_secret"
+        }
+      ]
+    },
+    {
+      "app_id": "assistant",
+      "name": "AI 助理",
+      "owner": "assistant-team@example.com",
+      "account_domain": "demo",
+      "read_scopes": [
+        "media/recording.*",
+        "conversation/*",
+        "document/*"
+      ],
+      "trust": "first_party",
+      "status": "active",
+      "keys": [
+        {
+          "ak": "ak_mock_assistant",
+          "sk": "sk_mock_assistant_not_secret"
+        }
+      ]
+    },
+    {
+      "app_id": "sayver",
+      "name": "Sayver",
+      "owner": "sayver-team@example.com",
+      "account_domain": "demo",
+      "read_scopes": [
+        "*/*"
+      ],
+      "trust": "first_party",
+      "status": "active",
+      "keys": [
+        {
+          "ak": "ak_mock_sayver",
+          "sk": "sk_mock_sayver_not_secret"
+        }
+      ]
+    }
+  ]
+}

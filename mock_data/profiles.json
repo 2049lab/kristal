@@ -1,0 +1,59 @@
+{
+  "profiles": {
+    "recorder": {
+      "context": {
+        "background": "会议录音 app：录下会议和通话，自动转写",
+        "focus": [
+          "会上的决定和待办",
+          "谁负责什么"
+        ],
+        "language": "zh-CN"
+      },
+      "types": {
+        "media/recording.meeting": {
+          "default_visibility": "app"
+        }
+      }
+    },
+    "assistant": {
+      "context": {
+        "background": "AI 助理：用户日常和它聊工作、生活",
+        "focus": [
+          "用户的偏好",
+          "用户的计划和约定"
+        ],
+        "language": "zh-CN"
+      }
+    },
+    "sayver": {
+      "context": {
+        "background": "Sayver：全天候录音产品。随身设备全天录音，业务方做 ASR，并用用户本人的声纹分出哪些话是用户本人说的；其余的话不区分是谁，统一标成“其他人”（可能是好几个人）",
+        "focus": [
+          "用户这一天经历了什么",
+          "和谁聊了什么、做了什么决定"
+        ],
+        "language": "zh-CN"
+      },
+      "types": {
+        "media/recording.ambient": {
+          "default_visibility": "app"
+        },
+        "media/recording.meeting": {
+          "default_visibility": "app"
+        },
+        "media/recording.call": {
+          "default_visibility": "app"
+        },
+        "conversation/transcript.ambient": {
+          "default_visibility": "app"
+        },
+        "conversation/transcript.meeting": {
+          "default_visibility": "app"
+        },
+        "conversation/transcript.call": {
+          "default_visibility": "app"
+        }
+      }
+    }
+  }
+}

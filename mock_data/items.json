@@ -1,0 +1,354 @@
+{
+  "items": [
+    {
+      "item_id": "itm_101",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "recorder",
+      "kind": "media",
+      "subtype": "recording.meeting",
+      "external_id": "rec-20261103-weekly",
+      "schema_version": "1.0",
+      "kind_version": "1",
+      "occurred_at": "2026-11-03T10:00:00+08:00",
+      "visibility": "app",
+      "visibility_source": "declared",
+      "payload": {
+        "media_type": "audio",
+        "ref": {
+          "blob_id": "blob_101"
+        },
+        "mime_type": "audio/mp4",
+        "duration_ms": 15000,
+        "participants": [
+          {
+            "id": "s1",
+            "name": "张三",
+            "person_id": "p_3",
+            "role": "participant",
+            "title": "主持人"
+          },
+          {
+            "id": "s2",
+            "role": "user"
+          },
+          {
+            "id": "s3",
+            "role": "participant"
+          }
+        ],
+        "transcript": {
+          "text": "检索方案这周五之前我给结论。我倾向用混合检索。对比数据我来准备。",
+          "language": "zh",
+          "source": "asr",
+          "segments": [
+            {
+              "time_ms": [
+                0,
+                4500
+              ],
+              "sender": {
+                "id": "s1"
+              },
+              "text": "检索方案这周五之前我给结论。"
+            },
+            {
+              "time_ms": [
+                5000,
+                9500
+              ],
+              "sender": {
+                "id": "s2"
+              },
+              "text": "我倾向用混合检索。"
+            },
+            {
+              "time_ms": [
+                10000,
+                14500
+              ],
+              "sender": {
+                "id": "s3"
+              },
+              "text": "对比数据我来准备。"
+            }
+          ]
+        }
+      },
+      "source": {
+        "origin": "glasses",
+        "device_id": "sha256-9a1f"
+      },
+      "context": {
+        "description": "周一项目周会"
+      }
+    },
+    {
+      "item_id": "itm_102",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "recorder",
+      "kind": "media",
+      "subtype": "recording.meeting",
+      "external_id": "rec-20261105-review",
+      "schema_version": "1.0",
+      "kind_version": "1",
+      "occurred_at": "2026-11-05T14:00:00+08:00",
+      "visibility": "app",
+      "visibility_source": "declared",
+      "payload": {
+        "media_type": "audio",
+        "ref": {
+          "blob_id": "blob_102"
+        },
+        "mime_type": "audio/mp4",
+        "duration_ms": 10000,
+        "participants": [
+          {
+            "id": "s1",
+            "role": "participant"
+          },
+          {
+            "id": "s2",
+            "name": "张三",
+            "person_id": "p_3",
+            "role": "participant"
+          }
+        ],
+        "transcript": {
+          "text": "对比数据准备好了，混合检索召回率高 8%。那就定混合检索。",
+          "language": "zh",
+          "source": "asr",
+          "segments": [
+            {
+              "time_ms": [
+                0,
+                4500
+              ],
+              "sender": {
+                "id": "s1"
+              },
+              "text": "对比数据准备好了，混合检索召回率高 8%。"
+            },
+            {
+              "time_ms": [
+                5000,
+                9500
+              ],
+              "sender": {
+                "id": "s2"
+              },
+              "text": "那就定混合检索。"
+            }
+          ]
+        }
+      },
+      "source": {
+        "origin": "glasses",
+        "device_id": "sha256-9a1f"
+      },
+      "context": {
+        "description": "周三方案评审"
+      }
+    },
+    {
+      "item_id": "itm_103",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "recorder",
+      "kind": "media",
+      "subtype": "recording.call",
+      "external_id": "call-20261106-bank",
+      "schema_version": "1.0",
+      "kind_version": "1",
+      "occurred_at": "2026-11-06T17:00:00+08:00",
+      "visibility": "once",
+      "visibility_source": "declared",
+      "payload": {
+        "media_type": "audio",
+        "ref": {
+          "blob_id": "blob_103"
+        },
+        "mime_type": "audio/mp4",
+        "duration_ms": 10000,
+        "participants": [
+          {
+            "id": "s1",
+            "name": "银行客服",
+            "role": "participant"
+          },
+          {
+            "id": "s2",
+            "role": "user"
+          }
+        ],
+        "transcript": {
+          "text": "请报一下卡号后四位。1234。",
+          "language": "zh",
+          "source": "asr",
+          "segments": [
+            {
+              "time_ms": [
+                0,
+                4500
+              ],
+              "sender": {
+                "id": "s1"
+              },
+              "text": "请报一下卡号后四位。"
+            },
+            {
+              "time_ms": [
+                5000,
+                9500
+              ],
+              "sender": {
+                "id": "s2"
+              },
+              "text": "1234。"
+            }
+          ]
+        }
+      },
+      "source": {
+        "origin": "glasses"
+      }
+    },
+    {
+      "item_id": "itm_201",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "assistant",
+      "kind": "conversation",
+      "subtype": "agent.session",
+      "external_id": "chat-20261106-review",
+      "schema_version": "1.0",
+      "kind_version": "1",
+      "occurred_at": "2026-11-06T19:00:00+08:00",
+      "visibility": "app",
+      "visibility_source": "declared",
+      "payload": {
+        "title": "准备周五的方案评审",
+        "messages": [
+          {
+            "id": "m1",
+            "role": "user",
+            "at": "2026-11-06T19:00:00+08:00",
+            "content": [
+              {
+                "type": "text",
+                "text": "帮我准备周五给张三汇报的检索方案，李四会一起参加。代码在我的 GitHub 账号 xiaoyu-dev 下。"
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "role": "assistant",
+            "at": "2026-11-06T19:00:05+08:00",
+            "content": [
+              {
+                "type": "text",
+                "text": "好的，我先整理混合检索和向量检索的对比。"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "role": "user",
+            "at": "2026-11-06T19:01:00+08:00",
+            "visibility": "session",
+            "content": [
+              {
+                "type": "text",
+                "text": "测试账号的手机号是 138****0000，汇报演示用它登录。"
+              }
+            ]
+          }
+        ]
+      },
+      "source": {
+        "origin": "claude_code"
+      }
+    },
+    {
+      "item_id": "itm_202",
+      "account_domain": "demo",
+      "user_id": "u_alice",
+      "owner_app_id": "assistant",
+      "kind": "conversation",
+      "subtype": "chat.im",
+      "external_id": "chat-20261107-dinner",
+      "schema_version": "1.0",
+      "kind_version": "1",
+      "occurred_at": "2026-11-07T20:00:00+08:00",
+      "visibility": "app",
+      "visibility_source": "declared",
+      "payload": {
+        "messages": [
+          {
+            "id": "m1",
+            "role": "user",
+            "at": "2026-11-07T20:00:00+08:00",
+            "content": [
+              {
+                "type": "text",
+                "text": "我下周三要和妈妈吃饭，她不吃辣，帮我订个餐厅。"
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "role": "assistant",
+            "at": "2026-11-07T20:00:06+08:00",
+            "content": [
+              {
+                "type": "text",
+                "text": "好的，帮你找几家清淡的粤菜馆。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "item_id": "itm_301",
+      "account_domain": "demo",
+      "user_id": "u_bob",
+      "owner_app_id": "assistant",
+      "kind": "conversation",
+      "subtype": "chat.im",
+      "external_id": "chat-20261106-guitar",
+      "schema_version": "1.0",
+      "kind_version": "1",
+      "occurred_at": "2026-11-06T21:00:00+08:00",
+      "visibility": "app",
+      "visibility_source": "declared",
+      "payload": {
+        "messages": [
+          {
+            "id": "m1",
+            "role": "user",
+            "at": "2026-11-06T21:00:00+08:00",
+            "content": [
+              {
+                "type": "text",
+                "text": "我最近在学吉他，推荐几首入门的曲子。"
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "role": "assistant",
+            "at": "2026-11-06T21:00:04+08:00",
+            "content": [
+              {
+                "type": "text",
+                "text": "可以从《小星星》和《雨的印记》开始。"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

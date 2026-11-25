@@ -1,0 +1,224 @@
+"""横切端口（internals/pipeline.md §5.2）：外部依赖全部走这里定义的抽象，实现在 infrastructure，mock 实现保留。
+
+domain 只定义协议，不依赖框架和存储；application 的编排只认这些端口，换供应商只改组合根。
+"""
+
+from __future__ import annotations
+
+import json
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Callable, Protocol
+
+from .models import Lane, Pool
+
+
+# ---------------- 时钟、ID ----------------
+
+class Clock(Protocol):
+    def now(self) -> datetime: ...
+
+
+class IdGen(Protocol):
+    def next(self, prefix: str) -> str:
+        """带前缀的 ID，如 itm_xxx。多副本下不能撞。"""
+
+    def secret(self, prefix: str) -> str:
+        """不可猜的随机串（令牌、SK）。"""
+
+
+# ---------------- 任务 ----------------
+
+@dataclass(frozen=True)
+class Task:
+    """一张任务便签：只有任务名和对象 ID，不放用户内容（internals/pipeline.md §2）。
+
+    dedup 是投递去重键；trace 是发起它的请求 ID，贯穿 T1–T4 的日志，排查时按它串起整条链路。
+    pool 由分发层按处理器盖上，和 lane 一起决定进哪个队列（queue）；旧消息没有 pool，按 main 读。
+    """
+
+    name: str
+    args: dict[str, Any]
+    dedup: str
+    lane: Lane = Lane.RT
+    trace: str = "-"
+    attempt: int = 0
+    pool: Pool = Pool.MAIN
+
+    @property
+    def queue(self) -> str:
+        """池 × 车道：rt、bulk、heavy-rt、heavy-bulk。"""
+        return str(self.lane) if self.pool is Pool.MAIN else f"{self.pool}-{self.lane}"
+
+    def to_body(self) -> dict[str, Any]:
+        return {"name": self.name, "args": self.args, "dedup": self.dedup, "lane": str(self.lane),
+                "trace": self.trace, "attempt": self.attempt, "pool": str(self.pool)}
+
+    @staticmethod
+    def from_body(body: dict[str, Any]) -> "Task":
+        return Task(body["name"], dict(body.get("args") or {}), body["dedup"], Lane(body.get("lane", "rt")),
+                    body.get("trace", "-"), int(body.get("attempt", 0)), Pool(body.get("pool", "main")))
+
+    def describe(self) -> str:
+        return f"{self.name} {json.dumps(self.args, ensure_ascii=False, sort_keys=True)}"
+
+
+class TaskQueue(ABC):
+    """投递任务。实现负责“至少一次”送达；去重、锁由 application 的分发层负责。"""
+
+    @abstractmethod
+    def send(self, task: Task, delay_seconds: float = 0) -> None: ...
+
+    def send_many(self, tasks: list[Task]) -> None:
+        """一次投递多条即时任务。消息队列实现按车道批量发送（单条同步发送在一个进程里是串行的，见 internals/pipeline.md §4.2）。"""
+        for t in tasks:
+            self.send(t)
+
+
+class Dedup(Protocol):
+    """投递去重标记（Redis SET NX + TTL）。丢了只会多投一次，不影响正确性。
+    标记的值是在途那张便签的 xrayTraceId：后来的信号合并进去时，日志里写明合并进了哪条链路（observability.md §1）。"""
+
+    def claim(self, key: str, ttl_seconds: int, holder: str = "") -> bool: ...
+    def holder(self, key: str) -> str | None:
+        """在途那张便签的 xrayTraceId；标记已过期、被放掉时为 None。"""
+    def release(self, key: str) -> None: ...
+    # 完成标记（任务的这份输入已经处理过）：丢了只会多跑一次
+    def done(self, key: str) -> bool: ...
+    def mark_done(self, key: str, ttl_seconds: int) -> None: ...
+
+
+class Lock(Protocol):
+    def renew(self) -> bool: ...
+    def release(self) -> None: ...
+
+
+class Locker(Protocol):
+    """对象锁：值是随机 token，带 TTL，只删自己的锁（internals/pipeline.md §3.1）。"""
+
+    def acquire(self, key: str, ttl_seconds: int) -> Lock | None: ...
+
+
+class Counter(Protocol):
+    """带 TTL 的计数器：任务失败次数、写入限流窗口。"""
+
+    def incr(self, key: str, ttl_seconds: int, amount: int = 1) -> int: ...
+    def reset(self, key: str) -> None: ...
+
+
+# ---------------- 大模型 ----------------
+
+class GenerationError(RuntimeError):
+    """模型调用失败或输出不合格（重试后仍然）。任务据此失败，交给重试 / 毒数据处理。"""
+
+
+class RateLimited(GenerationError):
+    """被限速：任务延迟重投，不占着 worker 等，也不计失败次数（internals/pipeline.md §4.1）。"""
+
+
+@dataclass(frozen=True)
+class PromptSpec:
+    """一个模型任务：提示词、输入渲染、输出解析和 mock 都写在一处，生产和测试走同一份定义。
+
+    - stage：模型阶段，模型配置按名字精确匹配选模型和参数（如理解用快模型、叙事用强模型）。由使用它的记忆类型
+      （MemoryModel.stages）或清洗规则包声明，如 `life_timeline.write`、`observation.understand.audio`；
+    - render(payload) → 用户消息：字符串，或内容数组（文字 + input_audio / image_url / video_url，媒体都是签名 URL）；
+      parse(模型输出, payload) → 校验、规整后的结果，不合格抛 ValueError；
+    - mock(payload) → 确定性的结果，MockGenerator 用它，单测不依赖外部服务。
+    """
+
+    name: str
+    stage: str
+    system: str
+    render: Callable[[dict[str, Any]], str | list[dict[str, Any]]]
+    parse: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+    mock: Callable[[dict[str, Any]], dict[str, Any]]
+    temperature: float = 0.7
+    max_tokens: int = 4096
+
+
+class Generator(ABC):
+    """生成模型端口：输入结构化 payload，输出 JSON 对象。实现记完整的输入输出（docs/internals/observability.md §2.3）。"""
+
+    @abstractmethod
+    def run(self, spec: PromptSpec, payload: dict[str, Any], *, trace: str = "-") -> dict[str, Any]: ...
+
+
+# ---------------- 检索（internals/pipeline.md §8） ----------------
+
+class Embedder(Protocol):
+    """文本 → 向量。query=True 表示检索时的问题（问题和文档不对称：问题前面加一句“检索任务是什么”，文档原样），
+    并用更短的超时；instruct 是这次检索的任务说明（由记忆类型给，不给用配置里的通用说明）。"""
+
+    dim: int
+
+    def embed(self, texts: list[str], *, query: bool = False, instruct: str = "") -> list[list[float]]: ...
+
+
+@dataclass(frozen=True)
+class VectorDoc:
+    """一条记忆在向量索引里的元数据：过滤（用户、层级、配料表、时间）只用这些，不存正文。"""
+
+    account_domain: str
+    user_id: str
+    memory_type: str
+    memory_id: str
+    facet: str
+    period: str
+    start_ms: int
+    end_ms: int
+    label_id: str
+    version: int
+
+
+@dataclass(frozen=True)
+class VectorHit:
+    memory_id: str
+    score: float
+    chunk: int = 0  # 命中的是这条记忆的第几块
+
+
+class VectorIndex(Protocol):
+    """记忆向量索引：每种记忆类型一个集合，一条记忆切成几块。过滤条件由实现统一拼上用户、类型、层级、配料表，
+    调用方拿不到裸表达式。命中只是候选：调用方要按 MySQL 里的记录和配料表重新判定（索引里的配料表可能滞后）。"""
+
+    enabled: bool
+
+    def replace(self, doc: VectorDoc, vectors: list[list[float]]) -> None:
+        """这条记忆的块整体换成 vectors（第 i 个向量是第 i 块）：先写新的，再删多出来的旧块。"""
+
+    def delete(self, account_domain: str, user_id: str, memory_type: str, memory_id: str) -> None: ...
+
+    def search(self, account_domain: str, user_id: str, memory_type: str, vector: list[float],
+               label_ids: list[str], facets: list[str], limit: int, lo_ms: int | None = None,
+               hi_ms: int | None = None) -> list[VectorHit]:
+        """块级命中，按相似度从高到低；label_ids 为空时返回空。"""
+
+    def delete_user(self, account_domain: str, user_id: str) -> None: ...
+
+
+class Reranker(Protocol):
+    def score(self, query: str, documents: list[str]) -> list[float]:
+        """每个文档和问题的相关度，0–1，顺序同 documents。"""
+
+
+@dataclass
+class NoVectorIndex:
+    """没配置向量库：语义召回返回空，写索引什么都不做。"""
+
+    enabled: bool = field(default=False)
+
+    def replace(self, doc: VectorDoc, vectors: list[list[float]]) -> None:
+        return None
+
+    def delete(self, account_domain: str, user_id: str, memory_type: str, memory_id: str) -> None:
+        return None
+
+    def search(self, account_domain: str, user_id: str, memory_type: str, vector: list[float],
+               label_ids: list[str], facets: list[str], limit: int, lo_ms: int | None = None,
+               hi_ms: int | None = None) -> list[VectorHit]:
+        return []
+
+    def delete_user(self, account_domain: str, user_id: str) -> None:
+        return None

@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>记忆工作台 · mem-server</title>
+<style>
+  :root {
+    --bg: #f6f7fb; --panel: #fff; --ink: #1f2430; --muted: #6b7280; --line: #e5e7ef; --brand: #4f46e5;
+    --brand-soft: #eef2ff; --ok: #059669; --warn: #b45309; --err: #dc2626; --code: #0f172a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.65 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+         color: var(--ink); background: var(--bg); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .bar { max-width: 1180px; margin: 0 auto; padding: 14px 20px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 16px; margin-right: 8px; }
+  .brand small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .bar a { color: var(--brand); text-decoration: none; font-size: 13px; }
+  input, select { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: inherit; background: #fff; min-width: 0; }
+  input:focus, select:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
+  #ak { width: 190px; } #sk { width: 170px; } #user { width: 220px; }
+  button { border: 0; border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; background: var(--brand); color: #fff; }
+  button.ghost { background: var(--brand-soft); color: var(--brand); }
+  button:disabled { opacity: .5; cursor: default; }
+  main { max-width: 1180px; margin: 0 auto; padding: 18px 20px 60px; }
+  .overview { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; min-width: 96px; }
+  .stat b { display: block; font-size: 18px; } .stat span { color: var(--muted); font-size: 12px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 14px; flex-wrap: wrap; }
+  .tab { padding: 8px 14px; border-radius: 8px 8px 0 0; cursor: pointer; color: var(--muted); border: 1px solid transparent; border-bottom: 0; }
+  .tab.on { color: var(--brand); background: var(--panel); border-color: var(--line); font-weight: 600; margin-bottom: -1px; }
+  .tab em { font-style: normal; font-size: 12px; margin-left: 4px; color: var(--muted); }
+  .tools { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; color: var(--muted); font-size: 13px; flex-wrap: wrap; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg span { padding: 5px 12px; cursor: pointer; background: #fff; }
+  .seg span.on { background: var(--brand); color: #fff; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 12px; overflow: hidden; }
+  .card .hd { display: flex; align-items: center; gap: 10px; padding: 12px 16px; cursor: pointer; }
+  .card .hd .t { font-weight: 600; flex: 1; min-width: 0; }
+  .card .hd .s { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+  .card .hd .id { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); }
+  .card .bd { border-top: 1px solid var(--line); padding: 14px 18px; }
+  .card.fold .bd { display: none; }
+  .ctab { display: flex; gap: 8px; margin-bottom: 10px; }
+  .ctab span { font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer; background: var(--bg); color: var(--muted); }
+  .ctab span.on { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+  .ctab .copy { margin-left: auto; }
+  .md h3 { margin: 0 0 6px; font-size: 16px; } .md h4 { margin: 14px 0 6px; font-size: 14px; color: var(--brand); }
+  .md p { margin: 8px 0; white-space: pre-wrap; } .md ul { margin: 6px 0; padding-left: 20px; } .md li { margin: 3px 0; }
+  .md code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  pre.json { margin: 0; background: var(--code); color: #e2e8f0; border-radius: 8px; padding: 12px 14px; overflow: auto;
+             max-height: 560px; font: 12px/1.55 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
+  .k { color: #93c5fd; } .str { color: #86efac; } .num { color: #fcd34d; } .bool { color: #f9a8d4; } .nul { color: #94a3b8; }
+  .more { text-align: center; margin: 16px 0; }
+  .empty, .msg { text-align: center; color: var(--muted); padding: 40px 0; }
+  .msg.err { color: var(--err); }
+  footer { color: var(--muted); font-size: 12px; text-align: center; padding: 10px 0 30px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand">记忆工作台<small>只读 · 排查用</small></div>
+    <input id="ak" placeholder="AK（第一方 app）">
+    <input id="sk" type="password" placeholder="SK">
+    <input id="user" placeholder="user_id">
+    <button id="go">查询</button>
+    <span style="flex:1"></span>
+    <a href="__BASE_PATH__/playground">试用台</a>
+    <a href="__BASE_PATH__/docs">接口文档</a>
+  </div>
+</header>
+<main>
+  <div class="overview" id="overview"></div>
+  <div class="tabs" id="tabs"></div>
+  <div class="tools">
+    <span>视图</span>
+    <div class="seg" id="view"><span data-v="text" class="on">阐述</span><span data-v="raw">原始数据</span></div>
+    <span>每页</span>
+    <select id="limit"><option>10</option><option selected>20</option><option>50</option><option>100</option></select>
+    <button class="ghost" id="foldAll">全部收起 / 展开</button>
+    <span id="count"></span>
+  </div>
+  <div id="list"><div class="empty">填好第一方 app 的 AK / SK 和用户 ID，点“查询”。只能查这个 app 所在账号域下的用户。</div></div>
+  <div class="more"><button class="ghost" id="more" style="display:none">加载更多</button></div>
+</main>
+<footer id="foot"></footer>
+<script>
+const BASE = "__BASE_PATH__";
+const TABS = [
+  {key: "day", name: "日叙事", path: "memories", facet: "day"},
+  {key: "month", name: "月叙事", path: "memories", facet: "month"},
+  {key: "year", name: "年叙事", path: "memories", facet: "year"},
+  {key: "event", name: "事件梗概", path: "memories", facet: "event"},
+  {key: "story", name: "事件叙事", path: "memories", facet: "story"},
+  {key: "events", name: "人生事件", path: "events"},
+  {key: "persons", name: "人物画像", path: "persons"},
+  {key: "segments", name: "段", path: "segments"},
+];
+const $ = (id) => document.getElementById(id);
+const state = {tab: "day", cursor: null, view: "text", items: 0, counts: null};
+
+for (const k of ["ak", "user"]) {
+  const v = localStorage.getItem("wb." + k); if (v) $(k).value = v;
+  $(k).addEventListener("change", () => localStorage.setItem("wb." + k, $(k).value.trim()));
+}
+const qs = new URLSearchParams(location.search);
+if (qs.get("user")) $("user").value = qs.get("user");
+if (sessionStorage.getItem("wb.sk")) $("sk").value = sessionStorage.getItem("wb.sk");
+$("sk").addEventListener("change", () => sessionStorage.setItem("wb.sk", $("sk").value.trim()));  // SK 只留在这个标签页
+
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c])); }
+function inline(s) { return esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>"); }
+function md(text) {
+  const out = []; let list = null;
+  for (const block of String(text || "").split(/\n{2,}/)) {
+    const lines = block.split("\n");
+    if (lines.every(l => l.startsWith("- ")) || (lines[0].startsWith("**") && lines.slice(1).length && lines.slice(1).every(l => l.startsWith("- ")))) {
+      if (!lines[0].startsWith("- ")) out.push(`<p>${inline(lines.shift())}</p>`);
+      out.push("<ul>" + lines.map(l => `<li>${inline(l.slice(2))}</li>`).join("") + "</ul>"); continue;
+    }
+    if (block.startsWith("#### ")) { out.push(`<h4>${inline(block.slice(5))}</h4>`); continue; }
+    if (block.startsWith("### ")) { out.push(`<h3>${inline(block.slice(4))}</h3>`); continue; }
+    out.push(`<p>${inline(block)}</p>`);
+  }
+  return out.join("");
+}
+function json(v) {
+  return esc(JSON.stringify(v, null, 2)).replace(/(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false)\b|\bnull\b|-?\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/gi,
+    (m, s, colon, b) => s ? (colon ? `<span class="k">${s}</span>${colon}` : `<span class="str">${s}</span>`)
+      : b ? `<span class="bool">${m}</span>` : m === "null" ? `<span class="nul">${m}</span>` : `<span class="num">${m}</span>`);
+}
+
+const hex = (buf) => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+const rfc3986 = (v) => encodeURIComponent(v).replace(/[!'()*]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+// AK/SK 签名（api.md §1.1）：canonical = METHOD \n PATH \n QUERY \n USER_ID \n TIMESTAMP \n NONCE \n hex(sha256(BODY))；工作台不带 X-User-Id
+async function signed(url) {
+  if (!crypto.subtle) throw new Error("浏览器只在 https 或 localhost 下提供签名用的 crypto.subtle");
+  const u = new URL(url, location.origin), enc = new TextEncoder();
+  const query = [...u.searchParams.entries()].sort((a, b) => cmp(a[0], b[0]) || cmp(a[1], b[1]))
+    .map(([k, v]) => rfc3986(k) + "=" + rfc3986(v)).join("&");
+  const ts = String(Math.floor(Date.now() / 1000)), nonce = hex(crypto.getRandomValues(new Uint8Array(8)));
+  const canonical = ["GET", u.pathname, query, "", ts, nonce, hex(await crypto.subtle.digest("SHA-256", new Uint8Array()))].join("\n");
+  const key = await crypto.subtle.importKey("raw", enc.encode($("sk").value.trim()), {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+  return {"X-App-Key": $("ak").value.trim(), "X-Timestamp": ts, "X-Nonce": nonce,
+          "X-Signature": hex(await crypto.subtle.sign("HMAC", key, enc.encode(canonical)))};
+}
+
+async function call(path, params) {
+  const p = new URLSearchParams({user_id: $("user").value.trim(), ...params});
+  const url = `${BASE}/v1/workbench/${path}?${p}`;
+  const res = await fetch(url, {headers: await signed(url)});
+  const body = await res.json().catch(() => ({}));
+  $("foot").textContent = `最近一次请求 xrayTraceId=${res.headers.get("xrayTraceId") || body.xrayTraceId || "—"}`;
+  if (!res.ok || body.code) throw new Error(`${res.status} ${body.msg || ""}`);
+  return body.data;
+}
+
+function renderTabs() {
+  const c = state.counts;
+  const cnt = (t) => !c ? "" : t.path === "memories" ? c.memories[t.facet] : c[t.key];
+  $("tabs").innerHTML = TABS.map(t => `<div class="tab ${t.key === state.tab ? "on" : ""}" data-k="${t.key}">${t.name}` +
+    (c ? `<em>${cnt(t) >= 1000 ? "1000+" : cnt(t)}</em>` : "") + "</div>").join("");
+}
+function renderOverview() {
+  const c = state.counts; if (!c) { $("overview").innerHTML = ""; return; }
+  const m = c.memories, total = Object.values(m).reduce((a, b) => a + b, 0);
+  $("overview").innerHTML = [["账号域", c.account_domain], ["叙事和梗概", total], ["人生事件", c.events], ["人物", c.persons], ["段", c.segments]]
+    .map(([n, v]) => `<div class="stat"><b>${typeof v === "number" && v >= 1000 ? "1000+" : esc(v)}</b><span>${n}</span></div>`).join("");
+}
+
+function card(item) {
+  const el = document.createElement("div");
+  el.className = "card";
+  el.innerHTML = `<div class="hd"><span class="t">${esc(item.title)}</span><span class="s">${esc(item.subtitle)}</span>
+      <span class="id">${esc(item.id)}</span></div>
+    <div class="bd"><div class="ctab"><span data-v="text">阐述</span><span data-v="raw">原始数据</span>
+      <span class="copy" data-v="copy">复制原始数据</span></div><div class="body"></div></div>`;
+  const body = el.querySelector(".body");
+  const show = (v) => {
+    el.querySelectorAll(".ctab span[data-v]").forEach(s => s.classList.toggle("on", s.dataset.v === v));
+    body.innerHTML = v === "raw" ? `<pre class="json">${json(item.raw)}</pre>` : `<div class="md">${md(item.text)}</div>`;
+  };
+  el.querySelector(".hd").onclick = () => el.classList.toggle("fold");
+  el.querySelectorAll(".ctab span").forEach(s => s.onclick = () => {
+    if (s.dataset.v === "copy") { navigator.clipboard.writeText(JSON.stringify(item.raw, null, 2)); s.textContent = "已复制"; setTimeout(() => s.textContent = "复制原始数据", 1200); }
+    else show(s.dataset.v);
+  });
+  el._show = show; show(state.view);
+  return el;
+}
+
+async function load(reset) {
+  const tab = TABS.find(t => t.key === state.tab);
+  if (reset) { state.cursor = null; state.items = 0; $("list").innerHTML = '<div class="msg">加载中…</div>'; }
+  $("more").disabled = true;
+  try {
+    const params = {limit: $("limit").value}; if (tab.facet) params.facet = tab.facet; if (state.cursor) params.cursor = state.cursor;
+    const page = await call(tab.path, params);
+    if (reset) $("list").innerHTML = "";
+    page.items.forEach(it => $("list").appendChild(card(it)));
+    state.items += page.items.length; state.cursor = page.next_cursor || null;
+    if (!state.items) $("list").innerHTML = '<div class="empty">没有数据</div>';
+    $("more").style.display = state.cursor ? "" : "none";
+    $("count").textContent = `已加载 ${state.items} 条` + (state.cursor ? "，还有更多" : "，已到底");
+  } catch (e) {
+    $("list").innerHTML = `<div class="msg err">查询失败：${esc(e.message)}</div>`; $("more").style.display = "none";
+  } finally { $("more").disabled = false; }
+}
+
+async function query() {
+  if (!$("ak").value.trim() || !$("sk").value.trim() || !$("user").value.trim()) { $("list").innerHTML = '<div class="msg err">请填 AK、SK 和用户 ID</div>'; return; }
+  history.replaceState(null, "", `?user=${encodeURIComponent($("user").value.trim())}`);
+  try { state.counts = await call("overview", {}); } catch (e) { state.counts = null; }
+  renderOverview(); renderTabs(); load(true);
+}
+
+$("go").onclick = query;
+$("user").addEventListener("keydown", e => { if (e.key === "Enter") query(); });
+$("tabs").onclick = (e) => { const t = e.target.closest(".tab"); if (!t) return; state.tab = t.dataset.k; renderTabs(); load(true); };
+$("more").onclick = () => load(false);
+$("limit").onchange = () => load(true);
+$("view").onclick = (e) => {
+  const v = e.target.dataset.v; if (!v) return; state.view = v;
+  $("view").querySelectorAll("span").forEach(s => s.classList.toggle("on", s.dataset.v === v));
+  document.querySelectorAll(".card").forEach(c => c._show && c._show(v));
+};
+$("foldAll").onclick = () => {
+  const cards = [...document.querySelectorAll(".card")], fold = cards.some(c => !c.classList.contains("fold"));
+  cards.forEach(c => c.classList.toggle("fold", fold));
+};
+renderTabs();
+if ($("user").value.trim() && $("ak").value.trim() && $("sk").value.trim()) query();
+</script>
+</body>
+</html>
