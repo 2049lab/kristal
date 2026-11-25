@@ -247,7 +247,7 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     bl = j(c.call("POST", "/v1/blobs", token=token, body={"sha256": hashlib.sha256(audio).hexdigest(),
                                                            "size": len(audio), "mime_type": "audio/wav"}))
     r.check(f, "申请上传", bl["status"] == "pending")
-    c.http.put(bl["upload"]["url"], content=audio)
+    c.http.put(bl["upload"]["url"], content=audio, headers=bl["upload"].get("headers") or {})
     r.check(f, "上传完成", j(c.call("POST", f"/v1/blobs/{bl['blob_id']}:complete", token=token))["status"] == "ready")
     st = j(c.call("GET", "/v1/changes", token=token))
     rec = {**env, "kind": "media", "subtype": "recording.meeting", "external_id": "flow-rec-1", "payload": {
