@@ -86,7 +86,7 @@ def bounds_of(tr: TimeRange | None) -> tuple[datetime | None, datetime | None]:
 
 
 class ErrorResponse(Out):
-    """错误时的 data（docs/api.md §1.7）；外层的 code、msg、xrayTraceId 在信封里。"""
+    """错误时的 data（docs/api.md §1.7）；外层的 code、msg、trace_id 在信封里。"""
     error: str
     details: dict[str, Any] | None = None
 

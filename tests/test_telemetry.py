@@ -1,5 +1,5 @@
 """日志中心与大模型调用日志（docs/internals/observability.md）：脱敏、不截断（拆行）、链路 ID 在上下文和线程池里的传递、
-patcher 写 xrayTraceId、langfuse 的 trace ID 和空操作、一次写入引发的整条生产链路沿用同一个 xrayTraceId。"""
+patcher 写 trace_id、langfuse 的 trace ID 和空操作、一次写入引发的整条生产链路沿用同一个 trace_id。"""
 
 import json
 import threading
@@ -72,11 +72,11 @@ def test_step_splits_long_data_into_lines_without_losing_anything(records, monke
     assert len({r["message"].split("log=")[1][:6] for r in mine}) == 1
     joined = "".join(r["message"].split("）| ", 1)[1] for r in mine)
     assert json.loads(joined) == {"segment": {"text": text}}
-    assert all(r["extra"]["xrayTraceId"] == "t-split" for r in mine)
+    assert all(r["extra"]["trace_id"] == "t-split" for r in mine)
 
 
 def test_trace_bind_carry_and_patcher(records):
-    """上下文里的链路 ID 进每条日志的 extra.xrayTraceId；线程池不自动带，carry 包一层就带上；退出范围后恢复。"""
+    """上下文里的链路 ID 进每条日志的 extra.trace_id；线程池不自动带，carry 包一层就带上；退出范围后恢复。"""
     assert trace.adopt("sayver-1.a:b") == "sayver-1.a:b"
     assert len(trace.adopt("bad id\n")) == 32 and len(trace.adopt(None)) == 32
     with trace.bind(trace_id="t-ctx", flow="接口", user="demo:u1"):
@@ -88,7 +88,7 @@ def test_trace_bind_carry_and_patcher(records):
         t.start()
         t.join()
     logger.info("outside")
-    got = {r["message"]: (r["extra"]["xrayTraceId"], r["extra"].get("userId")) for r in records}
+    got = {r["message"]: (r["extra"]["trace_id"], r["extra"].get("userId")) for r in records}
     assert got["in-request"] == ("t-ctx", "demo:u1") and got["carried"] == ("t-ctx", "demo:u1")
     assert got["thread-carried"][0] == "t-ctx"
     assert got["not-carried"][0] == "" and got["outside"][0] == ""
@@ -135,7 +135,7 @@ def test_langfuse_off_by_default_is_noop():
         o.update(output="y", usage={"input": 1})
 
 
-def test_langfuse_trace_id_follows_xray_trace_id(fake_langfuse):
+def test_langfuse_trace_id_follows_trace_id_value(fake_langfuse):
     hexid = "4f1c2a9d8e7b46a0b3c5d6e7f8091a2b"
     assert langfuse.trace_id_of(hexid) == hexid
     other = langfuse.trace_id_of("sayver-1")
@@ -153,14 +153,14 @@ def test_langfuse_trace_id_follows_xray_trace_id(fake_langfuse):
     assert start["input"][0]["content"] == "听 https://x/a.wav?X-Amz-Signature=***"
     assert start["metadata"]["service"] == "kristal" and start["metadata"]["flow"] == "T4 生成记忆"
     assert ("trace", {"user_id": "demo:u1", "tags": ["kristal"],
-                      "metadata": {"service": "kristal", "xrayTraceId": hexid}}) in fake_langfuse.calls
+                      "metadata": {"service": "kristal", "trace_id": hexid}}) in fake_langfuse.calls
     assert ("update", {"output": "写好了", "usage_details": {"input": 10, "output": 5}}) in fake_langfuse.calls
     assert any(k == "update" and v.get("level") == "ERROR" for k, v in fake_langfuse.calls)
     assert sum(k == "end" for k, _ in fake_langfuse.calls) == 2
 
 
 def test_whole_pipeline_keeps_the_request_trace_id(records):
-    """一次写入（带 xrayTraceId）引发的 T1 → T2 → T3 → T4 和后续任务，日志都带同一个 ID；每个任务的流程名是中文名。"""
+    """一次写入（带 trace_id）引发的 T1 → T2 → T3 → T4 和后续任务，日志都带同一个 ID；每个任务的流程名是中文名。"""
     clock = ManualClock(START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
     svc = build_services(ROOT / "mock_data", "http://test", pipeline=True, clock=clock, queue=queue,
@@ -173,10 +173,10 @@ def test_whole_pipeline_keeps_the_request_trace_id(records):
     queue.run_until_idle()
     clock.advance(30 * 60)
     queue.run_until_idle()
-    flows = {r["message"].split("]")[0].split(" · ")[0].lstrip("[") for r in records if r["extra"]["xrayTraceId"] == tid}
+    flows = {r["message"].split("]")[0].split(" · ")[0].lstrip("[") for r in records if r["extra"]["trace_id"] == tid}
     assert {"写入（POST /v1/items:batch）", "T1 原文处理", "T2 切段", "T3 消费变化", "T4 生成记忆"} <= flows
     starts = [r for r in records if "· 任务] 开始执行" in r["message"]]
-    assert starts and all(r["extra"]["xrayTraceId"] == tid for r in starts)
+    assert starts and all(r["extra"]["trace_id"] == tid for r in starts)
     understood = [r for r in records if "· 6 理解]" in r["message"]]
     assert understood and "这周把检索方案定下来" in understood[0]["message"]  # 环节日志带完整内容
 
@@ -194,8 +194,8 @@ def test_merged_signal_says_which_trace_it_joined(records):
     with trace.bind(trace_id=b):
         assert not d.submit(Task("observation.segment", {}, "obs:x", "rt", b))
         assert d.submit_many([Task("memory.consume", {}, "obs:x", "rt", b), Task("memory.consume", {}, "c:1", "rt", b)]) == 1
-    mine = [r for r in records if r["extra"]["xrayTraceId"] == b and "合并进去" in r["message"]]
-    assert len(mine) == 2 and all(f"xrayTraceId={a}" in r["message"] or f"['{a}']" in r["message"] for r in mine)
+    mine = [r for r in records if r["extra"]["trace_id"] == b and "合并进去" in r["message"]]
+    assert len(mine) == 2 and all(f"trace_id={a}" in r["message"] or f"['{a}']" in r["message"] for r in mine)
     assert all(f'"merged_into_trace":"{a}"' in r["message"] for r in mine)
     assert dedup.holder("obs:x") == a and dedup.holder("c:1") == b
     dedup.release("obs:x")
@@ -271,7 +271,7 @@ def test_langfuse_groups_calls_by_task_and_skips_empty_groups(fake_langfuse):
     # 组是 trace 的根节点：用户、标签要设在它上面（langfuse 取根节点上的 trace 属性），紧跟在组建好之后
     i = next(n for n, (k, kw) in enumerate(fake_langfuse.calls) if k == "start" and kw["as_type"] == "span")
     assert fake_langfuse.calls[i + 1] == ("trace", {"user_id": "d:u", "tags": ["kristal"],
-                                                    "metadata": {"service": "kristal", "xrayTraceId": tid}})
+                                                    "metadata": {"service": "kristal", "trace_id": tid}})
 
 
 def test_every_route_logs_full_request_and_response(tmp_path):
@@ -285,17 +285,17 @@ def test_every_route_logs_full_request_and_response(tmp_path):
     hid = logger.add(lambda m: records.append(m.record), format="{message}")
     try:
         for path in ("/healthz", "/docs", "/v1/person/me"):
-            c.get(path, headers={"xrayTraceId": "route-" + path.strip("/").replace("/", "-"),
+            c.get(path, headers={"X-Trace-Id": "route-" + path.strip("/").replace("/", "-"),
                                  "X-App-Key": "ak_mock_assistant", "X-User-Id": "u_alice"})
     finally:
         logger.remove(hid)
     for path in ("/healthz", "/docs", "/v1/person/me"):
         tid = "route-" + path.strip("/").replace("/", "-")
-        mine = [r["message"] for r in records if r["extra"]["xrayTraceId"] == tid]
+        mine = [r["message"] for r in records if r["extra"]["trace_id"] == tid]
         assert any("· 收到请求]" in m for m in mine) and any("· 返回响应]" in m for m in mine), path
-    docs = next(r["message"] for r in records if r["extra"]["xrayTraceId"] == "route-docs" and "返回响应" in r["message"])
+    docs = next(r["message"] for r in records if r["extra"]["trace_id"] == "route-docs" and "返回响应" in r["message"])
     assert '"sha256"' in docs and "<html" not in docs.lower()
-    health = next(r["message"] for r in records if r["extra"]["xrayTraceId"] == "route-healthz" and "返回响应" in r["message"])
+    health = next(r["message"] for r in records if r["extra"]["trace_id"] == "route-healthz" and "返回响应" in r["message"])
     assert '"status":"ok"' in health
 
 
@@ -309,5 +309,5 @@ def test_json_log_keeps_tag_like_content(tmp_path, capsys):
     logger.complete()
     line = [x for x in capsys.readouterr().err.splitlines() if "要素名" in x][0]
     rec = json.loads(line)["record"]
-    assert "<要素名>" in rec["message"] and "<b>x</b>" in rec["message"] and rec["extra"]["xrayTraceId"] == "t-json"
+    assert "<要素名>" in rec["message"] and "<b>x</b>" in rec["message"] and rec["extra"]["trace_id"] == "t-json"
     logger.remove()

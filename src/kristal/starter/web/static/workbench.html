@@ -153,7 +153,7 @@ async function call(path, params) {
   const url = `${BASE}/v1/workbench/${path}?${p}`;
   const res = await fetch(url, {headers: await signed(url)});
   const body = await res.json().catch(() => ({}));
-  $("foot").textContent = `最近一次请求 xrayTraceId=${res.headers.get("xrayTraceId") || body.xrayTraceId || "—"}`;
+  $("foot").textContent = `最近一次请求 trace_id=${res.headers.get("X-Trace-Id") || body.trace_id || "—"}`;
   if (!res.ok || body.code) throw new Error(`${res.status} ${body.msg || ""}`);
   return body.data;
 }

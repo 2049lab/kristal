@@ -902,7 +902,7 @@ function show(k, res, extra) {
   document.getElementById("rh-" + k).innerHTML =
     `<span class="badge ${cls}">HTTP ${res.status}</span><span>code ${res.json ? res.json.code : "-"}</span>` +
     `<span>${res.json ? esc(res.json.msg) : ""}</span><span>${res.ms} ms</span>` +
-    (res.json && res.json.xrayTraceId ? `<span class="hint" title="链路 ID，排查问题时提供">xrayTraceId ${esc(res.json.xrayTraceId)}</span>` : "") + (extra || "");
+    (res.json && res.json.trace_id ? `<span class="hint" title="链路 ID，排查问题时提供">trace_id ${esc(res.json.trace_id)}</span>` : "") + (extra || "");
   document.getElementById("rb-" + k).textContent = res.json ? JSON.stringify(res.json, null, 2) : res.text;
   if (!res.req) return;
   let d = $("rq-" + k);

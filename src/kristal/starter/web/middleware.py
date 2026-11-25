@@ -1,6 +1,6 @@
 """切面：链路 ID、接口的完整入参出参日志、错误统一成 docs/api.md §1.7 的结构。
 
-链路 ID 见 api §1.2：请求头 `xrayTraceId` 合规就沿用，否则生成；响应头、响应体都返回。
+链路 ID 见 api §1.2：请求头 `X-Trace-Id` 合规就沿用，否则生成；响应头、响应体都返回。
 日志见 docs/internals/observability.md §2.3：**所有接口**（含管理接口、mock OSS、healthz、文档页、试用台）都在这一个切面里记完整的请求和响应，
 controller 不用自己写；密钥、签名由 telemetry.logs 脱敏，非 JSON 的内容（文件、HTML 页面）只记大小和 sha256。
 这次请求里的模型调用在 langfuse 里归到以接口命名的一组下（telemetry.langfuse.Group）。
@@ -31,7 +31,7 @@ def _error(request: Request, status: int, code: str, message: str, details: dict
     if details:
         data["details"] = details
     tid = trace_id_of(request)
-    body = {"code": numeric_code(code, status), "msg": message, "data": data, trace.HEADER: tid}
+    body = {"code": numeric_code(code, status), "msg": message, "data": data, trace.FIELD: tid}
     return JSONResponse(body, status_code=status, headers={trace.HEADER: tid})
 
 

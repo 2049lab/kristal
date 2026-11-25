@@ -29,9 +29,9 @@ DESCRIPTION = """v1 接口协议的 **mock 实现**：数据在内存里，重�
 
 **根路径**：全部接口都在 `__BASE_PATH__` 之下，签名的 PATH 也包含它。
 
-**响应结构**：所有响应都是 `{code, msg, data, xrayTraceId}`，`code` 为 0 表示成功；下面每个接口的响应模型描述的是 `data`。
+**响应结构**：所有响应都是 `{code, msg, data, trace_id}`，`code` 为 0 表示成功；下面每个接口的响应模型描述的是 `data`。
 
-**链路 ID**：可传请求头 `xrayTraceId`，服务沿用；不传由服务生成。响应头和响应体里都有，排查问题时提供它。
+**链路 ID**：可传请求头 `X-Trace-Id`，服务沿用；不传由服务生成。响应头和响应体里都有，排查问题时提供它。
 
 **怎么调**：点右上角 **Authorize**，填 `AK` = `ak_mock_assistant`、`UserId` = `u_alice`（默认 relaxed 模式只校验 AK）；
 管理接口填 `Admin`。之后每个接口点 **Try it out** 直接发请求。按流程点的试用台在 `__BASE_PATH__/playground`。
@@ -101,7 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def healthz(request: Request):
         return {"code": 0, "msg": "ok", "data": {"status": "ok", "auth_mode": settings.auth_mode,
                                                  "storage": settings.storage, "pipeline": settings.pipeline},
-                trace.HEADER: middleware.trace_id_of(request)}
+                trace.FIELD: middleware.trace_id_of(request)}
 
     page = (Path(__file__).parent / "static" / "playground.html").read_text(encoding="utf-8")
 
@@ -131,7 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.runtime = build_runtime(settings, app.state.infra, service_url)
         app.state.services = app.state.runtime.services
         logger.info("mock 数据已重置")
-        return {"code": 0, "msg": "ok", "data": None, trace.HEADER: middleware.trace_id_of(request)}
+        return {"code": 0, "msg": "ok", "data": None, trace.FIELD: middleware.trace_id_of(request)}
 
     logger.info("kristal 启动 auth_mode={} base_path={} mock_data={} infra={}",
                 settings.auth_mode, base or "/", settings.mock_data_dir, app.state.infra.enabled())

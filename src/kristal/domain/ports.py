@@ -78,11 +78,11 @@ class TaskQueue(ABC):
 
 class Dedup(Protocol):
     """投递去重标记（Redis SET NX + TTL）。丢了只会多投一次，不影响正确性。
-    标记的值是在途那张便签的 xrayTraceId：后来的信号合并进去时，日志里写明合并进了哪条链路（observability.md §1）。"""
+    标记的值是在途那张便签的 trace_id：后来的信号合并进去时，日志里写明合并进了哪条链路（observability.md §1）。"""
 
     def claim(self, key: str, ttl_seconds: int, holder: str = "") -> bool: ...
     def holder(self, key: str) -> str | None:
-        """在途那张便签的 xrayTraceId；标记已过期、被放掉时为 None。"""
+        """在途那张便签的 trace_id；标记已过期、被放掉时为 None。"""
     def release(self, key: str) -> None: ...
     # 完成标记（任务的这份输入已经处理过）：丢了只会多跑一次
     def done(self, key: str) -> bool: ...

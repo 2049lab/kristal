@@ -5,7 +5,7 @@
 - 卡住的原文（segmenting 为 pending / running 且超过阈值没推进）→ 重投 T1（批量车道），并刷新它们的时间；
 - 游标落后于最新 revision 的用户 → 重投 T3；
 - 超过阈值还没重建的脏单元 → 重投 T4。
-每个分片的一次巡检用一个新的 xrayTraceId，这次补投的任务都沿用它（docs/internals/observability.md §1）。
+每个分片的一次巡检用一个新的 trace_id，这次补投的任务都沿用它（docs/internals/observability.md §1）。
 """
 
 from __future__ import annotations

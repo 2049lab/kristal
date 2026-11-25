@@ -1,4 +1,4 @@
-"""切面：把成功响应包成 {code, msg, data, xrayTraceId}（docs/api.md §1.7）。错误由 middleware 的异常处理包装。"""
+"""切面：把成功响应包成 {code, msg, data, trace_id}（docs/api.md §1.7）。错误由 middleware 的异常处理包装。"""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class EnvelopeRoute(APIRoute):
                 data, status = json.loads(response.body), response.status_code
             else:
                 return response
-            return JSONResponse({"code": 0, "msg": "ok", "data": data, trace.HEADER: trace_id_of(request)},
+            return JSONResponse({"code": 0, "msg": "ok", "data": data, trace.FIELD: trace_id_of(request)},
                                 status_code=status)
 
         return handler

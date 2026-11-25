@@ -1,4 +1,4 @@
-"""链路 ID `xrayTraceId` 和这次处理的上下文（docs/internals/observability.md §1）。
+"""链路 ID `trace_id` 和这次处理的上下文（docs/internals/observability.md §1）。
 
 放在上下文变量里：中间件在请求入口、分发器在执行任务前绑定，之后同一个请求 / 任务里的每条日志、每次模型调用都自动带上，
 业务代码不用一层层传。标准库线程池不带上下文变量，提交时用 carry 包一层（只带这里的上下文，可以多个线程同时用）。
@@ -15,13 +15,14 @@ from typing import Any, Callable, Iterator, TypeVar
 
 T = TypeVar("T")
 
-HEADER = "xrayTraceId"
+HEADER = "X-Trace-Id"   # 请求头、响应头
+FIELD = "trace_id"     # 响应体里的字段、日志里的键
 _ADOPTABLE = re.compile(r"[A-Za-z0-9_.:\-]{1,128}")
 
 
 @dataclass(frozen=True)
 class TraceContext:
-    trace_id: str = ""                  # xrayTraceId；不属于任何请求、任务时为空
+    trace_id: str = ""                  # trace_id；不属于任何请求、任务时为空
     flow: str = ""                      # 业务流程：接口是“接口名（方法 路径）”，任务是任务的中文名
     user: str = ""                      # 账号域:用户
     task: dict[str, Any] | None = None  # 正在执行的任务便签（大模型调用日志的元数据）
@@ -66,7 +67,7 @@ def annotate(**changes: Any) -> None:
 
 
 def carry(fn: Callable[..., T]) -> Callable[..., T]:
-    """把提交时的上下文带进线程池：返回的函数在哪个线程里执行，日志都带着提交方的 xrayTraceId。"""
+    """把提交时的上下文带进线程池：返回的函数在哪个线程里执行，日志都带着提交方的 trace_id。"""
     captured = _CTX.get()
 
     def run(*args: Any, **kwargs: Any) -> T:

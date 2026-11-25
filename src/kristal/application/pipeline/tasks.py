@@ -4,7 +4,7 @@
 - 投递前 SET NX 去重键（TTL 10 分钟）；worker 开始执行先删去重键，执行期间新来的信号会再排一次，不丢更新；
 - 拿不到对象锁 → 延迟 5 秒重投，不阻塞 worker；被模型限速 → 延迟重投，不计失败；
 - 其他异常计数，超过 5 次标记失败（on_poison）并确认消息，不堵后面的数据；否则抛出交给队列重试。
-执行前把便签里的 xrayTraceId、任务的中文名（FLOWS）、用户绑进日志上下文（docs/internals/observability.md §1）：
+执行前把便签里的 trace_id、任务的中文名（FLOWS）、用户绑进日志上下文（docs/internals/observability.md §1）：
 任务里的每条日志、每次模型调用都带着发起它的请求的链路 ID。
 """
 
@@ -102,7 +102,7 @@ class Dispatcher:
         return [t for t, ok in zip(tasks, _CLAIM_POOL.map(claim, tasks)) if ok]
 
     def _merged_into(self, tasks: list[Task]) -> list[dict]:
-        """合并掉的便签 + 它合并进的在途便签的 xrayTraceId（按这个 ID 去查后续处理）。只在合并时多读一次去重标记。"""
+        """合并掉的便签 + 它合并进的在途便签的 trace_id（按这个 ID 去查后续处理）。只在合并时多读一次去重标记。"""
         if not tasks:
             return []
         holder = lambda t: self.dedup.holder(t.dedup)  # noqa: E731
@@ -127,7 +127,7 @@ class Dispatcher:
         if not self.dedup.claim(task.dedup, ttl, task.trace):
             into = self.dedup.holder(task.dedup)
             step("投递任务", f"{FLOWS.get(task.name, task.name)} 已有一张在途，这次合并进去不再投递（执行时读最新状态一次追平）；"
-                 f"后续处理请按 xrayTraceId={into or '未知'} 查", task=task.to_body(), merged_into_trace=into,
+                 f"后续处理请按 trace_id={into or '未知'} 查", task=task.to_body(), merged_into_trace=into,
                  delay_seconds=delay_seconds)
             return False
         try:
@@ -149,7 +149,7 @@ class Dispatcher:
         into = sorted({m["merged_into_trace"] or "未知" for m in merged})
         if not claimed:
             if merged:
-                step("投递任务", f"{len(merged)} 张任务都已有在途的，合并进去不再投递；后续处理请按 xrayTraceId={into} 查",
+                step("投递任务", f"{len(merged)} 张任务都已有在途的，合并进去不再投递；后续处理请按 trace_id={into} 查",
                      merged=merged)
             return 0
         try:
@@ -161,7 +161,7 @@ class Dispatcher:
                  tasks=[t.to_body() for t in claimed])
             return 0
         step("投递任务", f"批量投递 {len(claimed)} 张任务" +
-             (f"，另 {len(merged)} 张已有在途的、合并进去（后续处理按 xrayTraceId={into} 查）" if merged else ""),
+             (f"，另 {len(merged)} 张已有在途的、合并进去（后续处理按 trace_id={into} 查）" if merged else ""),
              tasks=[t.to_body() for t in claimed], merged=merged)
         return len(claimed)
 

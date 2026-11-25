@@ -33,7 +33,7 @@ def _unwrap(response):
     if body["code"] == 0:
         inner = body["data"]
     else:
-        inner = {"error": {"code": body["data"]["error"], "message": body["msg"], "xrayTraceId": body["xrayTraceId"],
+        inner = {"error": {"code": body["data"]["error"], "message": body["msg"], "trace_id": body["trace_id"],
                            **({"details": body["data"]["details"]} if "details" in body["data"] else {})}}
     response._content = json.dumps(inner).encode()
 
@@ -53,20 +53,20 @@ def client(tmp_path):
     return make(tmp_path)
 
 
-def test_xray_trace_id_and_log_file(client, tmp_path):
+def test_trace_id_and_log_file(client, tmp_path):
     """链路 ID（api §1.2）：调用方传了合规的就沿用，写法不对、没传都由服务生成 32 位十六进制；响应头、响应体一致；
-    这次请求的完整入参出参进日志，每行带 xrayTraceId，签名类的头脱敏（observability.md §2）。"""
+    这次请求的完整入参出参进日志，每行带 trace_id，签名类的头脱敏（observability.md §2）。"""
     r = client.get("/v1/items/itm_101")
     assert r.status_code == 401 and r.json()["error"]["code"] == "invalid_signature"
-    assert re.fullmatch(r"[0-9a-f]{32}", r.headers["xrayTraceId"]) and r.json()["error"]["xrayTraceId"] == r.headers["xrayTraceId"]
-    r = client.get("/v1/items/itm_101", headers={**AS, "xrayTraceId": "sayver-trace.1:abc", "X-Signature": "sig-secret"})
-    assert r.headers["xrayTraceId"] == "sayver-trace.1:abc" and "X-Request-Id" not in r.headers
-    bad = client.get("/v1/items/itm_101", headers={**AS, "xrayTraceId": "has space/slash"})
-    assert re.fullmatch(r"[0-9a-f]{32}", bad.headers["xrayTraceId"])
+    assert re.fullmatch(r"[0-9a-f]{32}", r.headers["X-Trace-Id"]) and r.json()["error"]["trace_id"] == r.headers["X-Trace-Id"]
+    r = client.get("/v1/items/itm_101", headers={**AS, "X-Trace-Id": "sayver-trace.1:abc", "X-Signature": "sig-secret"})
+    assert r.headers["X-Trace-Id"] == "sayver-trace.1:abc" and "X-Request-Id" not in r.headers
+    bad = client.get("/v1/items/itm_101", headers={**AS, "X-Trace-Id": "has space/slash"})
+    assert re.fullmatch(r"[0-9a-f]{32}", bad.headers["X-Trace-Id"])
     assert client.post("/v1/items:batch", headers=AS, json={"items": "x"}).status_code == 400
     time.sleep(0.2)
     text = (tmp_path / "logs" / "kristal.log").read_text()
-    mine = [ln for ln in text.splitlines() if "xrayTraceId=sayver-trace.1:abc" in ln]
+    mine = [ln for ln in text.splitlines() if "trace_id=sayver-trace.1:abc" in ln]
     assert any("收到请求" in ln and '"x-signature":"***"' in ln for ln in mine)
     assert any("返回响应" in ln and '"item_id":"itm_101"' in ln and "张三" in ln for ln in mine)  # 出参完整，含正文
     assert "sig-secret" not in text
@@ -101,7 +101,7 @@ def test_time_rules_over_http(client):
 def test_envelope(tmp_path):
     c = make(tmp_path, raw=True)
     ok = c.get("/v1/items/itm_101", headers=AS).json()
-    assert ok["code"] == 0 and ok["msg"] == "ok" and ok["data"]["item"]["item_id"] == "itm_101" and ok["xrayTraceId"]
+    assert ok["code"] == 0 and ok["msg"] == "ok" and ok["data"]["item"]["item_id"] == "itm_101" and ok["trace_id"]
     err = c.get("/v1/items/itm_201", headers=REC)
     assert err.status_code == 404 and err.json()["code"] == 40401 and err.json()["data"] == {"error": "not_found"}
     bad = c.post("/v1/items:batch", headers=AS, json={"items": [{"kind": "event"}]}).json()

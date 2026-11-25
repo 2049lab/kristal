@@ -80,10 +80,10 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     # ---------- 通用约定 ----------
     f = "通用约定"
     ok = c.call("GET", "/v1/items/itm_101", "as").json()
-    r.check(f, "成功响应 {code:0, msg, data, xrayTraceId}", ok["code"] == 0 and ok["msg"] == "ok" and ok["xrayTraceId"])
-    mine = c.call("GET", "/v1/items/itm_101", "as", headers={"xrayTraceId": "flow-check.1"})
-    r.check(f, "调用方传的 xrayTraceId 沿用（响应头、响应体）", mine.headers.get("xrayTraceId") == "flow-check.1"
-            and mine.json()["xrayTraceId"] == "flow-check.1")
+    r.check(f, "成功响应 {code:0, msg, data, trace_id}", ok["code"] == 0 and ok["msg"] == "ok" and ok["trace_id"])
+    mine = c.call("GET", "/v1/items/itm_101", "as", headers={"X-Trace-Id": "flow-check.1"})
+    r.check(f, "调用方传的 trace_id 沿用（响应头、响应体）", mine.headers.get("X-Trace-Id") == "flow-check.1"
+            and mine.json()["trace_id"] == "flow-check.1")
     err = c.call("GET", "/v1/items/itm_201", "rec")
     r.check(f, "错误响应带数字码和标识", err.status_code == 404 and err.json()["code"] == 40401
             and err.json()["data"]["error"] == "not_found")

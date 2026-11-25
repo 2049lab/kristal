@@ -1,12 +1,13 @@
 """大模型调用日志：langfuse 3.x 的薄封装（docs/internals/observability.md §3）。
 
 - 没配凭证 → 不建客户端，observe 返回空操作，不上报、零开销；初始化、上报任何一步失败都只记 warning，不影响业务；
-- 每次模型调用一条 observation，直接挂到由 xrayTraceId 算出的 trace ID 上（不用 OTel 的“当前 span”）：
+- 每次模型调用一条 observation，直接挂到由 trace_id 算出的 trace ID 上（不用 OTel 的“当前 span”）：
   不依赖线程上下文，线程池、消费线程里不会串到别的请求；一次请求和它引发的后台任务的调用都在同一个 trace 下；
 - 按功能成组：一次请求、一个任务里的调用挂在同一个 span 下（Group，名字是“接口名（方法 路径）”或“T4 生成记忆 · day:…”），
   trace 里一眼看出是哪一步调了哪些模型；这一组第一次调模型时才建 span，没调模型的请求、任务不留空组；
 - 输入输出在这里过一遍 logs.clean：签名、密钥不上报；
-- 先和 personos 共用 langfuse 的 personos-mem 项目（decisions/0021）：每个 trace 打上服务名标签（SERVICE），元数据里也带上，按它筛本服务的调用。
+- 可选依赖（pip install "kristal[langfuse]"）：没装时只记一条 warning，不上报；
+- 每个 trace 打上服务名标签（SERVICE），元数据里也带上：几个服务共用一个 langfuse 项目时按它筛。
 """
 
 from __future__ import annotations
@@ -48,9 +49,14 @@ def configure(*, public_key: str, secret_key: str, host: str, environment: str, 
             return False
         try:
             from langfuse import Langfuse
-            _client = Langfuse(public_key=public_key, secret_key=secret_key, host=host,
+        except ImportError:
+            _client = None
+            logger.warning("配置了 langfuse 凭证，但没装 langfuse：pip install \"kristal[langfuse]\"；大模型调用不上报")
+            return False
+        try:
+            _client = Langfuse(public_key=public_key, secret_key=secret_key, host=host or None,
                                environment=environment_name(environment), release=release or None)
-            logger.info("langfuse 已启用 host={} environment={} release={}", host, environment_name(environment),
+            logger.info("langfuse 已启用 host={} environment={} release={}", host or "默认", environment_name(environment),
                         release or "-")
         except Exception as e:  # noqa: BLE001  可观测失败绝不拖垮服务
             _client = None
@@ -62,16 +68,16 @@ def enabled() -> bool:
     return _client is not None
 
 
-def trace_id_of(xray_trace_id: str) -> str:
-    """langfuse 的 trace ID 要 32 位小写十六进制：服务生成的 xrayTraceId 本来就是，调用方传来的别的写法按它固定地算一个。"""
-    if _HEX32.fullmatch(xray_trace_id):
-        return xray_trace_id
+def trace_id_of(trace_id_value: str) -> str:
+    """langfuse 的 trace ID 要 32 位小写十六进制：服务生成的 trace_id 本来就是，调用方传来的别的写法按它固定地算一个。"""
+    if _HEX32.fullmatch(trace_id_value):
+        return trace_id_value
     from langfuse import Langfuse
-    return Langfuse.create_trace_id(seed=xray_trace_id)
+    return Langfuse.create_trace_id(seed=trace_id_value)
 
 
 def _trace_attrs(obs: Any, ctx: "trace.TraceContext") -> None:
-    obs.update_trace(user_id=ctx.user or None, tags=[SERVICE], metadata={"service": SERVICE, "xrayTraceId": ctx.trace_id})
+    obs.update_trace(user_id=ctx.user or None, tags=[SERVICE], metadata={"service": SERVICE, "trace_id": ctx.trace_id})
 
 
 def _warn(e: BaseException) -> None:
@@ -95,7 +101,7 @@ class Group:
             if self._span is None:
                 self._span = c.start_observation(
                     trace_context={"trace_id": trace_id_of(ctx.trace_id)} if ctx.trace_id else None, name=self.name,
-                    as_type="span", metadata=clean({"service": SERVICE, "xrayTraceId": ctx.trace_id, "flow": ctx.flow,
+                    as_type="span", metadata=clean({"service": SERVICE, "trace_id": ctx.trace_id, "flow": ctx.flow,
                                                     **self.metadata}))
                 _trace_attrs(self._span, ctx)  # trace 的用户、标签取根节点上的：组是根，要在组上设
             return getattr(self._span, "id", None)
@@ -156,7 +162,7 @@ def observe(name: str, *, as_type: str = "generation", model: str | None = None,
         yield Observation()
         return
     ctx = trace.current()
-    meta = {"service": SERVICE, "xrayTraceId": ctx.trace_id, "flow": ctx.flow, "user": ctx.user, "task": ctx.task,
+    meta = {"service": SERVICE, "trace_id": ctx.trace_id, "flow": ctx.flow, "user": ctx.user, "task": ctx.task,
             **(metadata or {})}
     try:
         parent = ctx.group.parent_id(c, ctx) if isinstance(ctx.group, Group) else None

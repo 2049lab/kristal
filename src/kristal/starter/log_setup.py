@@ -1,5 +1,5 @@
 """日志（docs/internals/observability.md §2.1）：loguru 写 stderr 和 logs/kristal.log（按大小轮转）。
-KRISTAL_LOG_JSON=true 时 stderr 每行一条 JSON，交给容器的日志采集。每条日志带链路 ID `xrayTraceId`。
+KRISTAL_LOG_JSON=true 时 stderr 每行一条 JSON，交给容器的日志采集。每条日志带链路 ID `trace_id`。
 
 patcher 在写日志的线程里执行，enqueue 的 sink 也能拿到这个线程的上下文变量。
 """
@@ -15,17 +15,17 @@ from kristal.infrastructure.telemetry import langfuse, logs, trace
 
 from .config import Settings
 
-FORMAT = ("{time:YYYY-MM-DD HH:mm:ss.SSS} | {level:<7} | xrayTraceId={extra[xrayTraceId]} | "
+FORMAT = ("{time:YYYY-MM-DD HH:mm:ss.SSS} | {level:<7} | trace_id={extra[trace_id]} | "
           "{name}:{function}:{line} - {message}")
 
 
 def _patch(record: dict) -> None:
     """绝不抛：日志本身出错不能影响业务。"""
     extra = record["extra"]
-    extra.setdefault("xrayTraceId", "")
+    extra.setdefault("trace_id", "")
     ctx = trace.current()
     if ctx.trace_id:
-        extra["xrayTraceId"] = ctx.trace_id
+        extra["trace_id"] = ctx.trace_id
     if ctx.user and not extra.get("userId"):
         extra["userId"] = ctx.user
 
@@ -39,7 +39,7 @@ def _add_file_sink(log_dir: Path, level: str) -> None:
 def setup_logging(log_dir: Path, level: str, line_max_chars: int = logs.LINE_MAX_CHARS, json: bool = False) -> None:
     logs.configure(line_max_chars)
     logger.remove()
-    logger.configure(extra={"xrayTraceId": ""}, patcher=_patch)
+    logger.configure(extra={"trace_id": ""}, patcher=_patch)
     if json:
         logger.add(sys.stderr, level=level, serialize=True, enqueue=True)
     else:
