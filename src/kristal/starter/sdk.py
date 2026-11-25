@@ -40,6 +40,16 @@ def _req(cls, **values: Any):
                               errors=[{"loc": list(x["loc"]), "msg": x["msg"]} for x in e.errors()]) from None
 
 
+_ESSENTIAL = {"item.process", "observation.segment", "memory.consume", "memory.index", "life_timeline.assign"}
+
+
+def _essential(task) -> bool:
+    """flush 默认等的任务：到当天叙事写好、能被读到为止。叙事的“日”单元以 day: 开头。"""
+    if task.name == "memory.build":
+        return str(task.args.get("unit", "")).startswith("day:")
+    return task.name in _ESSENTIAL
+
+
 def _now_local() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -132,15 +142,18 @@ class Kristal:
             item["visibility"] = visibility
         return item
 
-    def flush(self, timeout: float = 600, horizon: float = 120) -> bool:
-        """等后台把手上的活做完：包括 horizon 秒内会到期的延迟任务（切段的静默期、叙事的防抖、归事件）；
-        更远的（如半小时后的画像解读）不等。返回是不是在超时前做完了。"""
+    def flush(self, timeout: float = 600, *, full: bool = False, horizon: float = 120) -> bool:
+        """等后台处理到“写进去的对话读得到了”：原文处理完、切好段、当天的叙事写好、向量索引更新（带问题读取能召回）。
+        事件叙事、月和年的汇总、人物画像这些更慢的环节继续在后台跑，不等。
+        full=True 时等全部后台任务（含 horizon 秒内会到期的延迟任务，如叙事的防抖、归事件）做完，适合测试和一次性导入。
+        返回是不是在超时前做完了。"""
         q = self.runtime.queue
         if q is None or not hasattr(q, "quiet"):
             return True
+        wanted = None if full else _essential
         end, quiet_since = time.time() + timeout, None
         while time.time() < end:
-            if q.quiet(horizon):
+            if q.quiet(horizon, wanted):
                 quiet_since = quiet_since or time.time()
                 if time.time() - quiet_since >= 0.5:   # 连续空闲一小会儿：刚做完的任务可能马上投下一个
                     return True

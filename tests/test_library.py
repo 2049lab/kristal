@@ -23,7 +23,9 @@ def test_add_flush_read_trace_and_reopen(tmp_path):
         assert r["status"] == "accepted"
         assert k.flush(120)
         days = k.memories("alice")["memories"]
-        assert days and days[0]["data"]["period"] == "2026-11-20"
+        assert days and days[0]["data"]["period"] == "2026-11-20"            # 默认 flush：当天叙事已经读得到
+        assert k.flush(120, full=True)                                       # full：月、年汇总也写完
+        assert {m["data"]["level"] for m in k.memories("alice", levels=["month", "year"])["memories"]} == {"month", "year"}
         ctx = k.context("alice", "发布计划定了吗")
         assert [s["memory_type"] for s in ctx["sections"]] == ["life_timeline"] and ctx["sections"][0]["memories"]
         tr = k.trace("alice", days[0]["memory_id"])

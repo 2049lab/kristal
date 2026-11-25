@@ -56,6 +56,7 @@ class LocalTaskQueue(TaskQueue):
         self._stop = False
         self.sent: list[tuple[Task, float]] = []  # 投递记录：测试断言用
         self._inflight = 0
+        self._running: list[Task] = []   # 执行中的任务（flush 按任务种类判断要不要等）
         # 多个 worker 线程模拟多个消费者并行：同一对象的互斥靠分发层的锁，不靠这里串行
         self._threads = [threading.Thread(target=self._loop, args=(p,), daemon=True, name=f"local-tasks-{p}-{i}")
                          for p, n in pools.items() for i in range(n)] if autostart else []
@@ -86,11 +87,14 @@ class LocalTaskQueue(TaskQueue):
             if not heaps:
                 return None
             self._inflight += 1
-            return heapq.heappop(min(heaps, key=lambda h: h[0][:2]))[2]
+            task = heapq.heappop(min(heaps, key=lambda h: h[0][:2]))[2]
+            self._running.append(task)
+            return task
 
-    def _done(self) -> None:
+    def _done(self, task: Task) -> None:
         with self._cv:
             self._inflight -= 1
+            self._running.remove(task)
 
     def _run(self, task: Task) -> None:
         if self._handler is None:
@@ -101,7 +105,7 @@ class LocalTaskQueue(TaskQueue):
             logger.exception("本地任务失败，稍后重投 task={}", task.describe())
             self.send(replace(task, attempt=task.attempt + 1), 1)
         finally:
-            self._done()
+            self._done(task)
 
     def drain(self, max_tasks: int = 10000) -> int:
         """执行所有已到期的任务（包括执行中新投递的），返回执行了几个。单测用。"""
@@ -134,13 +138,16 @@ class LocalTaskQueue(TaskQueue):
         with self._cv:
             return sum(len(h) for h in self._heaps.values())
 
-    def quiet(self, horizon_seconds: float) -> bool:
-        """没有执行中的，也没有 horizon 秒内要到期的：再往后的延迟任务（如半小时后的画像解读）不算在等的活里。"""
+    def quiet(self, horizon_seconds: float, wanted=None) -> bool:
+        """没有执行中的，也没有 horizon 秒内要到期的：再往后的延迟任务（如半小时后的画像解读）不算在等的活里。
+        wanted(task) 给了的话只看它挑中的任务（其余的照常在后台跑，不等）。"""
+        pick = wanted or (lambda t: True)
         with self._cv:
-            if self._inflight:
+            if any(pick(t) for t in self._running):
                 return False
-            heads = [h[0][0] for h in self._heaps.values() if h]
-            return not heads or (min(heads) - self.clock.now()).total_seconds() > horizon_seconds
+            now = self.clock.now()
+            return not any(pick(t) and (due - now).total_seconds() <= horizon_seconds
+                           for h in self._heaps.values() for due, _, t in h)
 
     def idle(self) -> bool:
         """没有排队的（含还没到期的延迟任务）也没有执行中的。"""
