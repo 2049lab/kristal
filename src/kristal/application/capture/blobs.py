@@ -40,7 +40,7 @@ class BlobAppService:
                 "upload": {**self.ctx.blob_storage.upload_url(blob), "expires_at": _in(15)}}
 
     def register(self, caller: Caller, req: BlobRegisterRequest) -> dict:
-        """登记调用方已经放在对象存储（ROS）上的对象（同一个 bucket）：触达一次确认存在，不拷贝；服务自己的前缀不许登记。"""
+        """登记调用方已经放在对象存储（S3）上的对象（同一个 bucket）：触达一次确认存在，不拷贝；服务自己的前缀不许登记。"""
         require_scope(caller, "blobs:write")
         domain, user = require_user(caller)
         key = req.key.strip().lstrip("/")

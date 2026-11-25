@@ -2,7 +2,7 @@
 
 - FfmpegClipper：音频截段并转成 16k 单声道 wav（模型和以后的声纹都吃这个）；视频截段（mp4）；图片按相对坐标裁框（jpg）。
   ffmpeg 从服务端可读的 URL 读，只拉要的那一段（-ss 在 -i 前，按时间定位），不整文件下载；超时 60 秒。
-- RosMediaStore：样本文件放 ROS 的 person-samples/{哈希(账号域, 用户)}/ 下；给模型的 URL 用外网域名签（MAAS 访问不到 ROS 内网域名）、10 分钟；ffmpeg 读原文件用内网域名。
+- S3MediaStore：样本文件放 S3 的 person-samples/{哈希(账号域, 用户)}/ 下；给模型的 URL 用外网域名签（模型服务通常访问不到内网域名）、10 分钟；ffmpeg 读原文件用内网域名。
 - MemoryMediaStore：单测、本地：文件放进程内存，URL 是 mem://（mock 模型不读它）。
 """
 
@@ -73,37 +73,37 @@ def _crop(region: dict[str, float]) -> str:
     return f"crop=trunc(iw*{w:.4f}/2)*2:trunc(ih*{h:.4f}/2)*2:iw*{x:.4f}:ih*{y:.4f}"
 
 
-class RosMediaStore:
-    """样本文件和原文件的读取地址都在 ROS。原文件的 key 和 RosBlobStorage 同一个规则（blob_object_key）。"""
+class S3MediaStore:
+    """样本文件和原文件的读取地址都在 S3。原文件的 key 和 S3BlobStorage 同一个规则（blob_object_key）。"""
 
-    def __init__(self, ros):
-        self.ros = ros
+    def __init__(self, s3):
+        self.s3 = s3
 
     def _blob_key(self, blob: BlobRecord) -> str:
-        from kristal.infrastructure.storage.ros_blobs import blob_object_key
-        return blob_object_key(self.ros, blob)
+        from kristal.infrastructure.storage.s3_blobs import blob_object_key
+        return blob_object_key(self.s3, blob)
 
     def source(self, blob: BlobRecord) -> str:
         """ffmpeg 读原文件用的地址（服务端在内网，用内网域名）。"""
-        return self.ros.presign_get_internal(self._blob_key(blob), 900)
+        return self.s3.presign_get_internal(self._blob_key(blob), 900)
 
     def put(self, d: str, u: str, name: str, data: bytes, mime: str) -> dict[str, Any]:
         owner = hashlib.sha1(f"{d}\n{u}".encode()).hexdigest()[:16]
-        key = self.ros.object_key("person-samples", owner, name + _EXT.get(mime, ""))
-        self.ros.put_bytes(key, data, mime)
+        key = self.s3.object_key("person-samples", owner, name + _EXT.get(mime, ""))
+        self.s3.put_bytes(key, data, mime)
         return {"key": key, "mime": mime, "size": len(data)}
 
     def sign(self, ref: dict[str, Any], blob: BlobRecord | None = None) -> str:
         """给模型的地址：样本小文件按 key；整文件（注册时上传的照片、声音）按 blob。
-        用外网域名签：模型服务（MAAS）访问不到 ROS 的内网域名（2026-11-16 实测：外网 1 秒返回，内网 100 秒超时）。"""
+        用外网域名签：模型服务通常访问不到内网域名。"""
         if blob is not None:
-            return self.ros.presign_get(self._blob_key(blob), MODEL_URL_TTL)
-        return self.ros.presign_get(ref["key"], MODEL_URL_TTL)
+            return self.s3.presign_get(self._blob_key(blob), MODEL_URL_TTL)
+        return self.s3.presign_get(ref["key"], MODEL_URL_TTL)
 
     def delete(self, ref: dict[str, Any]) -> None:
         if ref and ref.get("key"):
             try:
-                self.ros.delete(ref["key"])
+                self.s3.delete(ref["key"])
             except Exception:  # noqa: BLE001  样本文件删不掉只是多占一点空间，不影响正确性
                 logger.warning("样本文件删除失败 key={}", ref["key"])
 

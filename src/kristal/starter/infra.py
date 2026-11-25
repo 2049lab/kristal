@@ -6,7 +6,7 @@ from kristal.infrastructure.clients.connections import Infra
 from kristal.infrastructure.clients.milvus import Milvus
 from kristal.infrastructure.clients.mysql import MySQL
 from kristal.infrastructure.clients.redis import Redis
-from kristal.infrastructure.clients.ros import ROS
+from kristal.infrastructure.clients.s3 import S3
 
 from .config import Settings
 
@@ -20,12 +20,12 @@ def build_infra(s: Settings) -> Infra:
                             max_overflow=s.mysql_max_overflow)
     if s.redis_url:
         infra.redis = Redis(url=s.redis_url, prefix=s.redis_prefix, cluster=s.redis_cluster)
-    if s.ros_bucket:
-        ak, sk = s.ros_access_key.get_secret_value(), s.ros_secret_key.get_secret_value()
-        infra.ros = ROS(access_key=ak, secret_key=sk,
-                        bucket=s.ros_bucket, endpoint=s.ros_endpoint, public_endpoint=s.ros_public_endpoint,
-                        region=s.ros_region, addressing=s.ros_addressing, prefix=s.ros_prefix,
-                        url_expires_seconds=s.ros_url_expires_seconds)
+    if s.s3_bucket:
+        ak, sk = s.s3_access_key.get_secret_value(), s.s3_secret_key.get_secret_value()
+        infra.s3 = S3(access_key=ak, secret_key=sk,
+                        bucket=s.s3_bucket, endpoint=s.s3_endpoint, public_endpoint=s.s3_public_endpoint,
+                        region=s.s3_region, addressing=s.s3_addressing, prefix=s.s3_prefix,
+                        url_expires_seconds=s.s3_url_expires_seconds)
     if s.milvus_uri:
         infra.milvus = Milvus(uri=s.milvus_uri, user=s.milvus_user, password=s.milvus_password.get_secret_value(),
                               collection_prefix=s.milvus_collection_prefix)

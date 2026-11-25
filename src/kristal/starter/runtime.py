@@ -1,7 +1,7 @@
 """按配置组装运行时：存储（memory / mysql）× 生产链路（off / local / redis）× 生成模型（mock / config：按模型配置文件）。
 
 web 和 kristal-worker 用同一个函数组装，保证两边看到同一套仓储和队列。组合规则：
-- storage=mysql：业务数据进 MySQL，令牌 / nonce / 票据 / 去重 / 锁 / 计数进 Redis（两者都必须配置）；文件内容配了 ROS 就用 ROS；
+- storage=mysql：业务数据进 MySQL，令牌 / nonce / 票据 / 去重 / 锁 / 计数进 Redis（两者都必须配置）；文件内容配了 S3 就用 S3；
 - pipeline=redis：必须是 storage=mysql（任务在别的进程执行，状态只能在共享存储里）；
 - pipeline=local：进程内队列 + 后台线程，只能单副本。
 """
@@ -77,16 +77,16 @@ def _mysql_context(s: Settings, infra: Infra, public_url: str) -> AppContext:
     from kristal.infrastructure.storage.mysql.platform import (MySQLAppRepo, MySQLAuditRepo, MySQLChangeRepo,
                                                                   MySQLDefinitionRepo, MySQLPermissionRepo,
                                                                   MySQLProfileRepo)
-    from kristal.infrastructure.storage.ros_blobs import RosBlobStorage
+    from kristal.infrastructure.storage.s3_blobs import S3BlobStorage
     from kristal.infrastructure.storage.redis_kv import (RedisBindingCache, RedisNonceRepo, RedisTicketRepo,
                                                             RedisTokenRepo)
     if infra.mysql is None or infra.redis is None:
         raise ConfigError("KRISTAL_STORAGE=mysql 需要同时配置 MySQL 和 Redis")
     db, r = infra.mysql, infra.redis
-    if infra.ros is not None:
-        blob_storage = RosBlobStorage(infra.ros)
+    if infra.s3 is not None:
+        blob_storage = S3BlobStorage(infra.s3)
     else:
-        logger.warning("没有配置 ROS：文件内容放在进程内存的 mock 存储里，只能单副本")
+        logger.warning("没有配置 S3：文件内容放在进程内存的 mock 存储里，只能单副本")
         blob_storage = MemoryBlobStorage(public_url)
     from kristal.application.graph.support import attach_people
     from kristal.infrastructure.storage.mysql.graph import MySQLPersonRepo
@@ -110,15 +110,15 @@ def declared_stages() -> set[str]:
 
 
 def _recognition(s: Settings, infra: Infra, ctx: AppContext, generator: Generator) -> None:
-    """身份比对：比对单在 Redis（MySQL 存储）或进程内存；样本小文件在 ROS（配了的话）；截取用 ffmpeg。"""
+    """身份比对：比对单在 Redis（MySQL 存储）或进程内存；样本小文件在 S3（配了的话）；截取用 ffmpeg。"""
     from kristal.application.container import memory_recognition
     from kristal.application.graph.support import attach_recognition
-    from kristal.infrastructure.graph.media import FfmpegClipper, MemoryMediaStore, RosMediaStore
+    from kristal.infrastructure.graph.media import FfmpegClipper, MemoryMediaStore, S3MediaStore
     if s.storage == "memory":  # 本地联调：mock 模型时不调 ffmpeg（mock 数据里的文件不是真的音视频）
         memory_recognition(ctx, generator, FfmpegClipper() if s.llm_provider != "mock" else None)
         return
     from kristal.infrastructure.storage.redis_kv import RedisIdentificationRepo
-    media = RosMediaStore(infra.ros) if infra.ros is not None else MemoryMediaStore(ctx.blob_storage)
+    media = S3MediaStore(infra.s3) if infra.s3 is not None else MemoryMediaStore(ctx.blob_storage)
     attach_recognition(ctx, RedisIdentificationRepo(infra.redis), media, FfmpegClipper(), generator)
 
 

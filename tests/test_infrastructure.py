@@ -1,4 +1,4 @@
-"""基础设施层：签名算法、mock 数据加载、MySQL / Redis / ROS / Milvus 连接层（离线部分）。"""
+"""基础设施层：签名算法、mock 数据加载、MySQL / Redis / S3 / Milvus 连接层（离线部分）。"""
 
 import hashlib
 from pathlib import Path
@@ -68,24 +68,24 @@ def test_mysql_table_prefix_and_lazy():
     assert blob_of(blob_param(b"\x00\xff")) == b"\x00\xff" and blob_param(None) is None
 
 
-def test_ros_keys_and_presign_offline():
+def test_s3_keys_and_presign_offline():
     """签名是本地计算：内网 / 外网两个域名、virtual 寻址、SigV4；key 统一加前缀，拒绝 ..。"""
-    from kristal.infrastructure.clients.ros import ROS
-    o = ROS(access_key="ak", secret_key="sk", bucket="bkt", endpoint="ros-cn-sh-prod.devops.xiaohongshu.com",
-            public_endpoint="https://ros-cn-sh.xhscloud.com", region="ros-cn-sh", prefix="pc/mem/test")
+    from kristal.infrastructure.clients.s3 import S3
+    o = S3(access_key="ak", secret_key="sk", bucket="bkt", endpoint="s3.internal.example.com",
+            public_endpoint="https://s3.example.com", region="us-east-1", prefix="pc/mem/test")
     assert o.prefix == "pc/mem/test/" and o.object_key("blobs", "/u1/", "b1") == "pc/mem/test/blobs/u1/b1"
     with pytest.raises(ValueError):
         o.object_key("blobs", "../x")
     url, headers = o.presign_put("pc/mem/test/blobs/b1", "audio/mp4", expires=10)
     assert headers == {"Content-Type": "audio/mp4"}
-    assert url.startswith("https://bkt.ros-cn-sh.xhscloud.com/pc/mem/test/blobs/b1?")  # 签给调用方用外网域名
+    assert url.startswith("https://bkt.s3.example.com/pc/mem/test/blobs/b1?")  # 签给调用方用外网域名
     assert "X-Amz-Algorithm=AWS4-HMAC-SHA256" in url and "X-Amz-Expires=60" in url  # 有效期不低于 60 秒
     inner = o.presign_get_internal("k1")
-    assert inner.startswith("https://bkt.ros-cn-sh-prod.devops.xiaohongshu.com/k1?")
-    path = ROS(access_key="a", secret_key="b", bucket="bkt", endpoint="e.example.com", region="r", addressing="path")
+    assert inner.startswith("https://bkt.s3.internal.example.com/k1?")
+    path = S3(access_key="a", secret_key="b", bucket="bkt", endpoint="e.example.com", region="r", addressing="path")
     assert path.presign_get("k").startswith("https://e.example.com/bkt/k?") and path.public_endpoint == "https://e.example.com"
     with pytest.raises(ValueError):
-        ROS(access_key="a", secret_key="b", bucket="", endpoint="e", region="r")
+        S3(access_key="a", secret_key="b", bucket="", endpoint="e", region="r")
 
 def test_milvus_collection_naming():
     import pytest
@@ -100,9 +100,9 @@ def test_build_infra_disabled_by_default_and_secrets_hidden():
     from kristal.starter.config import Settings
     from kristal.starter.infra import build_infra
     off = build_infra(Settings(_env_file=None))
-    assert off.enabled() == {"mysql": False, "redis": False, "ros": False, "milvus": False}
-    s = Settings(_env_file=None, mysql_host="h", mysql_password="pw-xyz", redis_url="redis://h:6379/0", ros_bucket="b",
-                 ros_endpoint="e", ros_access_key="ak", ros_secret_key="sk-xyz", milvus_uri="http://m:1", milvus_password="mv-xyz")
+    assert off.enabled() == {"mysql": False, "redis": False, "s3": False, "milvus": False}
+    s = Settings(_env_file=None, mysql_host="h", mysql_password="pw-xyz", redis_url="redis://h:6379/0", s3_bucket="b",
+                 s3_endpoint="e", s3_access_key="ak", s3_secret_key="sk-xyz", milvus_uri="http://m:1", milvus_password="mv-xyz")
     on = build_infra(s)
     assert all(on.enabled().values())
     assert not any(secret in repr(s) for secret in ("pw-xyz", "sk-xyz", "mv-xyz"))  # SecretStr 不泄露
@@ -375,12 +375,12 @@ def test_ffmpeg_clipper_audio_image_video(tmp_path):
         c.clip(b"not a media file", "audio", [0, 1000], None)
 
 
-def test_ros_external_size_treats_403_and_404_as_unreadable():
+def test_s3_external_size_treats_403_and_404_as_unreadable():
     """登记外部对象：不存在（404）、没权限（403，没有列目录权限时不存在的对象也是 403）都算读不到；其他错误照常抛。"""
     from botocore.exceptions import ClientError
-    from kristal.infrastructure.clients.ros import ROS
-    from kristal.infrastructure.storage.ros_blobs import RosBlobStorage
-    ros = ROS(access_key="a", secret_key="b", bucket="bkt", endpoint="e", region="r", prefix="p")
+    from kristal.infrastructure.clients.s3 import S3
+    from kristal.infrastructure.storage.s3_blobs import S3BlobStorage
+    ros = S3(access_key="a", secret_key="b", bucket="bkt", endpoint="e", region="r", prefix="p")
 
     class Fake:
         def __init__(self, code): self.code = code
@@ -388,7 +388,7 @@ def test_ros_external_size_treats_403_and_404_as_unreadable():
             if self.code == 200:
                 return {"ContentLength": 7}
             raise ClientError({"Error": {"Code": str(self.code)}, "ResponseMetadata": {"HTTPStatusCode": self.code}}, "HeadObject")
-    store = RosBlobStorage(ros)
+    store = S3BlobStorage(ros)
     for code, want in ((200, 7), (404, None), (403, None)):
         ros._clients[ros.endpoint] = Fake(code)
         assert store.external_size("recordings/x.m4a") == want, code
@@ -398,14 +398,14 @@ def test_ros_external_size_treats_403_and_404_as_unreadable():
     assert store.protected("p/blobs/1") is True and store.protected("recordings/x") is False
 
 
-def test_ros_sha256_streams_and_complete_rejects_mismatch():
-    """ROS 上 :complete 要真的校验哈希（流式分块算，不整文件读进内存）；对象不存在为 None。"""
+def test_s3_sha256_streams_and_complete_rejects_mismatch():
+    """S3 上 :complete 要真的校验哈希（流式分块算，不整文件读进内存）；对象不存在为 None。"""
     import hashlib
     from botocore.exceptions import ClientError
-    from kristal.infrastructure.clients.ros import ROS
-    from kristal.infrastructure.storage.ros_blobs import RosBlobStorage
+    from kristal.infrastructure.clients.s3 import S3
+    from kristal.infrastructure.storage.s3_blobs import S3BlobStorage
     from kristal.domain.models import BlobRecord
-    ros = ROS(access_key="a", secret_key="b", bucket="bkt", endpoint="e", region="r", prefix="p")
+    ros = S3(access_key="a", secret_key="b", bucket="bkt", endpoint="e", region="r", prefix="p")
     data = b"x" * (3 * (1 << 20) + 5)
 
     class Body:
@@ -421,4 +421,4 @@ def test_ros_sha256_streams_and_complete_rejects_mismatch():
     ros._clients[ros.endpoint] = Fake()
     assert ros.sha256("p/blobs/x") == hashlib.sha256(data).hexdigest() and ros.sha256("p/missing") is None
     blob = BlobRecord("b1", "d", "u", "a", "0" * 64, len(data), "audio/mp4", "pending", None, "")
-    assert RosBlobStorage(ros).sha256_of(blob) == hashlib.sha256(data).hexdigest()
+    assert S3BlobStorage(ros).sha256_of(blob) == hashlib.sha256(data).hexdigest()

@@ -568,7 +568,7 @@ const SAYVER_FLOWS = [
      save: d => ({ sv_me: d.person.person_id }) },
  ]},
  { id: "sv-voice", title: "1. 本人声纹：登记、注册、查询、更换", intro:
-   "声纹文件由你们上传到共用的 ROS 桶，服务只登记、不拷贝、不删除。调用顺序：<code>POST /v1/blobs:register</code> 声明对象 key，拿到 <code>blob_id</code> → " +
+   "声纹文件由你们上传到共用的 S3 桶，服务只登记、不拷贝、不删除。调用顺序：<code>POST /v1/blobs:register</code> 声明对象 key，拿到 <code>blob_id</code> → " +
    "<code>POST /v1/person/me/samples</code> 把它注册成用户本人的声音样本 → 每次转写前 <code>GET /v1/person/me/samples?modality=voice</code> 取带签名的下载地址，交给 ASR。" +
    "<b>更换声纹先加后删</b>：先登记、注册新的，成功后再删旧的，中途失败时旧的还在。<b>样本质量由你们保证</b>（时长、清晰、只有本人在说话），服务不检查音频内容。",
    steps: [

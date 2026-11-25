@@ -55,17 +55,17 @@ class Settings(BaseSettings):
     redis_cluster: bool = False        # Redis Cluster 模式
     redis_prefix: str = "kristal"      # 所有 key 的前缀：多个部署共用一个 Redis 时用它隔离
 
-    # —— ROS（公司对象存储，S3 协议；和 personal-context-apps 同桶、同凭证）：bucket 留空 = 不启用 ——
-    ros_bucket: str = ""
-    ros_endpoint: str = ""             # 服务端读写、ffmpeg 和模型读用的内网域名
-    ros_public_endpoint: str = ""      # 签给调用方的上传、下载地址用的外网域名；留空 = 同 ros_endpoint
-    ros_region: str = "ros-cn-sh"
-    ros_addressing: Literal["virtual", "path"] = "virtual"   # virtual：<bucket>.<endpoint>；path：<endpoint>/<bucket>
-    ros_prefix: str = ""               # 本服务的对象 key 前缀（受保护：不许登记成外部对象），和同桶的其他业务隔离
+    # —— S3 兼容的对象存储（AWS S3、MinIO 等）：bucket 留空 = 不启用 ——
+    s3_bucket: str = ""
+    s3_endpoint: str = ""             # 服务端读写、ffmpeg 和模型读用的内网域名
+    s3_public_endpoint: str = ""      # 签给调用方的上传、下载地址用的外网域名；留空 = 同 s3_endpoint
+    s3_region: str = "us-east-1"
+    s3_addressing: Literal["virtual", "path"] = "virtual"   # virtual：<bucket>.<endpoint>；path：<endpoint>/<bucket>
+    s3_prefix: str = ""               # 本服务的对象 key 前缀（受保护：不许登记成外部对象），和同桶的其他业务隔离
     # 凭证：两项都空时走 boto3 默认凭证链（环境变量、实例角色等）
-    ros_access_key: SecretStr = SecretStr("")
-    ros_secret_key: SecretStr = SecretStr("")
-    ros_url_expires_seconds: int = 900
+    s3_access_key: SecretStr = SecretStr("")
+    s3_secret_key: SecretStr = SecretStr("")
+    s3_url_expires_seconds: int = 900
 
     # —— Milvus：uri 留空 = 不启用；集合按需创建，名字带前缀 ——
     # 业务数据放哪：memory（进程内，单副本联调 / 单测）/ mysql（MySQL + Redis，可多副本）

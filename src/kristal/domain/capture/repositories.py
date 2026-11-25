@@ -1,4 +1,4 @@
-"""采集（ODS）的仓储接口：Item、文件元数据、文件内容、删除任务。实现在 infrastructure（内存 / MySQL / ROS）。"""
+"""采集（ODS）的仓储接口：Item、文件元数据、文件内容、删除任务。实现在 infrastructure（内存 / MySQL / S3）。"""
 
 from __future__ import annotations
 

@@ -1,1 +1,1 @@
-"""外部组件的连接层：MySQL、Redis、ROS、Milvus（docs/internals/infrastructure.md）。"""
+"""外部组件的连接层：MySQL、Redis、S3、Milvus（docs/internals/infrastructure.md）。"""

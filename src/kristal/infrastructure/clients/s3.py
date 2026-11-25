@@ -1,13 +1,11 @@
-"""ROS（公司对象存储，S3 协议）连接层：服务端读写对象，以及给调用方签上传、下载地址（docs/api.md §3）。
-
-和 personal-context-apps 的 personalcontext 后端用同一个桶、同一套凭证、同一种接法（boto3 的 S3 接口、SigV4）。
+"""S3 兼容对象存储的连接层（AWS S3、MinIO 等，boto3 的 S3 接口、SigV4）：服务端读写对象，以及给调用方签上传、下载地址
+（docs/api.md §3）。
 
 - 懒加载：构造不触网；签名 URL 是本地计算，不发请求。
-- 两个域名：endpoint 给服务端自己读写、给 ffmpeg 读（内网域名）；public_endpoint 签给调用方的上传、下载地址，
-  以及给模型服务读的地址（MAAS 访问不到 ROS 内网域名）。留空则同 endpoint。
-- 寻址方式：virtual（bucket 在域名里，如 <bucket>.ros-cn-sh-prod.devops.xiaohongshu.com）或 path（bucket 在路径里）。
-- 对象 key 一律经 object_key() 拼前缀（如 personalContext/mem/test/），和同桶的其他业务隔离；
-  登记的外部对象（调用方自己的 key）直接用它的 key。
+- 两个域名：endpoint 给服务端自己读写、给 ffmpeg 读（可以是内网域名）；public_endpoint 签给调用方的上传、下载地址，
+  以及给模型服务读的地址（模型服务通常访问不到内网域名）。留空则同 endpoint。
+- 寻址方式：virtual（bucket 在域名里，如 <bucket>.s3.example.com）或 path（bucket 在路径里，MinIO 常用）。
+- 对象 key 一律经 object_key() 拼前缀，和同桶的其他业务隔离；登记的外部对象（调用方自己的 key）直接用它的 key。
 """
 
 from __future__ import annotations
@@ -19,14 +17,14 @@ from loguru import logger
 MAX_EXPIRES_SECONDS = 7 * 24 * 3600
 
 
-class ROS:
+class S3:
     def __init__(self, *, access_key: str, secret_key: str, bucket: str, endpoint: str, region: str,
                  prefix: str = "", public_endpoint: str = "", addressing: str = "virtual",
                  url_expires_seconds: int = 900):
         if not bucket or not endpoint:
-            raise ValueError("ROS bucket 和 endpoint 都不能为空")
+            raise ValueError("S3 bucket 和 endpoint 都不能为空")
         if addressing not in ("virtual", "path"):
-            raise ValueError("ROS 寻址方式只能是 virtual 或 path")
+            raise ValueError("S3 寻址方式只能是 virtual 或 path")
         self.bucket_name = bucket
         self.endpoint = _with_scheme(endpoint)
         self.public_endpoint = _with_scheme(public_endpoint or endpoint)
@@ -51,7 +49,7 @@ class ROS:
                                       connect_timeout=3, read_timeout=30, retries={"total_max_attempts": 3},
                                       request_checksum_calculation="when_required",
                                       response_checksum_validation="when_required"))
-                    logger.info("ROS 客户端已创建 bucket={} endpoint={} addressing={}", self.bucket_name, endpoint,
+                    logger.info("S3 客户端已创建 bucket={} endpoint={} addressing={}", self.bucket_name, endpoint,
                                 self.addressing)
         return self._clients[endpoint]
 
@@ -89,7 +87,7 @@ class ROS:
 
     def head(self, key: str) -> dict | None:
         """对象元信息（size、etag、content_type），读不到返回 None；其他错误照常抛出。
-        读不到包括 404 和 403：账号按目录授权、没有列目录（ListBucket）权限时，ROS 对不存在的对象回 403 而不是 404，
+        读不到包括 404 和 403：账号按目录授权、没有列目录（ListBucket）权限时，S3 对不存在的对象回 403 而不是 404，
         所以这里分不清“不存在”和“没权限”。权限是否配好用 scripts/infra_check.py 核对。"""
         from botocore.exceptions import ClientError
         try:
