@@ -1,7 +1,7 @@
 """人生事件线（internals/life-events.md）：规则、归事件的解析校验、仓储契约（内存 + MySQL）、
 生产链路端到端（写入 → T2 → T3 → 归事件 → 事件梗概）、幂等、段作废、权限、并发。
 
-MySQL 的仓储用例只在 KRISTAL_TEST_MYSQL=1 时跑（连 SIT）；每个用例用随机账号域，结束时 delete_user 并核对零残留。
+MySQL 的仓储用例只在设置了 KRISTAL_TEST_MYSQL_URL 时跑；每个用例用随机账号域，结束时 delete_user 并核对零残留。
 """
 
 from __future__ import annotations
@@ -110,15 +110,11 @@ def test_assign_parse_hard_checks():
 # ---------------------------------------------------------------- 仓储契约
 
 def _mysql():
-    from dotenv import dotenv_values
-    from kristal.infrastructure.clients.mysql import MySQL
-    env = dotenv_values(ROOT / ".env")
-    return MySQL(host=env["KRISTAL_MYSQL_HOST"], port=int(env.get("KRISTAL_MYSQL_PORT") or 3306),
-                 user=env["KRISTAL_MYSQL_USER"], password=env["KRISTAL_MYSQL_PASSWORD"],
-                 database=env["KRISTAL_MYSQL_DATABASE"], pool_size=2, max_overflow=2)
+    from conftest import mysql_db
+    return mysql_db()
 
 
-REPOS = ["memory", "sqlite"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
+REPOS = ["memory", "sqlite"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL_URL") else [])
 
 
 @pytest.fixture(params=REPOS)

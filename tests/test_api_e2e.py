@@ -40,12 +40,23 @@ def _unwrap(response):
 
 
 _SQLITE = os.environ.get("KRISTAL_TEST_STORAGE") == "sqlite"
+_MYSQL = os.environ.get("KRISTAL_TEST_STORAGE") == "mysql"
 
 
 def make(tmp_path, raw=False, **kw):
     if _SQLITE and "storage" not in kw:
         # 同一套用例跑在 SQLite 上：每个服务一个新库，启动时写入 mock 数据（等同内存存储加载的初始数据）
         kw.update(storage="sqlite", data_dir=tmp_path / f"data-{uuid.uuid4().hex[:8]}", seed_mock_data=True)
+    elif _MYSQL and "storage" not in kw:
+        # 跑在 MySQL 上：清空测试表（mysql_db），启动时写入 mock 数据
+        from urllib.parse import urlparse
+
+        from conftest import mysql_db
+        mysql_db().close()
+        u = urlparse(os.environ["KRISTAL_TEST_MYSQL_URL"])
+        kw.update(storage="mysql", mysql_host=u.hostname, mysql_port=u.port or 3306, mysql_user=u.username or "root",
+                  mysql_password=u.password or "", mysql_database=u.path.lstrip("/"), mysql_table_prefix="kt_",
+                  seed_mock_data=True, data_dir=tmp_path / "data")
     s = Settings(log_dir=tmp_path / "logs", mock_data_dir=ROOT / "mock_data", public_base_url="http://testserver",
                  _env_file=None, **kw)
     # 测试里写协议路径 /v1/...，由 base_url 补上根路径（默认为空）
@@ -142,7 +153,7 @@ def test_base_path(tmp_path):
     assert '"/api/mem"' in page and "__BASE_PATH__" not in page
     assert all(p.startswith("/api/mem/") for p in root.get("/api/mem/openapi.json").json()["paths"])
     # 重置只在内存存储下提供；数据库存储下明确拒绝（409）
-    assert root.post("/api/mem/mock/reset").status_code == (409 if _SQLITE else 200)
+    assert root.post("/api/mem/mock/reset").status_code == (409 if _SQLITE or _MYSQL else 200)
 
     bare = make(tmp_path, raw=True)
     assert bare.get("/v1/items/itm_101", headers=AS).json()["code"] == 0
@@ -301,7 +312,7 @@ def test_recording_to_context_over_http(tmp_path):
     token = c.post("/v1/tokens", headers=REC, json={"scopes": ["items:read"]}).json()["token"]
     r = c.post("/v1/memories/life_timeline:list", headers={"Authorization": f"Bearer {token}"}, json={})
     assert r.status_code == 403
-    assert c.post("/mock/reset").status_code == (409 if _SQLITE else 200)
+    assert c.post("/mock/reset").status_code == (409 if _SQLITE or _MYSQL else 200)
 
 
 def test_life_events_routes(client):

@@ -1,6 +1,6 @@
 """社交图谱仓储的契约用例：内存和 MySQL 两个实现跑同一套（decisions/0011）。
 
-MySQL 的只在 KRISTAL_TEST_MYSQL=1 时跑（连 SIT，读 .env 的连接信息）；每个用例用随机账号域，
+MySQL 的只在设置了 KRISTAL_TEST_MYSQL_URL 时跑；每个用例用随机账号域，
 结束时 delete_user 清理并核对零残留。用户隔离、并发创建本人、用户订正不被写入覆盖都在这里验证。
 """
 
@@ -25,17 +25,13 @@ TS = "2026-11-12T10:00:00+08:00"
 
 
 def _mysql_repo():
-    from dotenv import dotenv_values
-    from kristal.infrastructure.clients.mysql import MySQL
+    from conftest import mysql_db
     from kristal.infrastructure.storage.mysql.graph import MySQLPersonRepo
-    env = dotenv_values(ROOT / ".env")
-    db = MySQL(host=env["KRISTAL_MYSQL_HOST"], port=int(env.get("KRISTAL_MYSQL_PORT") or 3306),
-               user=env["KRISTAL_MYSQL_USER"], password=env["KRISTAL_MYSQL_PASSWORD"],
-               database=env["KRISTAL_MYSQL_DATABASE"], pool_size=4, max_overflow=4)
+    db = mysql_db()
     return MySQLPersonRepo(db), db
 
 
-REPOS = ["memory", "sqlite"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL") == "1" else [])
+REPOS = ["memory", "sqlite"] + (["mysql"] if os.environ.get("KRISTAL_TEST_MYSQL_URL") else [])
 
 
 @pytest.fixture(params=REPOS)

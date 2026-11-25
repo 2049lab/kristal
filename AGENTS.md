@@ -266,6 +266,7 @@ cp .env.template .env                                     # optional; kristal.to
 |---|---|---|
 | unit + end-to-end (in-memory) | `python -m pytest` | before every commit |
 | the same suites on SQLite | `KRISTAL_TEST_STORAGE=sqlite python -m pytest` | after changing storage, repositories or SQL |
+| the same suites on MySQL | `KRISTAL_TEST_STORAGE=mysql KRISTAL_TEST_MYSQL_URL=mysql://user:pw@host:3306/empty_db python -m pytest` | same |
 | flow check against a running server | `KRISTAL_ADMIN_TOKEN=flow-check KRISTAL_PIPELINE=local KRISTAL_PIPELINE_SILENCE_SECONDS=3 KRISTAL_PIPELINE_DEBOUNCE_SECONDS=3 kristal &` then `python scripts/flow_check.py --base http://127.0.0.1:8000` | after changing endpoints, permissions or sample data |
 | layer boundaries | included in pytest (`tests/test_boundary.py`) | same |
 | static checks | `python -m pyflakes src scripts tests` | before every commit |
