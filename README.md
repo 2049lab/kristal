@@ -2,7 +2,8 @@
 
 **Kristal — a multi-faceted memory framework for AI: define any memory facet on a shared multi-source data substrate, consume them through one unified context layer, and audit every write and read across apps.**
 
-> Status: pre-alpha. The framework is being extracted from a production system and open-sourced incrementally; APIs will change.
+> Status: pre-alpha. APIs will change. Prompts are currently tuned for Chinese, so generated memories are written in
+> Chinese; an English prompt pack is planned.
 
 ## Why Kristal
 
@@ -26,8 +27,81 @@ Items (raw input) ─► Observations / Segments ─► Facets (memory types) �
 ## Install
 
 ```bash
-pip install kristal
+pip install kristal                 # library, standalone (SQLite + local files), no other services needed
+pip install "kristal[server]"       # + HTTP service (kristal serve)
+pip install "kristal[all]"          # + MySQL, Redis, S3, Milvus, Langfuse, Chinese name/calendar support
 ```
+
+Python 3.11 or 3.12.
+
+## Quickstart: as a library
+
+Set `OPENAI_API_KEY` (or point `OPENAI_BASE_URL` at any OpenAI-compatible endpoint), then:
+
+```python
+from kristal import Kristal
+
+with Kristal() as k:                                   # data lives in ~/.kristal (SQLite + local files)
+    k.add([
+        {"role": "user", "content": "We fixed the release plan for Friday afternoon today.",
+         "at": "2026-11-20T09:00:00+08:00"},
+        {"role": "assistant", "content": "Are the two open bugs fixed by then?"},
+        {"role": "user", "content": "Yes, by Thursday. I'll write the release notes."},
+    ], user_id="alice")
+    k.flush()                                          # wait for background processing
+
+    print(k.memories("alice")["memories"][0]["content"])      # the day's narrative
+    ctx = k.context("alice", "What did Alice decide about the release?")
+    print(k.trace("alice", ctx["sections"][0]["memories"][0]["memory_id"])["items"])  # memory → evidence
+```
+
+Methods return plain data and raise `KristalError` with the same error codes as the HTTP API. Use
+`k.app("glasses")` to write and read as another app: several apps feed the same user, and each app's data stays
+under its own visibility and authorization rules.
+
+To use other providers, write a `kristal.toml` (see [examples/config/](examples/config/) for OpenAI, DeepSeek,
+Gemini, Qwen and Ollama) and pass it: `Kristal("kristal.toml")`.
+
+## Quickstart: as a service
+
+```bash
+pip install "kristal[server]"
+export OPENAI_API_KEY=...
+kristal serve --port 8000
+```
+
+Register an app (the response contains its AK/SK), then call the API with it:
+
+```bash
+curl -s -X POST localhost:8000/admin/v1/apps -H 'X-Admin-Token: dev' -H 'Content-Type: application/json' \
+  -d '{"app_id": "notes", "name": "Notes", "owner": "me", "account_domain": "home", "trust": "first_party"}'
+```
+
+Interactive API docs are at `http://localhost:8000/docs`. In the default `relaxed` auth mode only `X-App-Key` and
+`X-User-Id` are checked; set `KRISTAL_AUTH_MODE=strict` and `KRISTAL_ADMIN_TOKEN` for real deployments.
+
+## Deployment
+
+Kristal uses whatever infrastructure you configure and falls back to defaults for the rest:
+
+| Component | Configured | Default |
+|---|---|---|
+| database | MySQL | SQLite file in `KRISTAL_DATA_DIR` |
+| file storage | S3-compatible store | local directory |
+| vectors | Milvus | a table in the database |
+| locks, dedup, tokens | Redis | in-process / database |
+| task queue | Redis Streams | in-process queue + sweeper |
+
+- **Standalone** (no Redis): one process. A lease in the database makes a second process refuse to start. After a
+  restart, unfinished work is recovered from the database.
+- **Cluster** (Redis configured): any number of replicas; requires MySQL and S3. `kristal worker` runs background
+  processing without serving HTTP.
+
+## Configuration
+
+Settings resolve in this order: constructor arguments → `KRISTAL_*` environment variables (and `.env`) →
+`kristal.toml` (current directory or `KRISTAL_CONFIG`) → defaults. See [.env.template](.env.template) for all
+settings. Model routing (`[models.*]`, `[stages]`, `[embedding]`, `[rerank]`) lives in `kristal.toml`.
 
 ## License
 
