@@ -74,3 +74,35 @@ def test_milvus_vectors_when_configured(tmp_path):
         assert m and m[0].get("score") is not None
         cols = k.infra.milvus.client.list_collections()
         assert cols and any(k.infra.milvus.client.get_collection_stats(c)["row_count"] for c in cols)
+
+
+def test_http_client_has_the_same_methods_against_a_strict_server(tmp_path):
+    """KristalClient：同名方法走 HTTP，每个请求 AK/SK 签名（strict 模式也能用），出错抛同样的 KristalError。"""
+    from fastapi.testclient import TestClient
+
+    from kristal import KristalClient
+    from kristal.starter.config import Settings
+    from kristal.starter.web.app import create_app
+    s = Settings(_env_file=None, storage="auto", pipeline="auto", data_dir=tmp_path / "data", log_dir=tmp_path / "logs",
+                 auth_mode="strict", admin_token="adm", mock_data_dir=None, pipeline_silence_seconds=1,
+                 pipeline_debounce_seconds=0.5, pipeline_assign_delay_seconds=1, pipeline_story_debounce_seconds=2)
+    with TestClient(create_app(s)) as tc:
+        app = tc.post("/admin/v1/apps", headers={"X-Admin-Token": "adm"}, json={
+            "app_id": "notes", "name": "Notes", "owner": "me", "account_domain": "home", "trust": "first_party"}).json()
+        c = KristalClient("http://testserver", app["data"]["ak"], app["data"]["sk"], client=tc)
+        assert c.add(MSGS, user_id="alice", external_id="chat-1")[0]["status"] == "accepted"
+        import time
+        deadline = time.time() + 60
+        while time.time() < deadline and not c.memories("alice")["memories"]:
+            time.sleep(0.5)
+        day = c.memories("alice")["memories"][0]
+        assert c.context("alice", "发布")["sections"][0]["memories"]
+        assert c.trace("alice", day["memory_id"])["items"][0]["external_id"] == "chat-1"
+        assert c.persons("alice")["persons"] and c.audit("alice")["records"]
+        with pytest.raises(KristalError) as e:
+            c.context("alice", recipe="nope")
+        assert e.value.http_status == 400
+        bad = KristalClient("http://testserver", app["data"]["ak"], "wrong-sk", client=tc)
+        with pytest.raises(KristalError) as e:
+            bad.memories("alice")
+        assert e.value.http_status == 401

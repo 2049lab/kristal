@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 __version__ = "0.0.1"
-__all__ = ["Kristal", "KristalError", "__version__"]
+__all__ = ["Kristal", "KristalClient", "KristalError", "__version__"]
 
 
 def __getattr__(name: str) -> Any:
@@ -13,4 +13,7 @@ def __getattr__(name: str) -> Any:
     if name in ("Kristal", "KristalError"):
         from .starter import sdk
         return getattr(sdk, name)
+    if name == "KristalClient":
+        from .starter.client import KristalClient
+        return KristalClient
     raise AttributeError(f"module 'kristal' has no attribute {name!r}")
