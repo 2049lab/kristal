@@ -175,7 +175,7 @@ def test_blob_upload_recording_and_correction(client):
     data = b"mock audio bytes"
     sha = hashlib.sha256(data).hexdigest()
     r = client.post("/v1/blobs", headers=REC, json={"sha256": sha, "size": len(data), "mime_type": "audio/mp4"}).json()
-    assert r["upload"]["url"].startswith("http://testserver/mock-oss/")
+    assert r["upload"]["url"].startswith("http://testserver/files/") and "sig=" in r["upload"]["url"]
     assert client.put(r["upload"]["url"], content=data).status_code == 200
     assert client.post(f"/v1/blobs/{r['blob_id']}:complete", headers=REC).json()["status"] == "ready"
     item = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",

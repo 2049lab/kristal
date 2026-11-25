@@ -1,4 +1,4 @@
-"""本地目录上的文件存储：单机部署没配 S3 时用。上传、下载地址和内存 mock 一样指向本服务的 /mock-oss/{blob_id}，
+"""本地目录上的文件存储：单机部署没配 S3 时用。上传、下载地址和内存实现一样指向本服务带签名的 /files/{blob_id}，
 内容落在 {目录}/blobs/{blob_id}，重启不丢。登记外部对象时，key 是相对 {目录}/external/ 的路径。"""
 
 from __future__ import annotations
@@ -31,11 +31,22 @@ class _ExternalDir:
 
 class LocalBlobStorage(MemoryBlobStorage):
     def __init__(self, root: str | Path, public_base_url: str):
-        super().__init__(public_base_url)
         self.root = Path(root).expanduser()
+        self.root.mkdir(parents=True, exist_ok=True)
+        super().__init__(public_base_url, self._load_secret())
         (self.root / "blobs").mkdir(parents=True, exist_ok=True)
         (self.root / "external").mkdir(parents=True, exist_ok=True)
         self.external = _ExternalDir(self)  # type: ignore[assignment]
+
+    def _load_secret(self) -> bytes:
+        """地址签名的密钥存在数据目录里（只有本用户可读）：重启后已经发出去的地址照样有效。"""
+        p = self.root / ".url_secret"
+        if not p.is_file():
+            import secrets
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(secrets.token_bytes(32))
+        return p.read_bytes()
 
     def _own(self, blob: BlobRecord) -> Path:
         return self.root / "blobs" / blob.blob_id

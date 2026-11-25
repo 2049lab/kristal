@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
+import secrets
 import threading
+import time
 from collections import defaultdict
 from typing import Any, Sequence
 
@@ -173,23 +176,41 @@ class MemoryBlobRepo:
 
 
 class MemoryBlobStorage:
-    """mock OSS：文件内容放在进程内存里，上传、下载地址指向本服务的 /mock-oss/{blob_id}。
+    """进程内的文件存储（单测、内存模式）：内容放在进程内存里，上传、下载地址指向本服务的 /files/{blob_id}。
+    地址和 S3 的预签名地址一样带过期时间和签名（HMAC，密钥只在服务端），拿到 blob_id 也不能直接读写。
     external 是“调用方自己的对象”（key → 内容），给登记外部对象用；服务自己的前缀是 PREFIX。"""
 
     PREFIX = "kristal/"
+    UPLOAD_TTL, DOWNLOAD_TTL = 15 * 60, 60 * 60   # 和接口返回的 expires_at 一致
 
-    def __init__(self, public_base_url: str):
+    def __init__(self, public_base_url: str, secret: bytes | None = None):
         self.base = public_base_url.rstrip("/")
+        self._secret = secret or secrets.token_bytes(32)
         self._data: dict[str, bytes] = {}
         self.external: dict[str, bytes] = {}
         self._lock = threading.Lock()
 
+    def _sig(self, method: str, blob_id: str, expires: int) -> str:
+        return hmac.new(self._secret, f"{method}\n{blob_id}\n{expires}".encode(), hashlib.sha256).hexdigest()[:40]
+
+    def _signed(self, method: str, blob_id: str, ttl: int) -> str:
+        exp = int(time.time()) + ttl
+        return f"{self.base}/files/{blob_id}?expires={exp}&sig={self._sig(method, blob_id, exp)}"
+
+    def verify(self, method: str, blob_id: str, expires: str | None, sig: str | None) -> bool:
+        """上传、下载地址的签名对、没过期。"""
+        try:
+            exp = int(expires or "")
+        except ValueError:
+            return False
+        return exp >= time.time() and hmac.compare_digest(self._sig(method, blob_id, exp), sig or "")
+
     def upload_url(self, blob: BlobRecord) -> dict[str, Any]:
-        return {"method": "PUT", "url": f"{self.base}/mock-oss/{blob.blob_id}",
+        return {"method": "PUT", "url": self._signed("PUT", blob.blob_id, self.UPLOAD_TTL),
                 "headers": {"Content-Type": blob.mime_type}}
 
     def download_url(self, blob: BlobRecord) -> str:
-        return f"{self.base}/mock-oss/{blob.blob_id}"
+        return self._signed("GET", blob.blob_id, self.DOWNLOAD_TTL)
 
     def size_of(self, blob: BlobRecord) -> int | None:
         data = self.read(blob)

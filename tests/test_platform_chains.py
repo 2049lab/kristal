@@ -73,6 +73,9 @@ def test_blob_upload_register_and_errors(c):
                                               "name": "a.txt"}).json()
     assert b["status"] == "pending" and b["upload"]["method"] == "PUT"
     path = b["upload"]["url"].split("testserver", 1)[1]
+    assert "expires=" in path and "sig=" in path                                               # 地址带过期时间和签名
+    assert c.put(path.split("?")[0], content=data).status_code == 404                          # 不带签名不认
+    assert c.put(path[:-4] + "0000", content=data).status_code == 404                          # 签名不对不认
     assert c.post(f"/v1/blobs/{b['blob_id']}:complete", headers=REC).status_code in (400, 409, 422)  # 还没传
     assert c.put(path, content=b"wrong!").status_code == 200
     assert c.post(f"/v1/blobs/{b['blob_id']}:complete", headers=REC).status_code in (400, 409, 422)  # 内容对不上

@@ -111,13 +111,20 @@ class BlobAppService:
         return {**b.to_dict(), "download": {"url": self.ctx.blob_storage.download_url(b), "expires_at": _in(60)}}
 
     # ----- mock OSS（只在没配 OSS 时挂路由）-----
-    def oss_put(self, blob_id: str, body: bytes) -> None:
+    def _check_url(self, method: str, blob_id: str, expires: str | None, sig: str | None) -> None:
+        verify = getattr(self.ctx.blob_storage, "verify", None)
+        if verify is None or not verify(method, blob_id, expires, sig):
+            raise not_found("地址无效或已过期")
+
+    def oss_put(self, blob_id: str, body: bytes, expires: str | None = None, sig: str | None = None) -> None:
+        self._check_url("PUT", blob_id, expires, sig)
         b = self.ctx.blobs.get(blob_id)
         if b is None or b.status != "pending":
             raise not_found("上传地址无效")
         self.ctx.blob_storage.write(b, body)
 
-    def oss_get(self, blob_id: str) -> tuple[bytes, str]:
+    def oss_get(self, blob_id: str, expires: str | None = None, sig: str | None = None) -> tuple[bytes, str]:
+        self._check_url("GET", blob_id, expires, sig)
         b = self.ctx.blobs.get(blob_id)
         data = self.ctx.blob_storage.read(b) if b and b.status == "ready" else None
         if data is None:

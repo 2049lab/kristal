@@ -31,16 +31,17 @@ def get_blob(blob_id: str, access: Access = Depends(access_query), c: Caller = C
     return s.blobs.get(c, blob_id, access)
 
 
-oss = APIRouter(tags=["mock OSS"], include_in_schema=True)
+oss = APIRouter(tags=["文件存储"], include_in_schema=True)
 
 
-@oss.put("/mock-oss/{blob_id}", status_code=200, summary="（mock）上传文件内容")
-async def oss_put(blob_id: str, request: Request, s: Services = ServicesDep):
-    s.blobs.oss_put(blob_id, await request.body())
+@oss.put("/files/{blob_id}", status_code=200, summary="上传文件内容（没配 S3 时；地址由申请上传返回，带签名）")
+async def oss_put(blob_id: str, request: Request, expires: str | None = None, sig: str | None = None,
+                  s: Services = ServicesDep):
+    s.blobs.oss_put(blob_id, await request.body(), expires, sig)
     return Response(status_code=200)
 
 
-@oss.get("/mock-oss/{blob_id}", summary="（mock）下载文件内容")
-def oss_get(blob_id: str, s: Services = ServicesDep):
-    data, mime = s.blobs.oss_get(blob_id)
+@oss.get("/files/{blob_id}", summary="下载文件内容（没配 S3 时；地址由读文件信息返回，带签名）")
+def oss_get(blob_id: str, expires: str | None = None, sig: str | None = None, s: Services = ServicesDep):
+    data, mime = s.blobs.oss_get(blob_id, expires, sig)
     return Response(content=data, media_type=mime)
