@@ -222,3 +222,66 @@ def test_deadlock_retry_redoes_only_deadlocks(monkeypatch):
     with pytest.raises(Deadlock):
         other()
     assert len(calls) == 1                          # 别的错误不重试
+
+
+# ---------------------------------------------------------------- 向量、精排的 HTTP 客户端
+
+def _ep():
+    return Endpoint(base_url="http://emb/v1", api_key="k", max_retries=1, timeout_seconds=5)
+
+
+def test_embedder_batches_orders_and_checks_dimensions(monkeypatch):
+    from kristal.infrastructure.llm.retrieval import OpenAIEmbedder
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    seen = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        seen.append(body)
+        rows = [{"index": i, "embedding": [float(i)] * 4} for i in range(len(body["input"]))][::-1]  # 乱序返回
+        return httpx.Response(200, json={"data": rows})
+
+    e = OpenAIEmbedder(_ep(), "m", 4, query_instruct="find memories", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    out = e.embed([f"t{i}" for i in range(20)])
+    assert len(out) == 20 and [len(b["input"]) for b in seen] == [16, 4]          # 每批最多 16 段
+    assert out[0] == [0.0] * 4 and out[1] == [1.0] * 4                             # 按 index 排回原顺序
+    assert seen[0]["dimensions"] == 4 and seen[0]["model"] == "m"
+    e.embed(["我妈身体怎么样"], query=True)
+    assert seen[-1]["input"][0].startswith("Instruct: find memories\nQuery: ")      # 问题带任务说明
+    bad = OpenAIEmbedder(_ep(), "m", 8, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(GenerationError):
+        bad.embed(["x"])                                                            # 维度不对
+
+
+def test_reranker_formats_and_clamps_scores():
+    from kristal.infrastructure.llm.retrieval import HttpReranker
+    seen = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        seen.append(body)
+        return httpx.Response(200, json={"results": [{"index": 1, "relevance_score": 1.7},
+                                                     {"index": 0, "relevance_score": -0.2}]})
+
+    cli = httpx.Client(transport=httpx.MockTransport(handler))
+    assert HttpReranker(_ep(), "r", client=cli).score("q", ["a", "b"]) == [0.0, 1.0]
+    assert seen[-1]["documents"] == ["a", "b"] and seen[-1]["top_n"] == 2
+    HttpReranker(_ep(), "r", instruct="judge", client=cli, format="objects").score("q", ["a", "b"])
+    assert seen[-1]["documents"] == [{"id": "0", "text": "a"}, {"id": "1", "text": "b"}]
+    assert seen[-1]["instruct"] == "judge" and seen[-1]["return_documents"] is False
+    assert HttpReranker(_ep(), "r", client=cli).score("q", []) == []
+
+
+def test_build_retrieval_clients_from_config():
+    from kristal.infrastructure.llm.retrieval import RetrievalConfigError, build_embedder, build_reranker
+    secret = {"KEY": "sk"}.get
+    raw = {"embedding": {"base_url": "http://x/v1", "api_key_env": "KEY", "model": "text-embedding-3-small",
+                         "dimensions": 512},
+           "rerank": {"base_url": "http://x/v1", "api_key_env": "KEY", "model": "rerank-v1", "format": "objects"}}
+    emb, rr = build_embedder(raw, secret), build_reranker(raw, secret)
+    assert emb.dim == 512 and emb.model == "text-embedding-3-small" and rr.format == "objects"
+    assert build_embedder({}, secret) is None and build_reranker({}, secret) is None      # 没配：不走语义检索 / 精排
+    with pytest.raises(RetrievalConfigError):
+        build_embedder({"embedding": {**raw["embedding"], "dim": 8}}, secret)              # 写错字段名：启动即报错
+    with pytest.raises((RetrievalConfigError, ValueError)):
+        build_embedder({"embedding": {**raw["embedding"], "api_key_env": "MISSING"}}, secret)   # 密钥没配

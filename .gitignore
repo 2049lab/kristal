@@ -11,3 +11,6 @@ logs/
 .pytest_cache/
 local/
 kristal.toml
+.coverage
+.coverage.*
+htmlcov/
