@@ -1,0 +1,14 @@
+{
+  "recipe": "default",
+  "memory_types": [
+    "life_timeline"
+  ],
+  "time_range": {
+    "from": "2026-11-04T00:00:00+08:00",
+    "to": "2026-11-11T00:00:00+08:00"
+  },
+  "access": {
+    "session_id": "chat-20261111-01",
+    "purpose": "回答前带上用户最近的经历"
+  }
+}

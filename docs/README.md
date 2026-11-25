@@ -21,4 +21,4 @@
 | [observability.md](internals/observability.md) | logs, trace IDs, LLM call tracing |
 | [testing.md](internals/testing.md) | tests, storage variants, flow check, load tests |
 
-`design/` holds proposals; it is not a basis for implementation (see [AGENTS.md](../AGENTS.md#2-documentation)).
+Proposals under discussion go into `design/`; they are not a basis for implementation (see [AGENTS.md](../AGENTS.md#2-documentation)).

@@ -1,0 +1,30 @@
+{
+  "changes": [
+    {
+      "seq": 10232,
+      "type": "item.created",
+      "at": "2026-11-10T11:20:00+08:00",
+      "user_id": "u_1001",
+      "item_id": "itm_31",
+      "version": 1
+    },
+    {
+      "seq": 10233,
+      "type": "processing.completed",
+      "at": "2026-11-10T11:31:00+08:00",
+      "user_id": "u_1001",
+      "item_id": "itm_31",
+      "version": 1,
+      "stage": "segmenting"
+    },
+    {
+      "seq": 10234,
+      "type": "memory.updated",
+      "at": "2026-11-10T11:32:00+08:00",
+      "user_id": "u_1001",
+      "memory_id": "mem_20",
+      "memory_type": "life_timeline"
+    }
+  ],
+  "next_cursor": "c_10235"
+}

@@ -48,14 +48,15 @@ with Kristal() as k:                                   # data lives in ~/.krista
         {"role": "assistant", "content": "Are the two open bugs fixed by then?"},
         {"role": "user", "content": "Yes, by Thursday. I'll write the release notes."},
     ], user_id="alice")
-    k.flush()                                          # wait for background processing
+    k.flush()                                          # wait until the day's narrative is readable
 
     print(k.memories("alice")["memories"][0]["content"])      # the day's narrative
     ctx = k.context("alice", "What did Alice decide about the release?")
     print(k.trace("alice", ctx["sections"][0]["memories"][0]["memory_id"])["items"])  # memory → evidence
 ```
 
-Methods return plain data and raise `KristalError` with the same error codes as the HTTP API. Use
+`flush()` returns once what you wrote can be read (the day narratives); event stories, month and year rollups and
+profiles keep running in the background, and `flush(full=True)` waits for them too. Methods return plain data and raise `KristalError` with the same error codes as the HTTP API. Use
 `k.app("glasses")` to write and read as another app: several apps feed the same user, and each app's data stays
 under its own visibility and authorization rules.
 

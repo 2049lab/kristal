@@ -1,0 +1,100 @@
+{
+  "schema_version": "1.0",
+  "kind": "conversation",
+  "kind_version": "1",
+  "subtype": "agent.session",
+  "external_id": "claude-code-f9431ed6",
+  "source": {
+    "origin": "claude_code",
+    "device_id": "mac-01"
+  },
+  "occurred_at": "2026-11-05T11:13:40+08:00",
+  "visibility": "app",
+  "context": {
+    "description": "用户在本机用 Claude Code 开发项目的会话",
+    "focus": [
+      "技术决策",
+      "用户纠正 agent 的地方"
+    ]
+  },
+  "payload": {
+    "title": "修复登录页报错",
+    "context_info": {
+      "cwd": "/Users/demo/projects/web",
+      "git_branch": "fix/login"
+    },
+    "messages": [
+      {
+        "id": "m1",
+        "role": "user",
+        "message_type": "prompt",
+        "at": "2026-11-05T11:13:40+08:00",
+        "content": [
+          {
+            "type": "text",
+            "text": "这张截图里的报错帮我看下"
+          },
+          {
+            "type": "image",
+            "ref": {
+              "blob_id": "blob_img_1"
+            },
+            "mime_type": "image/png",
+            "name": "[Image #1]"
+          }
+        ]
+      },
+      {
+        "id": "m2",
+        "role": "assistant",
+        "message_type": "answer",
+        "at": "2026-11-05T11:13:52+08:00",
+        "thinking": "先看报错发生在哪个文件",
+        "content": [
+          {
+            "type": "text",
+            "text": "报错是 helper 未定义，我先找一下引用。"
+          }
+        ],
+        "tool_calls": [
+          {
+            "id": "toolu_01",
+            "name": "Grep",
+            "input": {
+              "pattern": "helper"
+            },
+            "output": "src/login.ts:12: helper()",
+            "status": "ok"
+          },
+          {
+            "id": "toolu_02",
+            "name": "Agent",
+            "input": {
+              "prompt": "检查其他页面是否有相同问题"
+            },
+            "output": "已在后台启动",
+            "status": "ok",
+            "async_output": {
+              "status": "completed",
+              "text": "其他页面没有相同问题",
+              "at": "2026-11-05T11:15:00+08:00"
+            }
+          }
+        ]
+      },
+      {
+        "id": "m3",
+        "role": "user",
+        "message_type": "prompt",
+        "at": "2026-11-05T11:16:10+08:00",
+        "visibility": "session",
+        "content": [
+          {
+            "type": "text",
+            "text": "测试账号的手机号是 138****0000，用它再试一次"
+          }
+        ]
+      }
+    ]
+  }
+}

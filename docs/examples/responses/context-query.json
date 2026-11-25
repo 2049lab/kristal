@@ -1,0 +1,112 @@
+{
+  "recipe": "default",
+  "sections": [
+    {
+      "memory_type": "life_timeline",
+      "complete": false,
+      "memories": [
+        {
+          "memory_id": "mem_20",
+          "memory_type": "life_timeline",
+          "version": 2,
+          "content": "上午和张三开周会，定下了混合检索的方案，你答应下周给出对比结论；晚上在家整理了旅行计划。",
+          "content_template": "上午和 {{p_3}} 开周会，定下了混合检索的方案，{{p_1}} 答应下周给出对比结论；晚上在家整理了旅行计划。",
+          "data": {
+            "level": "day",
+            "period": "2026-11-10",
+            "title": "定下方向的一天",
+            "mood": "忙碌里带着笃定",
+            "themes": [
+              "职业上的自我证明"
+            ],
+            "moments": [
+              {
+                "text": "散会时张三说了句“这次靠你了”",
+                "segment_ids": [
+                  "seg_7"
+                ]
+              }
+            ],
+            "heat": 0.72,
+            "highlights": [
+              {
+                "segment_id": "seg_7",
+                "title": "周会定下检索方案"
+              }
+            ]
+          },
+          "time_range": [
+            "2026-11-10T10:00:00+08:00",
+            "2026-11-10T21:30:00+08:00"
+          ],
+          "mentions": [
+            {
+              "person_id": "p_3",
+              "name": "张三",
+              "confirmed": true
+            },
+            {
+              "person_id": "p_1",
+              "name": "你",
+              "confirmed": true
+            }
+          ],
+          "identity_confirmed": true,
+          "sources": [
+            {
+              "segment_id": "seg_7",
+              "title": "周会定下检索方案",
+              "time_range": [
+                "2026-11-10T10:00:00+08:00",
+                "2026-11-10T10:15:00+08:00"
+              ],
+              "items": [
+                {
+                  "item_id": "itm_31",
+                  "item_version": 1,
+                  "owner_app_id": "glasses",
+                  "owner_app_name": "眼镜",
+                  "locator": {
+                    "time_ms": [
+                      0,
+                      900000
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "sources_total": 3,
+          "visibility": "app",
+          "created_at": "2026-11-10T11:00:00+08:00",
+          "updated_at": "2026-11-10T22:00:00+08:00"
+        }
+      ]
+    }
+  ],
+  "generated_at": "2026-11-11T09:00:00+08:00",
+  "complete": false,
+  "withheld": [
+    {
+      "kind": "event",
+      "subtype": "health.blood_pressure",
+      "owner_app_id": "watch",
+      "owner_app_name": "手表",
+      "count": 3,
+      "by_visibility": {
+        "once": 3
+      },
+      "time_range": [
+        "2026-11-09T15:00:00+08:00",
+        "2026-11-10T06:00:00+08:00"
+      ],
+      "items": [
+        {
+          "item_id": "itm_610",
+          "occurred_at": "2026-11-10T06:00:00+08:00"
+        }
+      ],
+      "ticket": "tk_31"
+    }
+  ]
+}

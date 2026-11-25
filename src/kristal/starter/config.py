@@ -1,4 +1,4 @@
-"""配置（docs/design/2026-11-25-migration-plan.md §6.8）：同一套字段，按先后取第一个给了值的来源——
+"""配置（docs/internals/infrastructure.md、README · Configuration）：同一套字段，按先后取第一个给了值的来源——
 构造参数（库调用时传入）> 环境变量 KRISTAL_*（也读 .env）> 主配置文件 kristal.toml > 默认值。不在代码里写密钥。
 
 主配置文件：KRISTAL_CONFIG 指定的路径，否则当前目录的 kristal.toml（没有就不读）。顶层的键就是下面的字段名（小写、不带前缀）；

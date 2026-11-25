@@ -1,4 +1,4 @@
-"""库形态的入口（docs/design/2026-11-25-migration-plan.md §8.1）：`from kristal import Kristal`。
+"""库形态的入口（README · Quickstart）：`from kristal import Kristal`。
 
 和 HTTP 服务是同一套运行时（starter/runtime.build_runtime）、同一套应用服务，只是不经过网络：
 - 方法直接返回数据（HTTP 的 data 部分），出错抛 KristalError（错误码和 HTTP 一致）；

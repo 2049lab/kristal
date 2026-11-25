@@ -1,4 +1,4 @@
-"""HTTP 客户端（docs/design/2026-11-25-migration-plan.md §8.2）：`from kristal import KristalClient`。
+"""HTTP 客户端（README · Quickstart: as a service）：`from kristal import KristalClient`。
 
 方法名和库形态（Kristal）一致，调的是 HTTP 接口；只依赖 httpx。每个请求用 AK/SK 签名（docs/api.md §1.1），
 所以服务端是 strict 模式也能用。返回 HTTP 响应的 data 部分；出错抛 KristalError（错误码、HTTP 状态和服务端一致）。

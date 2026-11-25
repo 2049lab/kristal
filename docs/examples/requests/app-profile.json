@@ -1,0 +1,62 @@
+{
+  "context": {
+    "background": "Mac 上的个人助理，帮用户管理工作和个人事务",
+    "focus": [
+      "用户在做的项目",
+      "反复出现的习惯和偏好"
+    ],
+    "ignore": [
+      "系统弹窗和广告内容"
+    ],
+    "glossary": {
+      "A 项目": "用户正在负责的主线项目"
+    },
+    "language": "zh-CN"
+  },
+  "types": {
+    "media/screen.screenshot": {
+      "context": {
+        "description": "每 30 秒一张的屏幕截图",
+        "ignore": [
+          "锁屏画面"
+        ]
+      },
+      "default_visibility": "app"
+    },
+    "conversation/agent.session": {
+      "context": {
+        "focus": [
+          "技术决策",
+          "用户纠正 agent 的地方"
+        ]
+      }
+    }
+  },
+  "context_recipes": {
+    "default": {
+      "types": {
+        "life_timeline": {
+          "limit": 7,
+          "params": {
+            "levels": ["day"],
+            "lookback_days": 7
+          }
+        }
+      }
+    },
+    "daily_letter": {
+      "description": "人生来信：回顾最近一个月和今年",
+      "memory_types": ["life_timeline"],
+      "types": {
+        "life_timeline": {
+          "limit": 13,
+          "params": {
+            "levels": ["month", "year"],
+            "lookback_days": 365
+          }
+        }
+      },
+      "include_segments": true
+    }
+  }
+}

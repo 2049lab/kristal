@@ -1,0 +1,39 @@
+{
+  "defaults": {
+    "schema_version": "1.0",
+    "kind": "event",
+    "kind_version": "1",
+    "subtype": "health.heart_rate",
+    "source": {
+      "origin": "apple_watch",
+      "device_id": "sha256-3f9a1c0e"
+    },
+    "visibility": "app"
+  },
+  "items": [
+    {
+      "external_id": "hr-20261105-0800",
+      "occurred_at": "2026-11-05T16:00:00+08:00",
+      "payload": {
+        "value": 72,
+        "unit": "bpm"
+      }
+    },
+    {
+      "external_id": "hr-20261105-0801",
+      "occurred_at": "2026-11-05T16:01:00+08:00",
+      "payload": {
+        "value": 75,
+        "unit": "bpm"
+      }
+    },
+    {
+      "external_id": "hr-20261105-0802",
+      "occurred_at": "2026-11-05T16:02:00+08:00",
+      "payload": {
+        "value": 74,
+        "unit": "bpm"
+      }
+    }
+  ]
+}

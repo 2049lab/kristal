@@ -287,7 +287,7 @@ cp .env.template .env                                     # optional; kristal.to
 - One commit does one thing. **Commit messages, PR titles and descriptions are in English**: an imperative summary line
   (≤ 72 characters), a blank line, then *why* the change was made.
 - Protocol changes and the matching code change belong in the same pull request.
-- Maintainer commits are authored as `林动 <lindong2@xiaohongshu.com>`; do not rewrite authorship.
+- Commit with your own identity; never rewrite other people's authorship.
 - Never commit `.env`, logs, secrets, real user data, `.DS_Store` or `__pycache__`. Never force-push `main`.
 - Do not push to the shared remote or change repository visibility without maintainer approval.
 

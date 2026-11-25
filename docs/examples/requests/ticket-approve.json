@@ -1,0 +1,16 @@
+{
+  "level": "app",
+  "grants": [
+    {
+      "ticket": "tk_1",
+      "item_ids": [
+        "itm_1",
+        "itm_3"
+      ]
+    },
+    {
+      "ticket": "tk_2",
+      "all": true
+    }
+  ]
+}

@@ -1,0 +1,152 @@
+{
+  "item": {
+    "item_id": "itm_1",
+    "owner_app_id": "macos-assistant",
+    "owner_app_name": "Mac 助理",
+    "version": 4,
+    "schema_version": "1.0",
+    "kind": "conversation",
+    "kind_version": "1",
+    "subtype": "agent.session",
+    "external_id": "claude-code-f9431ed6",
+    "source": {
+      "origin": "claude_code",
+      "device_id": "mac-01"
+    },
+    "occurred_at": "2026-11-05T11:13:40+08:00",
+    "visibility": "app",
+    "context": {
+      "description": "用户在本机用 Claude Code 开发项目的会话",
+      "focus": [
+        "技术决策",
+        "用户纠正 agent 的地方"
+      ]
+    },
+    "payload": {
+      "title": "修复登录页报错",
+      "context_info": {
+        "cwd": "/Users/demo/projects/web",
+        "git_branch": "fix/login"
+      },
+      "messages": [
+        {
+          "id": "m1",
+          "role": "user",
+          "message_type": "prompt",
+          "at": "2026-11-05T11:13:40+08:00",
+          "content": [
+            {
+              "type": "text",
+              "text": "这张截图里的报错帮我看下"
+            },
+            {
+              "type": "image",
+              "ref": {
+                "blob_id": "blob_img_1"
+              },
+              "mime_type": "image/png",
+              "name": "[Image #1]"
+            }
+          ]
+        },
+        {
+          "id": "m2",
+          "role": "assistant",
+          "message_type": "answer",
+          "at": "2026-11-05T11:13:52+08:00",
+          "thinking": "先看报错发生在哪个文件",
+          "content": [
+            {
+              "type": "text",
+              "text": "报错是 helper 未定义，我先找一下引用。"
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "toolu_01",
+              "name": "Grep",
+              "input": {
+                "pattern": "helper"
+              },
+              "output": "src/login.ts:12: helper()",
+              "status": "ok"
+            },
+            {
+              "id": "toolu_02",
+              "name": "Agent",
+              "input": {
+                "prompt": "检查其他页面是否有相同问题"
+              },
+              "output": "已在后台启动",
+              "status": "ok",
+              "async_output": {
+                "status": "completed",
+                "text": "其他页面没有相同问题",
+                "at": "2026-11-05T11:15:00+08:00"
+              }
+            }
+          ]
+        },
+        {
+          "id": "m3",
+          "role": "user",
+          "at": "2026-11-05T11:16:10+08:00",
+          "content": [],
+          "withheld": true,
+          "ticket": "tk_2"
+        }
+      ]
+    },
+    "visibility_source": "declared",
+    "created_at": "2026-11-05T11:13:40+08:00",
+    "updated_at": "2026-11-05T11:16:10+08:00",
+    "thread_id": "claude-code-f9431ed6",
+    "processing": {
+      "segmenting": "skipped"
+    },
+    "attributions": [
+      {
+        "locator": {
+          "message_id": "m1"
+        },
+        "role": "speaker",
+        "person_id": "p_1",
+        "name": "我",
+        "source": "user"
+      },
+      {
+        "locator": {
+          "message_id": "m2"
+        },
+        "role": "speaker",
+        "person_id": "p_2",
+        "name": "Claude Code",
+        "source": "imported"
+      }
+    ]
+  },
+  "complete": false,
+  "withheld": [
+    {
+      "kind": "conversation",
+      "subtype": "agent.session",
+      "owner_app_id": "macos-assistant",
+      "owner_app_name": "Mac 助理",
+      "count": 1,
+      "by_visibility": {
+        "session": 1
+      },
+      "time_range": [
+        "2026-11-05T11:13:40+08:00",
+        "2026-11-05T11:13:40+08:00"
+      ],
+      "items": [
+        {
+          "item_id": "itm_1",
+          "occurred_at": "2026-11-05T11:13:40+08:00"
+        }
+      ],
+      "ticket": "tk_2"
+    }
+  ]
+}

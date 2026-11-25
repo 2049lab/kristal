@@ -1,0 +1,9 @@
+{
+  "owner_app_id": "watch",
+  "target": {
+    "scope": "event/health.*"
+  },
+  "grantee_app_id": "macos-assistant",
+  "level": "app",
+  "reason": "用户在设置页允许 Mac 助理读取手表的健康数据"
+}

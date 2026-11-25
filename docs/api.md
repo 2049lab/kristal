@@ -2650,7 +2650,7 @@ GET /v1/audit?from=2026-11-05T08:00:00+08:00&resource_id=itm_8
 {
   "records": [{
     "audit_id": "aud_1", "at": "2026-11-05T17:40:00+08:00",
-    "account_domain": "xhs-main", "user_id": "u1",
+    "account_domain": "home", "user_id": "u1",
     "actor_app_id": "macos-assistant", "actor_app_name": "Mac 助理",
     "action": "items.get", "purpose": "查看记忆“用户近期睡眠不好”的出处", "session_id": "s1",
     "decision": "allow", "permission_ids": ["perm_1"], "resources": ["itm_8"]
@@ -2689,7 +2689,7 @@ GET /v1/audit?from=2026-11-05T08:00:00+08:00&resource_id=itm_8
   "app_id": "macos-assistant",
   "name": "Mac 助理",
   "owner": "owner@example.com",
-  "account_domain": "xhs-main",
+  "account_domain": "home",
   "read_scopes": ["event/health.*", "document/*"],
   "trust": "first_party"
 }
@@ -2705,7 +2705,7 @@ GET /v1/audit?from=2026-11-05T08:00:00+08:00&resource_id=itm_8
 ```json
 {
   "app_id": "macos-assistant", "name": "Mac 助理", "owner": "owner@example.com",
-  "account_domain": "xhs-main", "read_scopes": ["event/health.*", "document/*"],
+  "account_domain": "home", "read_scopes": ["event/health.*", "document/*"],
   "trust": "first_party", "status": "active",
   "ak": "ak_7d1e…", "sk": "sk_只显示一次…"
 }
@@ -2754,7 +2754,7 @@ GET /v1/audit?from=2026-11-05T08:00:00+08:00&resource_id=itm_8
 
 ```json
 {
-  "apps": [{ "app_id": "watch", "name": "手表", "owner": "owner@example.com", "account_domain": "xhs-main", "read_scopes": [], "trust": "first_party", "status": "active" }],
+  "apps": [{ "app_id": "watch", "name": "手表", "owner": "owner@example.com", "account_domain": "home", "read_scopes": [], "trust": "first_party", "status": "active" }],
   "next_cursor": null
 }
 ```
@@ -2778,7 +2778,7 @@ GET /v1/audit?from=2026-11-05T08:00:00+08:00&resource_id=itm_8
 
 ```json
 {
-  "app_id": "watch", "name": "手表", "owner": "owner@example.com", "account_domain": "xhs-main",
+  "app_id": "watch", "name": "手表", "owner": "owner@example.com", "account_domain": "home",
   "read_scopes": [], "trust": "first_party", "status": "active",
   "keys": [{ "ak": "ak_7d1e…", "status": "active", "created_at": "2026-11-01T08:00:00+08:00" }]
 }
@@ -2822,7 +2822,7 @@ GET /v1/audit?from=2026-11-05T08:00:00+08:00&resource_id=itm_8
 | `user_id` | `string` | 是 | 用户 ID |
 
 ```json
-{ "account_domain": "xhs-main", "user_id": "u1" }
+{ "account_domain": "home", "user_id": "u1" }
 ```
 
 **响应**：202。

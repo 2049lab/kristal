@@ -1,0 +1,77 @@
+{
+  "version": "1",
+  "schema": {
+    "type": "object",
+    "required": [
+      "highlights",
+      "status"
+    ],
+    "properties": {
+      "article": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "author": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "highlights": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "score": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            }
+          }
+        }
+      },
+      "status": {
+        "enum": [
+          "todo",
+          "done"
+        ]
+      },
+      "internal_id": {
+        "type": "string"
+      }
+    }
+  },
+  "context": {
+    "description": "用户阅读时划线并写下的笔记",
+    "fields": {
+      "article.author.name": "文章作者",
+      "highlights[].text": "用户划线的原文",
+      "highlights[].score": "这条划线的重要程度，1-5，5 最高",
+      "status": {
+        "description": "阅读状态",
+        "enum": {
+          "todo": "想读",
+          "done": "读完"
+        }
+      }
+    }
+  },
+  "memory_fields": [
+    "article",
+    "highlights[].text",
+    "highlights[].score",
+    "status"
+  ]
+}

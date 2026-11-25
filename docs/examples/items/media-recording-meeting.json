@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0",
+  "kind": "media",
+  "kind_version": "1",
+  "subtype": "recording.meeting",
+  "external_id": "rec-20261105-01",
+  "thread_id": "rec-20261105",
+  "source": {
+    "origin": "glasses",
+    "device_id": "glasses-01"
+  },
+  "occurred_at": "2026-11-05T10:00:00+08:00",
+  "visibility": "app",
+  "context": {
+    "description": "项目周会录音",
+    "glossary": {
+      "A 项目": "用户正在负责的主线项目"
+    }
+  },
+  "metadata": {
+    "meeting_title": "项目周会"
+  },
+  "payload": {
+    "media_type": "audio",
+    "ref": {
+      "blob_id": "blob_123"
+    },
+    "mime_type": "audio/mp4",
+    "duration_ms": 1800000,
+    "participants": [
+      {
+        "id": "s1",
+        "name": "张三",
+        "person_id": "p_3",
+        "role": "participant",
+        "title": "主持人"
+      },
+      {
+        "id": "s2",
+        "name": "用户本人",
+        "person_id": "p_1",
+        "role": "user"
+      }
+    ],
+    "transcript": {
+      "text": "这周先把检索方案定下来。我倾向混合检索，下周给结论。",
+      "language": "zh",
+      "source": "asr",
+      "segments": [
+        {
+          "time_ms": [
+            5000,
+            9000
+          ],
+          "sender": {
+            "id": "s1"
+          },
+          "role": "participant",
+          "text": "这周先把检索方案定下来。"
+        },
+        {
+          "time_ms": [
+            12000,
+            18000
+          ],
+          "sender": {
+            "id": "s2"
+          },
+          "role": "user",
+          "text": "我倾向混合检索，下周给结论。"
+        }
+      ]
+    }
+  }
+}
