@@ -11,12 +11,31 @@ from kristal.domain.models import BlobRecord
 from kristal.infrastructure.memory.capture import MemoryBlobStorage
 
 
+class _ExternalDir:
+    """“调用方自己的对象”放在 {目录}/external/ 下：mock 数据加载时往里写演示用的对象（和内存 mock 的 external 同一个用法）。"""
+
+    def __init__(self, owner: "LocalBlobStorage"):
+        self.owner = owner
+
+    def __setitem__(self, key: str, data: bytes) -> None:
+        p = self.owner._external(key)
+        if p is None:
+            raise ValueError(f"对象 key 不合法：{key!r}")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+
+    def get(self, key: str, default: bytes | None = None) -> bytes | None:
+        p = self.owner._external(key)
+        return p.read_bytes() if p is not None and p.is_file() else default
+
+
 class LocalBlobStorage(MemoryBlobStorage):
     def __init__(self, root: str | Path, public_base_url: str):
         super().__init__(public_base_url)
         self.root = Path(root).expanduser()
         (self.root / "blobs").mkdir(parents=True, exist_ok=True)
         (self.root / "external").mkdir(parents=True, exist_ok=True)
+        self.external = _ExternalDir(self)  # type: ignore[assignment]
 
     def _own(self, blob: BlobRecord) -> Path:
         return self.root / "blobs" / blob.blob_id

@@ -97,10 +97,48 @@ def default_registries(generator, segmentation=None, debounce_seconds: float | N
             MemoryModelRegistry([LifeTimelineModel(debounce_seconds, assign_delay, event_debounce, story_debounce)]))
 
 
+def sql_context(db, public_base_url: str, *, blob_storage=None, tickets=None, tokens=None, nonces=None,
+                binding_cache=None) -> AppContext:
+    """数据库（SQLite / MySQL）上的应用上下文。令牌、票据、nonce 默认也放数据库（单机）；多实例时组合根传 Redis 的进来。
+    文件存储不给时用内存 mock（单测）。"""
+    from kristal.infrastructure.ids import RandomIds
+    from kristal.infrastructure.memory.capture import MemoryBlobStorage
+    from kristal.infrastructure.storage.mysql.capture import MySQLBlobRepo, MySQLDeletionRepo, MySQLItemRepo
+    from kristal.infrastructure.storage.mysql.graph import MySQLPersonRepo
+    from kristal.infrastructure.storage.mysql.platform import (MySQLAppRepo, MySQLAuditRepo, MySQLChangeRepo,
+                                                               MySQLDefinitionRepo, MySQLPermissionRepo,
+                                                               MySQLProfileRepo)
+    from kristal.infrastructure.storage.mysql.standalone import SqlNonceRepo, SqlTicketRepo, SqlTokenRepo
+
+    from .graph.support import attach_people
+    base = public_base_url.rstrip("/")
+    ctx = AppContext(apps=MySQLAppRepo(db), profiles=MySQLProfileRepo(db), types=MySQLDefinitionRepo(db, "type"),
+                     origins=MySQLDefinitionRepo(db, "origin"), items=MySQLItemRepo(db), blobs=MySQLBlobRepo(db),
+                     blob_storage=blob_storage or MemoryBlobStorage(base), deletions=MySQLDeletionRepo(db),
+                     permissions=MySQLPermissionRepo(db), tickets=tickets or SqlTicketRepo(db),
+                     tokens=tokens or SqlTokenRepo(db), nonces=nonces or SqlNonceRepo(db),
+                     changes=MySQLChangeRepo(db), audits=MySQLAuditRepo(db), ids=RandomIds(), public_base_url=base)
+    attach_people(ctx, MySQLPersonRepo(db), binding_cache)
+    return ctx
+
+
+def sql_repos(db):
+    """观察层、记忆层的数据库仓储，名字和 PipelineRuntime 的读侧一致。"""
+    from types import SimpleNamespace
+
+    from kristal.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
+    from kristal.infrastructure.storage.mysql.pipeline import (MySQLCursorRepo, MySQLDirtyRepo, MySQLLabelRepo,
+                                                               MySQLMemoryRepo, MySQLObservationRepo, MySQLSegmentRepo)
+    return SimpleNamespace(observations=MySQLObservationRepo(db), segments=MySQLSegmentRepo(db),
+                           labels=MySQLLabelRepo(db), cursors=MySQLCursorRepo(db), dirty=MySQLDirtyRepo(db),
+                           memories=MySQLMemoryRepo(db), life_events=MySQLLifeEventRepo(db))
+
+
 def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None, debounce_seconds=None,
                     directory=None, assign_delay: float | None = None, event_debounce: float | None = None,
-                    story_debounce: float | None = None):
-    """生产链路的内存运行时：仓储、去重、锁、计数都在进程内；queue 是 LocalTaskQueue。"""
+                    story_debounce: float | None = None, repos=None):
+    """生产链路（单测、本地联调）：去重、锁、计数都在进程内；queue 是 LocalTaskQueue。
+    repos 不给时观察层、记忆层的仓储也在进程内；给了（sql_repos）就用数据库的。"""
     from kristal.infrastructure.memory.pipeline import (MemoryCounter, MemoryCursorRepo, MemoryDedup,
                                                            MemoryDirtyRepo, MemoryLabelRepo, MemoryLocker,
                                                            MemoryMemoryRepo, MemoryObservationRepo, MemorySegmentRepo)
@@ -109,14 +147,19 @@ def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None,
 
     from .pipeline.runtime import PipelineRuntime
     from .pipeline.tasks import Dispatcher
-    observations = MemoryObservationRepo()
-    segments = MemorySegmentRepo(observations, ctx.items)
+    if repos is None:
+        from types import SimpleNamespace
+        observations = MemoryObservationRepo()
+        segments = MemorySegmentRepo(observations, ctx.items)
+        repos = SimpleNamespace(observations=observations, segments=segments, labels=MemoryLabelRepo(),
+                                cursors=MemoryCursorRepo(), dirty=MemoryDirtyRepo(),
+                                memories=MemoryMemoryRepo(segments, ctx.items), life_events=MemoryLifeEventRepo())
     profiles, models = default_registries(generator, segmentation, debounce_seconds, assign_delay, event_debounce,
                                           story_debounce)
     dispatcher = Dispatcher(queue, MemoryDedup(), MemoryLocker(), MemoryCounter())
-    rt = PipelineRuntime(ctx, observations, segments, MemoryLabelRepo(), MemoryCursorRepo(), MemoryDirtyRepo(),
-                         MemoryMemoryRepo(segments, ctx.items), dispatcher, clock, profiles, models, generator,
-                         directory or ctx.people, life_events=MemoryLifeEventRepo())
+    rt = PipelineRuntime(ctx, repos.observations, repos.segments, repos.labels, repos.cursors, repos.dirty,
+                         repos.memories, dispatcher, clock, profiles, models, generator,
+                         directory or ctx.people, life_events=repos.life_events)
     from .graph.support import task_handlers
     rt.register_handlers(task_handlers(ctx))
     queue.bind(dispatcher.handle)
@@ -124,16 +167,24 @@ def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None,
 
 
 def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: bool = False, clock=None,
-                   queue=None, generator=None, recognition: bool = True, interpretation: bool = True,
+                   queue=None, generator=None, recognition: bool = True, interpretation: bool = True, db=None,
                    **pipeline_opts) -> Services:
-    """内存运行时：启动时加载 mock 数据。pipeline=True 时接上内存版生产链路（单测传 ManualClock 手动驱动）。
-    recognition / interpretation：身份比对、画像解读两项可选能力（单测默认都开）。"""
+    """单测、本地联调的运行时：启动时加载 mock 数据。pipeline=True 时接上生产链路（单测传 ManualClock 手动驱动）。
+    recognition / interpretation：身份比对、画像解读两项可选能力（单测默认都开）。
+    db：给了（建好表的 SQLite / MySQL）就把业务数据放在数据库里，否则都在进程内存。"""
     from kristal.infrastructure.llm.mock import MockGenerator
-    ctx = memory_context(public_base_url)
+    ctx = memory_context(public_base_url) if db is None else sql_context(db, public_base_url)
     if mock_data_dir is not None:
         load_seed(ctx, mock_data_dir)
     generator = generator or MockGenerator()
     ctx.retrieval = memory_retrieval(generator)
+    repos = None
+    if db is not None:
+        from kristal.infrastructure.storage.mysql.standalone import SqlVectorIndex
+        ctx.retrieval.vectors = SqlVectorIndex(db)
+        repos = sql_repos(db)
+        ctx.derived = [repos.memories, repos.dirty, repos.cursors, repos.labels, repos.segments, repos.observations,
+                       repos.life_events]
     if recognition:
         memory_recognition(ctx, generator)
     from .graph.support import attach_profiles
@@ -142,7 +193,7 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
     if pipeline:
         from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
         clock = clock or ManualClock()
-        rt = memory_pipeline(ctx, clock, queue or LocalTaskQueue(clock), generator, **pipeline_opts)
+        rt = memory_pipeline(ctx, clock, queue or LocalTaskQueue(clock), generator, repos=repos, **pipeline_opts)
         models = rt.models
     return assemble(ctx, models)
 

@@ -1,6 +1,7 @@
 """端到端：经过 HTTP、认证、切面和路由，按 docs/api.md §0 的主流程走一遍。"""
 
 import hashlib
+import os
 import json
 import re
 import time
@@ -38,7 +39,13 @@ def _unwrap(response):
     response._content = json.dumps(inner).encode()
 
 
+_SQLITE = os.environ.get("KRISTAL_TEST_STORAGE") == "sqlite"
+
+
 def make(tmp_path, raw=False, **kw):
+    if _SQLITE and "storage" not in kw:
+        # 同一套用例跑在 SQLite 上：每个服务一个新库，启动时写入 mock 数据（等同内存存储加载的初始数据）
+        kw.update(storage="sqlite", data_dir=tmp_path / f"data-{uuid.uuid4().hex[:8]}", seed_mock_data=True)
     s = Settings(log_dir=tmp_path / "logs", mock_data_dir=ROOT / "mock_data", public_base_url="http://testserver",
                  _env_file=None, **kw)
     # 测试里写协议路径 /v1/...，由 base_url 补上根路径（默认为空）
@@ -134,7 +141,8 @@ def test_base_path(tmp_path):
     page = root.get("/api/mem/playground").text
     assert '"/api/mem"' in page and "__BASE_PATH__" not in page
     assert all(p.startswith("/api/mem/") for p in root.get("/api/mem/openapi.json").json()["paths"])
-    assert root.post("/api/mem/mock/reset").status_code == 200
+    # 重置只在内存存储下提供；数据库存储下明确拒绝（409）
+    assert root.post("/api/mem/mock/reset").status_code == (409 if _SQLITE else 200)
 
     bare = make(tmp_path, raw=True)
     assert bare.get("/v1/items/itm_101", headers=AS).json()["code"] == 0
@@ -293,7 +301,7 @@ def test_recording_to_context_over_http(tmp_path):
     token = c.post("/v1/tokens", headers=REC, json={"scopes": ["items:read"]}).json()["token"]
     r = c.post("/v1/memories/life_timeline:list", headers={"Authorization": f"Bearer {token}"}, json={})
     assert r.status_code == 403
-    assert c.post("/mock/reset").status_code == 200
+    assert c.post("/mock/reset").status_code == (409 if _SQLITE else 200)
 
 
 def test_life_events_routes(client):

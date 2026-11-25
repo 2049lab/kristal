@@ -30,3 +30,36 @@ def sqlite_db():
     db = SQLite(path=os.path.join(tempfile.mkdtemp(prefix="kristal-sqlite-"), "kristal.db"))
     ensure_schema(db)
     return db
+
+
+# KRISTAL_TEST_STORAGE=sqlite：用 build_services 的用例（生产链路、人物、画像……）整套跑在 SQLite 上
+if os.environ.get("KRISTAL_TEST_STORAGE") == "sqlite":
+    import kristal.application.container as _container
+    _orig_build_services = _container.build_services
+
+    def _sqlite_build_services(*args, **kw):
+        kw.setdefault("db", sqlite_db())
+        return _orig_build_services(*args, **kw)
+
+    _container.build_services = _sqlite_build_services
+
+
+# 这几条用例直接读写内存实现的内部结构（变更流从内存实现的初始序号起读、内存仓储的私有字段），换成 SQLite 没有意义
+_MEMORY_ONLY = {
+    "test_pipeline.py::test_recordings_to_life_timeline", "test_pipeline.py::test_t2_settles_items_left_running",
+    "test_pipeline.py::test_memory_index_follows_memories", "test_pipeline.py::test_duplicate_t1_while_running_only_wakes_t2",
+    "test_pipeline.py::test_backfill_of_old_segments_goes_to_bulk_lane",
+    "test_life_events.py::test_tidy_merges_and_redirects", "test_life_events.py::test_segments_to_event_line_and_api",
+    "test_life_events.py::test_overwrite_moves_entries_and_empty_event_is_deleted",
+    "test_life_events.py::test_concurrent_assign_does_not_duplicate", "test_life_events.py::test_assign_is_idempotent",
+    "test_speaker_bindings.py::test_no_sender_labels_skip_binding",
+}
+
+
+def pytest_collection_modifyitems(config, items):
+    if os.environ.get("KRISTAL_TEST_STORAGE") != "sqlite":
+        return
+    import pytest
+    for item in items:
+        if item.nodeid.split("/")[-1].split("[")[0] in _MEMORY_ONLY:
+            item.add_marker(pytest.mark.skip(reason="只对内存实现有意义"))

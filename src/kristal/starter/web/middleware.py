@@ -87,7 +87,10 @@ def install(app: FastAPI, base_path: str = "") -> None:
                 logs.step("未处理的异常", f"{request.method} {request.url.path} 返回 500", _level="ERROR", _exc=True)
                 response = _error(request, 500, "internal", "服务内部错误")
             app_id, user = getattr(request.state, "app_id", "-"), getattr(request.state, "user_id", "-")
-            content = b"".join([chunk async for chunk in response.body_iterator])
+            if hasattr(response, "body_iterator"):
+                content = b"".join([chunk async for chunk in response.body_iterator])
+            else:   # 上面兜底生成的错误响应：内容已经在 body 里
+                content = response.body
             response = Response(content=content, status_code=response.status_code, headers=response.headers,
                                 background=response.background)
             cost = (time.perf_counter() - start) * 1000

@@ -60,6 +60,11 @@ def _unhex(v: str | None) -> bytes | None:
     return bytes.fromhex(v) if v else None
 
 
+def _right(v: str | None, n: int | None) -> str | None:
+    """MySQL 的 RIGHT(str, n)。"""
+    return None if v is None or n is None else (v[-int(n):] if int(n) > 0 else "")
+
+
 # DATE 列读出来是 datetime.date（和 MySQL 驱动一致）：按列声明的类型转换（detect_types=PARSE_DECLTYPES）
 sqlite3.register_converter("date", lambda b: date.fromisoformat(b.decode()))
 
@@ -90,6 +95,7 @@ class SQLite:
             c.execute("PRAGMA synchronous=NORMAL")
             c.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
             c.create_function("UNHEX", 1, _unhex, deterministic=True)
+            c.create_function("RIGHT", 2, _right, deterministic=True)
             self._local.conn = c
             with self._lock:
                 first = not self._all

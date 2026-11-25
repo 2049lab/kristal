@@ -35,7 +35,6 @@ from kristal.domain import timeutil
 from kristal.domain.observation.kinds.common import GapDurationSegmentation
 from kristal.domain.ports import Generator, NoVectorIndex
 from kristal.infrastructure.clients.connections import Infra
-from kristal.infrastructure.ids import RandomIds
 from kristal.infrastructure.llm.mock import MockGenerator
 from kristal.infrastructure.llm.router import LlmConfigError, ModelRouter
 from kristal.infrastructure.mock.seed import load_seed
@@ -253,33 +252,20 @@ def open_database(plan: Plan, s: Settings, infra: Infra):
 
 
 def _sql_context(plan: Plan, s: Settings, infra: Infra, db, public_url: str) -> AppContext:
-    from kristal.application.graph.support import attach_people
-    from kristal.infrastructure.storage.mysql.capture import MySQLBlobRepo, MySQLDeletionRepo, MySQLItemRepo
-    from kristal.infrastructure.storage.mysql.graph import MySQLPersonRepo
-    from kristal.infrastructure.storage.mysql.platform import (MySQLAppRepo, MySQLAuditRepo, MySQLChangeRepo,
-                                                               MySQLDefinitionRepo, MySQLPermissionRepo,
-                                                               MySQLProfileRepo)
+    """数据库上的上下文：文件内容配了 S3 用 S3，否则本地目录；多实例时令牌、票据、nonce、说话人缓存在 Redis。"""
+    from kristal.application.container import sql_context
     if infra.s3 is not None:
         from kristal.infrastructure.storage.s3_blobs import S3BlobStorage
         blob_storage: Any = S3BlobStorage(infra.s3)
     else:
         from kristal.infrastructure.storage.local_blobs import LocalBlobStorage
         blob_storage = LocalBlobStorage(s.files_dir, public_url)
-    if plan.deployment == "cluster":
-        from kristal.infrastructure.storage.redis_kv import (RedisBindingCache, RedisNonceRepo, RedisTicketRepo,
-                                                             RedisTokenRepo)
-        r = infra.redis
-        tickets, tokens, nonces, bindings = RedisTicketRepo(r), RedisTokenRepo(r), RedisNonceRepo(r), RedisBindingCache(r)
-    else:
-        from kristal.infrastructure.storage.mysql.standalone import SqlNonceRepo, SqlTicketRepo, SqlTokenRepo
-        tickets, tokens, nonces, bindings = SqlTicketRepo(db), SqlTokenRepo(db), SqlNonceRepo(db), None
-    ctx = AppContext(apps=MySQLAppRepo(db), profiles=MySQLProfileRepo(db), types=MySQLDefinitionRepo(db, "type"),
-                     origins=MySQLDefinitionRepo(db, "origin"), items=MySQLItemRepo(db), blobs=MySQLBlobRepo(db),
-                     blob_storage=blob_storage, deletions=MySQLDeletionRepo(db), permissions=MySQLPermissionRepo(db),
-                     tickets=tickets, tokens=tokens, nonces=nonces, changes=MySQLChangeRepo(db),
-                     audits=MySQLAuditRepo(db), ids=RandomIds(), public_base_url=public_url)
-    attach_people(ctx, MySQLPersonRepo(db), bindings)
-    return ctx
+    if plan.deployment != "cluster":
+        return sql_context(db, public_url, blob_storage=blob_storage)
+    from kristal.infrastructure.storage.redis_kv import RedisBindingCache, RedisNonceRepo, RedisTicketRepo, RedisTokenRepo
+    r = infra.redis
+    return sql_context(db, public_url, blob_storage=blob_storage, tickets=RedisTicketRepo(r), tokens=RedisTokenRepo(r),
+                       nonces=RedisNonceRepo(r), binding_cache=RedisBindingCache(r))
 
 
 def declared_stages(recognition: bool = True, interpretation: bool = True) -> set[str]:
@@ -342,12 +328,8 @@ def build_retrieval(plan: Plan, s: Settings, infra: Infra, generator: Generator,
 
 
 def _sql_repos(db):
-    from kristal.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
-    from kristal.infrastructure.storage.mysql.pipeline import (MySQLCursorRepo, MySQLDirtyRepo, MySQLLabelRepo,
-                                                               MySQLMemoryRepo, MySQLObservationRepo, MySQLSegmentRepo)
-    return SimpleNamespace(observations=MySQLObservationRepo(db), segments=MySQLSegmentRepo(db),
-                           labels=MySQLLabelRepo(db), cursors=MySQLCursorRepo(db), dirty=MySQLDirtyRepo(db),
-                           memories=MySQLMemoryRepo(db), life_events=MySQLLifeEventRepo(db))
+    from kristal.application.container import sql_repos
+    return sql_repos(db)
 
 
 def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator: Generator, db
@@ -427,6 +409,8 @@ def build_runtime(s: Settings, infra: Infra, public_url: str) -> Runtime:
             ctx = _sql_context(plan, s, infra, db, public_url)
             from kristal.infrastructure.storage.catalog import bootstrap_catalog
             bootstrap_catalog(ctx)
+            if s.seed_mock_data and s.mock_data_dir is not None and not ctx.apps.list():
+                load_seed(ctx, s.mock_data_dir)
             v = _sql_repos(db)
             ctx.derived = [v.memories, v.dirty, v.cursors, v.labels, v.segments, v.observations, v.life_events]
             # 不接生产链路的进程（KRISTAL_PIPELINE=off）读记忆用的视图：和 PipelineRuntime 的读侧同名（含 user_offset）
