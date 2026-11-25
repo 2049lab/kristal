@@ -188,3 +188,37 @@ def test_redis_queue_reclaims_on_a_real_redis(redis):
     finally:
         alive.close()
     assert seen == ["lost"] and alive.pending("rt") == 0
+
+
+def test_deadlock_retry_redoes_only_deadlocks(monkeypatch):
+    from kristal.infrastructure.storage.mysql.common import deadlock_retry
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    class Deadlock(Exception):
+        def __init__(self, code):
+            super().__init__(code, "Deadlock found")
+
+    calls = []
+
+    @deadlock_retry
+    def flaky(n):
+        calls.append(1)
+        if len(calls) < n:
+            raise Deadlock(1213)
+        return "ok"
+
+    assert flaky(3) == "ok" and len(calls) == 3
+    calls.clear()
+    with pytest.raises(Deadlock):
+        flaky(10)                                   # 最多 4 次
+    assert len(calls) == 4
+
+    @deadlock_retry
+    def other():
+        calls.append(1)
+        raise Deadlock(1062)
+
+    calls.clear()
+    with pytest.raises(Deadlock):
+        other()
+    assert len(calls) == 1                          # 别的错误不重试

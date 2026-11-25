@@ -9,7 +9,7 @@ from kristal.domain import timeutil
 from kristal.domain.models import App, KeyRecord, PermissionRecord
 from kristal.infrastructure.clients.mysql import MySQL
 
-from .common import dumps, loads, now_ms, placeholders
+from .common import deadlock_retry, dumps, loads, now_ms, placeholders
 
 
 class MySQLAppRepo:
@@ -99,6 +99,7 @@ class MySQLChangeRepo:
         self.db = db
         self.t = db.table("changes")
 
+    @deadlock_retry
     def add(self, domain: str, user: str, app_ids: Iterable[str], change: dict[str, Any], scope: str) -> None:
         apps = sorted(set(app_ids))
         if not apps:

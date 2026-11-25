@@ -22,7 +22,7 @@ from loguru import logger
 from kristal.domain.models import Ticket, TokenRecord
 from kristal.domain.ports import VectorDoc, VectorHit
 
-from .common import chunks, now_ms, placeholders
+from .common import chunks, deadlock_retry, now_ms, placeholders
 
 _SWEEP_CHANCE = 0.02  # 每次写入有这么大概率顺手删掉过期行【初值】
 
@@ -124,6 +124,7 @@ class SqlLease:
             return False
         return False
 
+    @deadlock_retry
     def try_acquire(self) -> bool:
         now = now_ms()
         with self.db.transaction() as tx:
@@ -185,6 +186,7 @@ class SqlVectorIndex:
     def __init__(self, db):
         self.db, self.t = db, db.table("vectors")
 
+    @deadlock_retry
     def replace(self, doc: VectorDoc, vectors: list[list[float]]) -> None:
         cols = ("chunk_id, account_domain, user_id, memory_type, memory_id, chunk, level, period, start_ms, end_ms, "
                 "label_id, version, vector")

@@ -14,7 +14,7 @@ from kristal.domain.models import (EventCategory, EventLinkKind, EventNature, Ev
                                       LooseReason)
 from kristal.infrastructure.clients.mysql import MySQL
 
-from .common import chunks, dumps, loads, placeholders
+from .common import chunks, deadlock_retry, dumps, loads, placeholders
 
 _E_COLS = ("event_id, account_domain, user_id, title, nature, category, status, outcome, status_log, first_ms, last_ms, "
            "days, attention, merged_into, deleted, origin, version, created_ms, updated_ms")
@@ -199,6 +199,7 @@ class MySQLLifeEventRepo:
             f"ORDER BY created_ms{' DESC' if newest else ''} LIMIT %s", (*params, limit))]
 
     # ---------------- 写 ----------------
+    @deadlock_retry
     def apply(self, d: str, u: str, removed_segments: Sequence[str], result: Any, events: Sequence[LifeEvent]) -> None:
         with self.db.transaction() as tx:
             for part in chunks(list(dict.fromkeys(removed_segments))):
@@ -239,6 +240,7 @@ class MySQLLifeEventRepo:
                 ok.append(e.event_id)
         return ok
 
+    @deadlock_retry
     def apply_tidy(self, d: str, u: str, ch: TidyChanges) -> None:
         with self.db.transaction() as tx:
             for e in ch.events:
@@ -314,6 +316,7 @@ class MySQLLifeEventRepo:
                 f"AND user_id=%s", (*part, d, u))]
         return out
 
+    @deadlock_retry
     def replace_chapter(self, d: str, u: str, memory_id: str, links: Sequence[LifeChapterLink]) -> None:
         with self.db.transaction() as tx:
             tx.execute(f"DELETE FROM {self.tc} WHERE memory_id=%s AND account_domain=%s AND user_id=%s", (memory_id, d, u))
@@ -321,6 +324,7 @@ class MySQLLifeEventRepo:
                 tx.execute(f"INSERT INTO {self.tc} ({_C_COLS}) VALUES ({placeholders(_n(_C_COLS))})",
                            (c.memory_id, c.event_id, c.account_domain, c.user_id, c.unit, c.role, c.start_ms))
 
+    @deadlock_retry
     def delete_user(self, d: str, u: str) -> None:
         with self.db.transaction() as tx:
             for t in (self.tx, self.tl, self.tp, self.te):

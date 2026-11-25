@@ -455,7 +455,9 @@ def persons(args) -> int:
     os.environ.update({"KRISTAL_STORAGE": "mysql", "KRISTAL_PIPELINE": "redis", "KRISTAL_LLM_PROVIDER": "mock",
                        "KRISTAL_PIPELINE_SILENCE_SECONDS": "3", "KRISTAL_PIPELINE_DEBOUNCE_SECONDS": "3",
                        "KRISTAL_PIPELINE_CORRECTION_DEBOUNCE_SECONDS": "3",
-                       "KRISTAL_PIPELINE_PROFILE_DELAY_SECONDS": "3", "KRISTAL_LOG_DIR": str(log_dir)})
+                       "KRISTAL_PIPELINE_PROFILE_DELAY_SECONDS": "3", "KRISTAL_LOG_DIR": str(log_dir),
+                       # 事件叙事默认等防抖的 180 倍：压测收短，链路才能在时限内跑完
+                       "KRISTAL_PIPELINE_ASSIGN_DELAY_SECONDS": "6", "KRISTAL_PIPELINE_STORY_DEBOUNCE_SECONDS": "10"})
     s = Settings(mock_data_dir=None)
     app = create_app(s)
     c = TestClient(app, base_url="http://testserver" + s.base_path)

@@ -9,7 +9,7 @@ from kristal.domain.models import BlobRecord, ItemRecord, Stage, StageStatus
 from kristal.domain.sharding import shard_of
 from kristal.infrastructure.clients.mysql import MySQL
 
-from .common import chunks, dumps, is_duplicate, loads, now_ms, placeholders
+from .common import chunks, deadlock_retry, dumps, is_duplicate, loads, now_ms, placeholders
 
 _ITEM_COLS = ("item_id, account_domain, user_id, owner_app_id, kind, subtype, external_id, thread_id, schema_version, "
               "kind_version, type_version, payload, source, context, metadata, visibility, visibility_source, "
@@ -72,25 +72,28 @@ class MySQLItemRepo:
                               (domain, user, app_id, thread_id, exclude or ""))
         return _item(r) if r else None
 
-    def _sync_blobs(self, tx, rec: ItemRecord) -> None:
-        tx.execute(f"DELETE FROM {self.tb} WHERE item_id=%s", (rec.item_id,))
+    def _sync_blobs(self, tx, rec: ItemRecord, fresh: bool = False) -> None:
+        if not fresh:   # 新建的原文还没有引用行：不做这次删除，免得空删在索引上留间隙锁、和并发写入互相死锁
+            tx.execute(f"DELETE FROM {self.tb} WHERE item_id=%s", (rec.item_id,))
         for bid in blob_refs(rec.payload):
             tx.execute(f"INSERT IGNORE INTO {self.tb} (account_domain, user_id, blob_id, item_id) VALUES (%s,%s,%s,%s)",
                        (rec.account_domain, rec.user_id, bid, rec.item_id))
 
+    @deadlock_retry
     def insert(self, rec: ItemRecord) -> bool:
         try:
             with self.db.transaction() as tx:
                 tx.execute(f"INSERT INTO {self.t} ({_ITEM_COLS}, shard, touched_ms) VALUES "
                            f"({placeholders(_N_COLS)}, %s, %s)", (*_values(rec), shard_of(rec.account_domain, rec.user_id),
                                                              now_ms()))
-                self._sync_blobs(tx, rec)
+                self._sync_blobs(tx, rec, fresh=True)
             return True
         except Exception as e:  # noqa: BLE001
             if is_duplicate(e):
                 return False
             raise
 
+    @deadlock_retry
     def update(self, rec: ItemRecord, expected_version: int) -> bool:
         cols = [c.strip() for c in _ITEM_COLS.split(",")][1:]
         sets = ", ".join(f"{c}=%s" for c in cols)
@@ -101,6 +104,7 @@ class MySQLItemRepo:
                 self._sync_blobs(tx, rec)
         return bool(n)
 
+    @deadlock_retry
     def delete(self, domain: str, user: str, item_id: str) -> None:
         with self.db.transaction() as tx:
             tx.execute(f"DELETE FROM {self.t} WHERE item_id=%s AND account_domain=%s AND user_id=%s",
@@ -140,6 +144,7 @@ class MySQLItemRepo:
         return [CatalogRow(r["owner_app_id"], r["kind"], r["subtype"], r["visibility"], int(r["n"]), r["a"], r["b"])
                 for r in rows]
 
+    @deadlock_retry
     def delete_user(self, domain: str, user: str) -> list[str]:
         ids = [r["item_id"] for r in self.db.fetch_all(
             f"SELECT item_id FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))]

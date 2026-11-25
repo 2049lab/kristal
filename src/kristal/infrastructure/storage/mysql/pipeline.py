@@ -15,7 +15,8 @@ from kristal.domain.observation.repositories import CommitBatch
 from kristal.domain.sharding import shard_of
 from kristal.infrastructure.clients.mysql import MySQL
 
-from .common import chunks, dumps, from_ms, is_duplicate, key_hash, loads, ms, now_ms, placeholders
+from .common import (chunks, deadlock_retry, dumps, from_ms, is_duplicate, key_hash, loads, ms, now_ms,
+                     placeholders)
 
 
 def _label(groups_json: str | None) -> Label:
@@ -107,6 +108,7 @@ class MySQLSegmentRepo:
                        int(r["revision"]), loads(r["supersedes"], []), bool(r["superseded"]), r["created_at"],
                        loads(r.get("understanding"), {}) or {})
 
+    @deadlock_retry
     def commit(self, batch: CommitBatch) -> list[SegmentChange]:
         o = batch.observation
         d, u = o.account_domain, o.user_id
@@ -232,6 +234,7 @@ class MySQLSegmentRepo:
     def count_using_item(self, domain: str, user: str, item_id: str) -> int:
         return len(self.using_items(domain, user, [item_id]))
 
+    @deadlock_retry
     def relabel(self, domain: str, user: str, labels: dict[str, tuple[str, Label]]) -> None:
         with self.db.transaction() as tx:
             for sid, (lid, lab) in labels.items():
@@ -264,6 +267,7 @@ class MySQLSegmentRepo:
                 f"AND s.created_at < %s LIMIT %s", (consumer, shard, closed_before, limit))
         return [(r["account_domain"], r["user_id"]) for r in rows]
 
+    @deadlock_retry
     def delete_user(self, domain: str, user: str) -> None:
         ids = [r["segment_id"] for r in self.db.fetch_all(
             f"SELECT segment_id FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))]
@@ -280,6 +284,7 @@ class MySQLLabelRepo:
         self.db = db
         self.t = db.table("permission_labels")
 
+    @deadlock_retry
     def ensure(self, domain: str, user: str, labels: Sequence[Label]) -> dict[str, Label]:
         out = {lab.label_id(domain, user): lab for lab in labels}
         with self.db.transaction() as tx:
@@ -333,6 +338,7 @@ class MySQLDirtyRepo:
         self.db = db
         self.t = db.table("memory_dirty")
 
+    @deadlock_retry
     def mark(self, domain: str, user: str, memory_type: str, units: dict[str, int]) -> None:
         if not units:
             return
@@ -449,6 +455,7 @@ class MySQLMemoryRepo:
                 for r in self.db.fetch_all(f"SELECT * FROM {self.tv} WHERE memory_id=%s AND account_domain=%s AND user_id=%s "
                                            f"ORDER BY version", (memory_id, domain, user))]
 
+    @deadlock_retry
     def save(self, m: MemoryRecord, reason: str | None = None) -> bool:
         """条件写入：在一个事务里锁住这一行比较 built_revision，旧结果不会覆盖新结果；内容变了同一事务追加版本历史。"""
         with self.db.transaction() as tx:
@@ -473,6 +480,7 @@ class MySQLMemoryRepo:
                 self._version(tx, m, m.version, reason)
         return True
 
+    @deadlock_retry
     def delete(self, domain: str, user: str, memory_type: str, unit: str, built_revision: int) -> bool:
         with self.db.transaction() as tx:
             cur = tx.fetch_one(f"SELECT memory_id, built_revision, version FROM {self.t} WHERE account_domain=%s AND "
@@ -533,12 +541,14 @@ class MySQLMemoryRepo:
                 f"AND account_domain=%s AND user_id=%s", (*part, domain, user))]
         return self.get_many(domain, user, ids)
 
+    @deadlock_retry
     def relabel(self, domain: str, user: str, labels: dict[str, tuple[str, Label]]) -> None:
         with self.db.transaction() as tx:
             for mid, (lid, lab) in labels.items():
                 tx.execute(f"UPDATE {self.t} SET label_id=%s, visibility=%s WHERE memory_id=%s AND account_domain=%s "
                            f"AND user_id=%s", (lid, str(lab.visibility), mid, domain, user))
 
+    @deadlock_retry
     def delete_user(self, domain: str, user: str) -> None:
         ids = [r["memory_id"] for r in self.db.fetch_all(
             f"SELECT memory_id FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))]

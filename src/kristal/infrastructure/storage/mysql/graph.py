@@ -15,7 +15,7 @@ from kristal.domain.graph.persons import AttributionRecord, PersonRecord, Relati
 from kristal.domain.graph.repositories import InterpretationRecord, PersonRepo, ProfileSnapshot, SegmentPerson
 from kristal.infrastructure.clients.mysql import MySQL
 
-from .common import chunks, dumps, loads, placeholders
+from .common import chunks, deadlock_retry, dumps, loads, placeholders
 
 _P_COLS = ("person_id, account_domain, user_id, person_type, me_key, name, aliases, description, relation_to_user, "
            "appearance, appearance_source, voice_traits, voice_traits_source, profile, profile_version, profile_since, "
@@ -147,6 +147,7 @@ class MySQLPersonRepo(PersonRepo):
             out[r["merged_into"]].append(r["person_id"])
         return out
 
+    @deadlock_retry
     def redirect(self, d, u, src, dst):
         with self.db.transaction() as tx:
             # 两行按 person_id 排序加行锁（固定顺序，两个方向同时合并也不会死锁），再判断能不能认领
@@ -190,6 +191,7 @@ class MySQLPersonRepo(PersonRepo):
                 (at_ms, d, u, *part))
 
     # ---------- 样本 ----------
+    @deadlock_retry
     def add_samples(self, samples):
         rows = [(s.sample_id, s.person_id, s.account_domain, s.user_id, s.modality, s.kind, s.media,
                  dumps(s.ref) if s.ref else None, (s.from_ or {}).get("item_id"),
@@ -209,6 +211,7 @@ class MySQLPersonRepo(PersonRepo):
                               (sample_id, d, u))
         return self._sample(r) if r else None
 
+    @deadlock_retry
     def update_samples(self, d, u, samples):
         with self.db.transaction() as tx:
             for s in samples:
@@ -463,6 +466,7 @@ class MySQLPersonRepo(PersonRepo):
                                              int(r["declared_ms"]), int(r["written_ms"]))
                 for r in rows}
 
+    @deadlock_retry
     def put_bindings(self, rows):
         if not rows:
             return

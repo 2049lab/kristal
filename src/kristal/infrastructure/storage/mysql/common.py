@@ -52,3 +52,28 @@ def is_duplicate(e: Exception) -> bool:
         return "UNIQUE" in str(e) or "PRIMARY KEY" in str(e)
     orig = getattr(e, "orig", e)
     return bool(getattr(orig, "args", None)) and orig.args[0] == 1062
+
+
+def is_deadlock(e: Exception) -> bool:
+    """InnoDB 死锁（1213）或等锁超时（1205）：整个事务已回滚，重来一次是安全的。"""
+    orig = getattr(e, "orig", e)
+    return bool(getattr(orig, "args", None)) and orig.args[0] in (1213, 1205)
+
+
+def deadlock_retry(fn):
+    """包一个“开一个事务做完一件事”的仓储方法：撞上死锁时稍等随机一小会儿重做，最多 4 次。
+    并发写同一个用户时 InnoDB 的间隙锁会偶发死锁，数据库已经回滚了整个事务，重做不会写重。"""
+    import functools
+    import random
+    import time
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        for attempt in range(4):
+            try:
+                return fn(*args, **kwargs)
+            except Exception as e:  # noqa: BLE001
+                if attempt == 3 or not is_deadlock(e):
+                    raise
+                time.sleep(random.uniform(0.01, 0.05) * (attempt + 1))
+    return run
