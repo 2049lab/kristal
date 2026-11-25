@@ -188,3 +188,15 @@ def test_kill_9_and_restart_recovers_everything(tmp_path):
     finally:
         p.terminate()
         p.wait(30)
+
+
+def test_cli_version_and_worker_refuses_standalone(capsys, monkeypatch, tmp_path):
+    from kristal import __version__
+    from kristal.starter import main
+    main.run(["version"])
+    assert capsys.readouterr().out.strip() == __version__
+    monkeypatch.setenv("KRISTAL_STORAGE", "auto")
+    monkeypatch.setenv("KRISTAL_PIPELINE", "auto")
+    monkeypatch.setenv("KRISTAL_DATA_DIR", str(tmp_path / "data"))
+    with pytest.raises(ConfigError, match="多实例"):            # 单机部署没有单独的 worker
+        main.run(["worker"])

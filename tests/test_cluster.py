@@ -50,11 +50,16 @@ def cluster(tmp_path):
            "KRISTAL_PIPELINE_PROFILE_DELAY_SECONDS": "1", "KRISTAL_QUEUE_CLAIM_IDLE_SECONDS": "8"}
     procs: dict[str, tuple[subprocess.Popen, str]] = {}
 
-    def start(name: str) -> str:
+    def start(name: str, cmd: str = "serve", **extra: str) -> str:
         port = _port()
-        e = {**env, "KRISTAL_PORT": str(port), "KRISTAL_PUBLIC_BASE_URL": f"http://127.0.0.1:{port}"}
-        p = subprocess.Popen([sys.executable, "-m", "kristal.starter.main", "serve"], env=e,
+        e = {**env, "KRISTAL_PORT": str(port), "KRISTAL_PUBLIC_BASE_URL": f"http://127.0.0.1:{port}", **extra}
+        p = subprocess.Popen([sys.executable, "-m", "kristal.starter.main", cmd], env=e,
                              stdout=open(tmp_path / f"{name}.out", "w"), stderr=subprocess.STDOUT)
+        if cmd == "worker":                     # 不对外提供接口：等它把消费线程起来
+            time.sleep(4)
+            assert p.poll() is None, (tmp_path / f"{name}.out").read_text()[-3000:]
+            procs[name] = (p, "")
+            return ""
         base = f"http://127.0.0.1:{port}"
         deadline = time.time() + 60
         while time.time() < deadline:
@@ -150,3 +155,20 @@ def test_two_instances_share_everything_and_survive_losing_one(cluster):
     assert d.get("deletion_id") or d.get("status") in ("done", "running"), d
     assert _wait(lambda: not httpx.post(b + "/v1/memories/life_timeline:list", headers=h,
                                         json={"levels": ["day"]}).json()["data"]["memories"], 30)
+
+
+def test_web_only_instance_with_a_separate_worker(cluster):
+    """web 实例不做后台处理（KRISTAL_WORKER_ENABLED=false），由单独的 kristal worker 进程消费：写入后叙事照样生成。"""
+    start, procs, _ = cluster
+    web = start("web", KRISTAL_WORKER_ENABLED="false")
+    app = httpx.post(web + "/admin/v1/apps", headers=ADMIN, json={
+        "app_id": "notes", "name": "Notes", "owner": "me", "account_domain": "home", "trust": "first_party"}).json()
+    h = {"X-App-Key": app["data"]["ak"], "X-User-Id": "bob"}
+    httpx.post(web + "/v1/items:batch", headers=h, json={"items": [_conversation("w-1", "2026-11-20")]})
+    time.sleep(6)
+    days = httpx.post(web + "/v1/memories/life_timeline:list", headers=h, json={}).json()["data"]["memories"]
+    assert days == []                                                   # 没有 worker：只收不做
+    start("worker", "worker")
+    got = _wait(lambda: httpx.post(web + "/v1/memories/life_timeline:list", headers=h,
+                                   json={}).json()["data"]["memories"], 90)
+    assert got and got[0]["data"]["period"] == "2026-11-20"
