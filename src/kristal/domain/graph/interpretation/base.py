@@ -100,7 +100,7 @@ class Sources(Protocol):
 
 
 class InterpretationPiece(ABC):
-    """一项解读。key 是存储和对外的键；stage 是模型阶段（llm.json 配模型）；after 是这一轮要先等哪几项写完
+    """一项解读。key 是存储和对外的键；stage 是模型阶段（模型配置的 [stages] 里配模型）；after 是这一轮要先等哪几项写完
     （它们这一轮的结果从 done 传进 brief）；every 是最短间隔（None = 有新东西就跑）。"""
 
     key: ClassVar[str]

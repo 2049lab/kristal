@@ -56,7 +56,7 @@ Repository = "https://github.com/2049lab/kristal"
 where = ["src"]
 
 [tool.setuptools.package-data]
-kristal = ["starter/llm.json", "starter/web/static/*.html"]
+kristal = ["starter/web/static/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

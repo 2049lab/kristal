@@ -1,0 +1,27 @@
+# OpenAI：一个模型跑所有阶段，向量用 text-embedding-3-small，不精排。
+# 用法：KRISTAL_CONFIG=examples/config/openai.toml，并设置 OPENAI_API_KEY。
+# 模型名以服务商当前提供的为准。
+llm_provider = "config"
+
+[models.main]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "gpt-4o-mini"
+
+# 写给人读的阶段（叙事、画像）可以单独换强一些的模型
+[models.writer]
+base = "main"
+model = "gpt-4o"
+
+[stages]
+default = { model = "main" }
+"life_timeline.write" = { model = "writer" }
+"life_timeline.revise" = { model = "writer" }
+# 读取时的规划要快速失败：超时短、不重试
+"life_timeline.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
+
+[embedding]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "text-embedding-3-small"
+dimensions = 1536

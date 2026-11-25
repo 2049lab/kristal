@@ -1,6 +1,6 @@
 """检索用的模型：向量（`/v1/embeddings`）和精排（`/v1/rerank`），docs/internals/llm.md §5。
 
-配置在模型配置文件（starter/llm.json）的 `embedding`、`rerank` 两段：连接（地址、密钥引用的环境变量名、认证方式）、
+配置在模型配置的 `embedding`、`rerank` 两段（kristal.toml 的 [embedding]、[rerank]）：连接（地址、密钥引用的环境变量名、认证方式）、
 模型名、维度 / instruct、超时、重试、并发。`provider: mock` 用进程内的确定性实现（单测、本地联调）。
 日志记完整的输入文本（向量化的每段、精排的问题和候选）、状态码、耗时和结果（精排的分数；向量只记条数和维度），
 同时上报 langfuse（docs/internals/observability.md）。
@@ -206,7 +206,7 @@ def _section(raw: dict[str, Any], name: str) -> dict[str, Any] | None:
     if cfg is None:
         return None
     if not isinstance(cfg, dict):
-        raise RetrievalConfigError(f"{name} 必须是 JSON 对象")
+        raise RetrievalConfigError(f"{name} 必须是对象（TOML 的表 / JSON 对象）")
     unknown = set(cfg) - _KEYS
     if unknown:
         raise RetrievalConfigError(f"{name} 有不认识的字段：{sorted(unknown)}，可用 {sorted(_KEYS)}")

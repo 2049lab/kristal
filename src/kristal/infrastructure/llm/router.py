@@ -1,6 +1,6 @@
 """按阶段选模型的生成器（docs/internals/llm.md §2）：实现 Generator 端口，业务代码不知道背后是哪个模型。
 
-两层配置（一个 JSON 文件，默认 starter/llm.json）：
+两层配置（主配置文件 kristal.toml 里的 [models.*]、[stages]，或单独的 .toml / .json 文件）：
 - models：每个模型一条——连接（地址、密钥引用的环境变量名、认证方式）和这个模型特有的默认参数（模型名、温度、
   max_tokens、extra_body、超时、重试、并发）。`base` 继承另一条，只改几项（如同一个模型关掉思考）；
   `provider: mock` 表示用 PromptSpec 自带的 mock，不调外部；
@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -60,9 +61,26 @@ class StageEntry:
     max_retries: int | None = None        # 这个阶段的重试次数（网络重试和输出不合格的重问都按它）
 
 
+SECTIONS = ("models", "stages", "embedding", "rerank")
+
+
+def read_model_file(path: str | Path) -> dict[str, Any]:
+    """单独的模型配置文件：.json 或 .toml，只能有 models、stages、embedding、rerank 四段。"""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+        raw = _obj(json.loads(text) if path.suffix == ".json" else tomllib.loads(text), str(path))
+    except (OSError, ValueError) as e:
+        raise LlmConfigError(f"读不了模型配置 {path}：{e}")
+    unknown = set(raw) - set(SECTIONS)
+    if unknown:
+        raise LlmConfigError(f"{path} 只能有 {'、'.join(SECTIONS)}：多了 {sorted(unknown)}")
+    return raw
+
+
 def _obj(v: Any, where: str) -> dict[str, Any]:
     if not isinstance(v, dict):
-        raise LlmConfigError(f"{where} 必须是 JSON 对象")
+        raise LlmConfigError(f"{where} 必须是对象（TOML 的表 / JSON 对象）")
     return v
 
 
@@ -149,13 +167,10 @@ class ModelRouter(Generator):
 
     @classmethod
     def from_file(cls, path: str | Path, secret: Callable[[str], str | None], **kw) -> "ModelRouter":
-        try:
-            raw = _obj(json.loads(Path(path).read_text(encoding="utf-8")), str(path))
-        except (OSError, json.JSONDecodeError) as e:
-            raise LlmConfigError(f"读不了模型配置 {path}：{e}")
-        unknown = set(raw) - {"models", "stages", "embedding", "rerank"}
-        if unknown:
-            raise LlmConfigError(f"{path} 只能有 models、stages、embedding、rerank：多了 {sorted(unknown)}")
+        return cls.from_dict(read_model_file(path), secret, **kw)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], secret: Callable[[str], str | None], **kw) -> "ModelRouter":
         models = _resolve_models(_obj(raw.get("models", {}), "models"))
         return cls(models, _resolve_stages(_obj(raw.get("stages", {}), "stages"), models), secret, **kw)
 

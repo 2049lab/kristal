@@ -1,0 +1,20 @@
+# 本地模型（Ollama；vLLM、LM Studio 等 OpenAI 兼容的服务同理，改 base_url）。
+# 用法：先 ollama pull 下面两个模型，再 KRISTAL_CONFIG=examples/config/ollama.toml。
+# 本地服务不校验密钥，但配置要求有一个密钥变量：设置 OLLAMA_API_KEY=ollama 即可。
+llm_provider = "config"
+
+[models.main]
+base_url = "http://localhost:11434/v1"
+api_key_env = "OLLAMA_API_KEY"
+model = "qwen2.5:14b"
+timeout_seconds = 600
+concurrency = 2
+
+[stages]
+default = { model = "main" }
+
+[embedding]
+base_url = "http://localhost:11434/v1"
+api_key_env = "OLLAMA_API_KEY"
+model = "nomic-embed-text"
+dimensions = 768

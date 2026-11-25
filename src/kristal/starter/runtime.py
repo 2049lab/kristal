@@ -33,7 +33,7 @@ from kristal.infrastructure.memory.capture import MemoryBlobStorage
 from kristal.infrastructure.mock.seed import load_seed
 from kristal.infrastructure.tasks.local import LocalTaskQueue, SystemClock
 
-from .config import PROJECT_ROOT, Settings
+from .config import PROJECT_ROOT, Settings, config_path, read_toml
 
 
 class ConfigError(RuntimeError):
@@ -47,12 +47,38 @@ class Runtime:
     queue: object | None
 
 
-DEFAULT_LLM_CONFIG = Path(__file__).with_name("llm.json")
-
-
 def env_value(name: str) -> str | None:
     """模型配置里引用的密钥：先看进程环境（平台注入），再看 .env（本地开发）。值不进日志、不进配置文件。"""
     return os.environ.get(name) or dotenv_values(PROJECT_ROOT / ".env").get(name) or None
+
+
+def openai_defaults(s: Settings) -> dict[str, Any]:
+    """只设置了 OPENAI_API_KEY 时的模型配置：所有阶段一个模型，向量用 OpenAI 的 embedding，不精排。
+    OPENAI_BASE_URL 可以换成任何 OpenAI 兼容的地址。"""
+    base = env_value("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+    conn = {"base_url": base, "api_key_env": "OPENAI_API_KEY"}
+    return {"models": {"openai": {**conn, "model": s.openai_model}}, "stages": {"default": {"model": "openai"}},
+            "embedding": {**conn, "model": s.openai_embedding_model, "dimensions": s.openai_embedding_dimensions}}
+
+
+def model_config(s: Settings) -> tuple[dict[str, Any], str]:
+    """(模型配置, 来源)：KRISTAL_LLM_CONFIG 指定的文件 > 主配置文件里的 models / stages / embedding / rerank 表 >
+    OPENAI_API_KEY 的默认配置。都没有 → 启动失败，并说明怎么配。"""
+    from kristal.infrastructure.llm.router import SECTIONS, read_model_file
+    if s.llm_config:
+        try:
+            return read_model_file(Path(s.llm_config).expanduser()), s.llm_config
+        except LlmConfigError as e:
+            raise ConfigError(str(e)) from e
+    path = config_path()
+    if path is not None:
+        raw = {k: v for k, v in read_toml(path).items() if k in SECTIONS}
+        if raw.get("models"):
+            return raw, str(path)
+    if env_value("OPENAI_API_KEY"):
+        return openai_defaults(s), "OPENAI_API_KEY"
+    raise ConfigError("没有模型配置：在 kristal.toml 里写 [models.<名字>] 和 [stages]（见 examples/config/），"
+                      "或设置 OPENAI_API_KEY；只想跑通流程可以用 KRISTAL_LLM_PROVIDER=mock")
 
 
 def build_generator(s: Settings, stages: Iterable[str] | None = None):
@@ -61,14 +87,14 @@ def build_generator(s: Settings, stages: Iterable[str] | None = None):
         return MockGenerator()
     if s.llm_provider != "config":
         raise ConfigError(f"KRISTAL_LLM_PROVIDER 只能是 mock / config：{s.llm_provider}")
-    path = s.llm_config or DEFAULT_LLM_CONFIG
+    raw, source = model_config(s)
     try:
-        router = ModelRouter.from_file(path, env_value)
+        router = ModelRouter.from_dict(raw, env_value)
         if stages is not None:
             router.require(stages)
     except LlmConfigError as e:
-        raise ConfigError(f"模型配置 {path}：{e}") from e
-    logger.info("模型配置已加载 file={} stages={}", path, router.describe())
+        raise ConfigError(f"模型配置（{source}）：{e}") from e
+    logger.info("模型配置已加载 source={} stages={}", source, router.describe())
     return router
 
 
@@ -130,14 +156,12 @@ def build_retrieval(s: Settings, infra: Infra, generator: Generator) -> Retrieva
         from kristal.infrastructure.llm.retrieval import MockEmbedder, MockReranker
         embedder, reranker = MockEmbedder(), MockReranker()
     else:
-        import json
         from kristal.infrastructure.llm.retrieval import RetrievalConfigError, build_embedder, build_reranker
-        path = s.llm_config or DEFAULT_LLM_CONFIG
+        raw, source = model_config(s)
         try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
             embedder, reranker = build_embedder(raw, env_value), build_reranker(raw, env_value)
-        except (OSError, ValueError, RetrievalConfigError) as e:
-            raise ConfigError(f"模型配置 {path}（embedding / rerank）：{e}") from e
+        except (ValueError, RetrievalConfigError) as e:
+            raise ConfigError(f"模型配置（{source}）的 embedding / rerank：{e}") from e
     if s.storage == "memory":
         from kristal.infrastructure.memory.vector import MemoryVectorIndex
         vectors: Any = MemoryVectorIndex()

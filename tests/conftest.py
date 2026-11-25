@@ -2,6 +2,7 @@
 需要别的模式的用例自己用 monkeypatch 设置。"""
 
 import os
+import tempfile
 
 for _k in [k for k in os.environ if k.startswith("KRISTAL_LLM_") or k in ("KRISTAL_STORAGE", "KRISTAL_PIPELINE")]:
     del os.environ[_k]
@@ -11,3 +12,9 @@ os.environ["KRISTAL_PIPELINE"] = "off"
 # 不往 langfuse 上报：.env 里的凭证不能让单测真连平台
 for _k in ("KRISTAL_LANGFUSE_PUBLIC_KEY", "KRISTAL_LANGFUSE_SECRET_KEY"):
     os.environ[_k] = ""
+# 主配置文件指向一个空文件：当前目录、.env 里的 kristal.toml 不影响测试；OPENAI_API_KEY 不让测试真连
+_EMPTY_CONFIG = os.path.join(tempfile.mkdtemp(prefix="kristal-test-"), "kristal.toml")
+open(_EMPTY_CONFIG, "w").close()
+os.environ["KRISTAL_CONFIG"] = _EMPTY_CONFIG
+os.environ.pop("OPENAI_API_KEY", None)
+os.environ.pop("OPENAI_BASE_URL", None)

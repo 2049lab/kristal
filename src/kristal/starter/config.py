@@ -1,14 +1,40 @@
-"""配置：全部来自环境变量（前缀 KRISTAL_）或项目根目录的 .env，不在代码里写密钥。"""
+"""配置（docs/design/2026-11-25-migration-plan.md §6.8）：同一套字段，按先后取第一个给了值的来源——
+构造参数（库调用时传入）> 环境变量 KRISTAL_*（也读 .env）> 主配置文件 kristal.toml > 默认值。不在代码里写密钥。
+
+主配置文件：KRISTAL_CONFIG 指定的路径，否则当前目录的 kristal.toml（没有就不读）。顶层的键就是下面的字段名（小写、不带前缀）；
+模型配置写在同一个文件的 [models.*]、[stages]、[embedding]、[rerank] 几张表里（starter/runtime.py 读）。
+"""
 
 from __future__ import annotations
 
+import os
+import tomllib
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+from dotenv import dotenv_values
 from pydantic import SecretStr, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict, TomlConfigSettingsSource
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+CONFIG_ENV = "KRISTAL_CONFIG"
+
+
+def config_path() -> Path | None:
+    """主配置文件：KRISTAL_CONFIG 指定的（指定了却不存在 → 报错，免得配置悄悄没生效），否则当前目录的 kristal.toml。"""
+    explicit = (os.environ.get(CONFIG_ENV) or dotenv_values(PROJECT_ROOT / ".env").get(CONFIG_ENV) or "").strip()
+    if explicit:
+        p = Path(explicit).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"{CONFIG_ENV} 指向的配置文件不存在：{p}")
+        return p
+    p = Path.cwd() / "kristal.toml"
+    return p if p.is_file() else None
+
+
+def read_toml(path: Path) -> dict[str, Any]:
+    with open(path, "rb") as f:
+        return tomllib.load(f)
 
 
 class Settings(BaseSettings):
@@ -18,6 +44,14 @@ class Settings(BaseSettings):
     """
 
     model_config = SettingsConfigDict(env_prefix="KRISTAL_", env_file=PROJECT_ROOT / ".env", extra="ignore")
+
+    @classmethod
+    def settings_customise_sources(cls, settings_cls: type[BaseSettings], init_settings: PydanticBaseSettingsSource,
+                                   env_settings: PydanticBaseSettingsSource, dotenv_settings: PydanticBaseSettingsSource,
+                                   file_secret_settings: PydanticBaseSettingsSource):
+        path = config_path()
+        toml = (TomlConfigSettingsSource(settings_cls, toml_file=path),) if path else ()
+        return (init_settings, env_settings, dotenv_settings, *toml, file_secret_settings)
 
     host: str = "127.0.0.1"
     port: int = 8000
@@ -94,10 +128,15 @@ class Settings(BaseSettings):
     worker_concurrency_heavy_rt: int = 16    # 耗时任务池实时车道的并发（主要在等模型）【初值】
     worker_concurrency_heavy_bulk: int = 4   # 耗时任务池批量车道的并发【初值】
 
-    # 生成模型（docs/internals/llm.md）：mock（确定性，不调外部）/ config（按模型配置文件，每个阶段用哪个模型）
+    # 生成模型（docs/internals/llm.md）：mock（确定性，不调外部）/ config（按模型配置，每个阶段用哪个模型）
     llm_provider: str = "mock"
-    # 模型配置文件：留空用随代码提交的 starter/llm.json。文件里的密钥只写环境变量名（api_key_env），值从进程环境或 .env 读
+    # 单独的模型配置文件（.toml 或 .json，内容是 models / stages / embedding / rerank）；留空读主配置文件里的这几张表，
+    # 都没有而设置了 OPENAI_API_KEY 时用 OpenAI 的默认配置。密钥只写环境变量名（api_key_env），值从进程环境或 .env 读
     llm_config: str = ""
+    # 只设置了 OPENAI_API_KEY 时用的模型（OPENAI_BASE_URL 可换成任何 OpenAI 兼容的地址）
+    openai_model: str = "gpt-4o-mini"
+    openai_embedding_model: str = "text-embedding-3-small"
+    openai_embedding_dimensions: int = 1536
 
     milvus_uri: str = ""
     milvus_user: str = ""

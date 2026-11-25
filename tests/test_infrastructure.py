@@ -341,39 +341,88 @@ def test_reranker_document_formats():
         build_reranker(cfg, {"K": "k"}.get)
 
 
-def test_default_llm_config_covers_every_declared_stage(monkeypatch):
-    """随代码提交的 llm.json 覆盖所有规则包、记忆类型声明的阶段；启动时按这些阶段校验，缺了起不来。"""
+def _declared():
     from kristal.application.container import default_registries
-    from kristal.domain.memory.types.life_timeline_prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
     from kristal.infrastructure.llm.mock import MockGenerator
+    profiles, models = default_registries(MockGenerator())
+    return profiles.stages() | models.stages()
+
+
+def test_declared_stages_are_known():
+    from kristal.domain.memory.types.life_timeline_prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
+    from kristal.application.container import default_registries
+    from kristal.infrastructure.llm.mock import MockGenerator
+    # 段内认人的两个阶段（observation.identify.*）不再声明：规则包不配这个策略了（decisions/0016）
+    assert _declared() == {"observation.understand.audio", "observation.understand.transcript", "life_timeline.style",
+                           "life_timeline.write", "life_timeline.revise", "life_timeline.plan", "life_timeline.assign",
+                           "life_timeline.event", "life_timeline.story", "life_timeline.tidy"}
+    models = default_registries(MockGenerator())[1]
+    assert {s.stage for s in (STYLE_DAY, STYLE_YEAR, DAY, MONTH, REVISE)} <= models.stages()  # 用到的阶段都声明了
+
+
+@pytest.mark.parametrize("name", ["openai", "deepseek", "gemini", "qwen", "ollama"])
+def test_example_configs_cover_every_declared_stage(name, monkeypatch):
+    """examples/config/ 的每份示例都能加载，覆盖代码声明的全部阶段（default 兜底），向量配置也合法。"""
+    from kristal.starter.config import Settings
+    from kristal.starter.runtime import build_generator, build_retrieval
+    from kristal.infrastructure.clients.connections import Infra
+    path = ROOT / "examples" / "config" / f"{name}.toml"
+    monkeypatch.setenv("KRISTAL_CONFIG", str(path))
+    monkeypatch.delenv("KRISTAL_LLM_PROVIDER")   # conftest 设的 mock 会盖过文件
+    for k in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY", "JINA_API_KEY", "GEMINI_API_KEY", "DASHSCOPE_API_KEY", "OLLAMA_API_KEY"):
+        monkeypatch.setenv(k, "k")
+    s = Settings(_env_file=None)
+    assert s.llm_provider == "config"  # 主配置文件的顶层键就是 Settings 的字段
+    g = build_generator(s, _declared() | {"person.profile"})
+    assert g.stage("person.profile") is not None and g.stage("life_timeline.write") is not None
+    r = build_retrieval(s, Infra(), g)
+    assert r.embedder is not None and r.embedder.dim > 0
+
+
+def test_config_precedence_and_model_tables(tmp_path, monkeypatch):
+    """构造参数 > 环境变量 > kristal.toml > 默认值；模型配置写在同一个文件的表里；指定的文件不存在就报错。"""
     from kristal.starter.config import Settings
     from kristal.starter.runtime import ConfigError, build_generator
-    profiles, models = default_registries(MockGenerator())
-    declared = profiles.stages() | models.stages()
-    # 段内认人的两个阶段（observation.identify.*）不再声明：规则包不配这个策略了（decisions/0016）
-    assert declared == {"observation.understand.audio", "observation.understand.transcript", "life_timeline.style",
-                        "life_timeline.write", "life_timeline.revise", "life_timeline.plan", "life_timeline.assign",
-                        "life_timeline.event", "life_timeline.story", "life_timeline.tidy"}
-    assert {s.stage for s in (STYLE_DAY, STYLE_YEAR, DAY, MONTH, REVISE)} <= models.stages()  # 用到的阶段都声明了
+    cfg = tmp_path / "kristal.toml"
+    cfg.write_text('port = 9001\nlog_level = "DEBUG"\nllm_provider = "config"\n'
+                   '[models.m]\nbase_url = "http://x"\napi_key_env = "K_TEST"\nmodel = "m-1"\n'
+                   '[stages]\ndefault = { model = "m" }\n', encoding="utf-8")
+    monkeypatch.setenv("KRISTAL_CONFIG", str(cfg))
     monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "config")
-    monkeypatch.setenv("KRISTAL_LLM_API_KEY", "k")   # 所有模型共用一把密钥（gemini 走另一个网关，密钥也是这一把）
-    monkeypatch.delenv("KRISTAL_LLM_API_KEY_DEEPSEEK", raising=False)
-    g = build_generator(Settings(), declared)
-    assert g.describe()["observation.understand.audio"] == "gemini-4-neon"   # 链路源头用强模型（2026-11-21 kimi-k3，2026-11-24 换成 gemini-4-neon）
-    assert g.describe()["life_timeline.write"] == "gemini-4-argon" and g.describe()["life_timeline.style"] == "kimi-k3"
-    plan = g.stages["life_timeline.plan"]  # 读取时的规划：快速失败，不重试
-    assert (plan.model, plan.timeout_seconds, plan.max_retries) == ("deepseek-v4.1-flash", 6, 0)
-    body = g.request_body(REVISE, {"period": "p", "persons": "", "segments": [], "style": {
-        "template": "work", "topics": [], "storylines": [], "plan": [], "custom": {
-            "theme": "t", "conflict": "", "keep": [], "cut": [], "terms": [], "people": [], "tone": "", "length": 300,
-            "notes": []}}, "draft": {"title": "t", "narrative": "n"}})
-    assert (body["model"], body["temperature"], body["max_tokens"], body["reasoning_effort"]) == ("gemini-4-argon", 1, 24000, "high")
-    assert "thinking" not in body   # kimi 的思考开关不带给 gemini
-    with pytest.raises(ConfigError, match="new_type.extract"):
-        build_generator(Settings(), declared | {"new_type.extract"})
-    monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "maas")
+    monkeypatch.setenv("K_TEST", "k")
+    monkeypatch.setenv("KRISTAL_LOG_LEVEL", "WARNING")
+    s = Settings(_env_file=None)
+    assert (s.port, s.log_level) == (9001, "WARNING")   # 文件给了 port；环境变量盖过文件的 log_level
+    assert Settings(_env_file=None, port=1).port == 1    # 构造参数最优先
+    g = build_generator(s, _declared())
+    assert g.describe() == {"default": "m"}
+    monkeypatch.setenv("KRISTAL_CONFIG", str(tmp_path / "missing.toml"))
+    with pytest.raises(FileNotFoundError):
+        Settings(_env_file=None)
+    empty = tmp_path / "empty.toml"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("KRISTAL_CONFIG", str(empty))
+    with pytest.raises(ConfigError, match="OPENAI_API_KEY"):   # 没有任何模型配置：说清楚怎么配
+        build_generator(Settings(_env_file=None))
+    monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "nope")
     with pytest.raises(ConfigError):
-        build_generator(Settings())
+        build_generator(Settings(_env_file=None))
+
+
+def test_openai_key_alone_is_enough(monkeypatch):
+    """只设置 OPENAI_API_KEY：所有阶段一个模型，向量用 OpenAI 的 embedding；OPENAI_BASE_URL 可换地址。"""
+    from kristal.starter.config import Settings
+    from kristal.starter.runtime import build_generator, build_retrieval
+    from kristal.infrastructure.clients.connections import Infra
+    monkeypatch.setenv("KRISTAL_LLM_PROVIDER", "config")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://compat.example/v1")
+    s = Settings(_env_file=None, openai_model="m-small")
+    g = build_generator(s, _declared())
+    assert g.stage("life_timeline.write").model == "openai"
+    assert g.models["openai"].model == "m-small" and g._clients["openai"].ep.base_url == "http://compat.example/v1"
+    r = build_retrieval(s, Infra(), g)
+    assert r.embedder.dim == 1536 and r.reranker is None
 
 
 def test_worker_lanes_from_config():
