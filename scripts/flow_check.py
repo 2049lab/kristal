@@ -373,7 +373,11 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     f = "身份比对接口"
     ident = c.call("POST", "/v1/person:identify", token=ctoken, body={"modality": "voice", "subjects": [
         {"key": "spk1", "samples": [{"ref": {"blob_id": bl["blob_id"]}, "range_ms": [0, 4500]}]}]})
-    r.check(f, "异步：202 + 比对单", ident.status_code == 202 and j(ident).get("identification_id"), str(j(ident))[:200])
+    if ident.status_code == 501:  # 可选能力，默认关（KRISTAL_RECOGNITION_ENABLED）
+        r.check(f, "没启用时返回 501 not_implemented", j(ident).get("error") == "not_implemented", str(j(ident))[:200])
+    else:
+        r.check(f, "异步：202 + 比对单", ident.status_code == 202 and j(ident).get("identification_id"),
+                str(j(ident))[:200])
     if ident.status_code == 202:
         iid, deadline, got = j(ident)["identification_id"], time.time() + 60, {}
         while time.time() < deadline:
