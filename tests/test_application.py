@@ -276,11 +276,11 @@ def test_document_and_event_end_times_are_local_times(svc):
 
 
 def test_occurred_at_kept_as_written(svc):
-    """原文按写入的原样返回发生时间（保留用户当地的偏移）；服务自己写的时间是北京时间（decisions/0009）。"""
+    """原文按写入的原样返回发生时间（保留用户当地的偏移）；服务自己写的时间是 UTC。"""
     iid = _write_one(svc, _one_of_each_kind()["document"])["item_id"]
     got = svc.items.get(AS, iid, Access())["item"]
     assert got["occurred_at"] == T_OK and got["payload"]["published_at"] == T_OK
-    assert got["created_at"].endswith("+08:00")
+    assert got["created_at"].endswith("+00:00")
 
 
 def test_delete_filter_time_range_is_instant(svc):

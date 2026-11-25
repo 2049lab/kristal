@@ -183,7 +183,7 @@ class WithheldCollector:
                 reader_app_id=self.caller.app_id, owner_app_id=owner, kind=kind, subtype=subtype,
                 item_ids=[i.item_id for i in items], read_kind=self.read_kind,
                 expires_at=time.time() + TICKET_TTL_SECONDS, session_id=self.session_id, extra=dict(extra or {})))
-            times = [timeutil.ts_key(i.occurred_at) for i in items]  # 按时刻比较，返回北京时间（data-model `time`）
+            times = [timeutil.ts_key(i.occurred_at) for i in items]  # 按时刻比较，返回 UTC（data-model `time`）
             out.append({
                 "kind": kind, "subtype": subtype, "owner_app_id": owner, "owner_app_name": self.ctx.app_name(owner),
                 "count": len(items), "by_visibility": dict(by_vis),

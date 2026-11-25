@@ -1,10 +1,10 @@
-"""时间（concepts · 时间和时区、decisions/0017）：服务写出的时间（存储和对外）一律是北京时间的 ISO 8601
-（`2026-11-10T10:00:00+08:00`，decisions/0009），内部计算用带时区的 datetime。
+"""时间（concepts · 时间和时区）：服务写出的时间（存储和对外）一律是 UTC 的 ISO 8601
+（`2026-11-10T02:00:00+00:00`），内部计算用带时区的 datetime。
 
 调用方传入的时间分两种：
 - 发生时间（`local_time`）：必须带数字偏移，偏移是用户当时所在地的时区，算“用户的哪一天”就靠它；`Z`、不带偏移的拒收；
 - 时刻（`time`）：只比较先后，必须带时区，`Z` 也行。
-2026-11-17 之前入库的发生时间可能是 `Z` 或不带偏移：offset_of 按 `+08:00` 处理（和当时一致，不迁移）。
+发生时间不带可用的偏移时（`Z` 或没写偏移），offset_of 按 UTC（`+00:00`）处理。
 
 时间字符串带的偏移可能不同，比较先后要用 parse 之后的 datetime，不比字符串。
 """
@@ -14,8 +14,8 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta, timezone
 
-DEFAULT_OFFSET = "+08:00"   # 只用于：存量数据没写偏移、用户还没有任何素材时
-SERVICE_TZ = timezone(timedelta(hours=8), "Asia/Shanghai")  # 服务写出的时间用北京时间
+DEFAULT_OFFSET = "+00:00"   # 只用于：时间没写偏移、用户还没有任何素材时
+SERVICE_TZ = timezone.utc   # 服务写出的时间用 UTC
 _OFFSET = re.compile(r"([+-])(\d{2}):?(\d{2})$")
 _CLOCK = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?"
 _LOCAL_TIME = re.compile(_CLOCK + r"[+-]\d{2}:\d{2}")
@@ -65,7 +65,7 @@ def now() -> datetime:
 
 
 def offset_of(ts: str | None) -> str:
-    """发生时间里的用户时区偏移。新写入的一定带偏移；存量数据写的 `Z` 或没写偏移时按默认值（不迁移）。"""
+    """发生时间里的用户时区偏移。新写入的一定带偏移；`Z` 或没写偏移时按默认值（UTC）。"""
     if not ts or ts.endswith("Z"):
         return DEFAULT_OFFSET
     m = _OFFSET.search(ts[10:])

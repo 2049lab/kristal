@@ -180,7 +180,7 @@ class AuthorizationAppService:
             by_vis: dict[str, int] = defaultdict(int)  # 同一密级可能分在几行里（不同时区偏移），要累加
             for r in rows:
                 by_vis[r.visibility] += r.count
-            # 按时刻比较（偏移可能不同），返回时统一写成北京时间（data-model `time`）
+            # 按时刻比较（偏移可能不同），返回时统一写成 UTC（data-model `time`）
             entries.append({"owner_app_id": owner, "owner_app_name": self.ctx.app_name(owner), "kind": kind,
                             "subtype": subtype, "count": sum(r.count for r in rows), "by_visibility": dict(by_vis),
                             "time_range": [timeutil.iso(min(timeutil.ts_key(r.first_at) for r in rows)),

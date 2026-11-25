@@ -258,8 +258,8 @@ class PipelineRuntime:
                                                          type_cfg.get("context"), item.context if item else None])
 
     def user_offset(self, d: str, u: str) -> str:
-        """用户现在在哪个时区（concepts · 时间和时区）：最近一段素材的时区；还没有素材时 +08:00。
-        “今天”“昨天”这类按用户当地日期算的地方用它，不写死北京时间。"""
+        """用户现在在哪个时区（concepts · 时间和时区）：最近一段素材的时区；还没有素材时 UTC。
+        “今天”“昨天”这类按用户当地日期算的地方用它，不写死某个时区。"""
         return self.segments.latest_offset(d, u, self.clock.now()) or timeutil.DEFAULT_OFFSET
 
     def persons(self, d: str, u: str, codes: Sequence[str]) -> dict[str, PersonCard]:

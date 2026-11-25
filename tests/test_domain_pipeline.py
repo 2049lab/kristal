@@ -57,12 +57,12 @@ def audio_item(**payload):
 # ---------------- 时间 ----------------
 
 def test_timeutil_offsets_and_day_window():
-    assert timeutil.offset_of("2026-11-10T02:00:00Z") == "+08:00"  # 存量数据：Z 不说明用户在哪个时区
+    assert timeutil.offset_of("2026-11-10T02:00:00Z") == "+00:00"  # Z 不说明用户在哪个时区：按 UTC
     assert timeutil.offset_of("2026-11-10T10:00:00+09:00") == "+09:00"
     assert timeutil.offset_of("2026-11-10T10:00:00-05:00") == "-05:00"
     assert timeutil.local_day(datetime(2026, 11, 9, 17, tzinfo=UTC), "+08:00").isoformat() == "2026-11-10"
     lo, hi = timeutil.day_window(datetime(2026, 11, 10).date(), "+08:00")
-    assert timeutil.iso(lo) == "2026-11-10T00:00:00+08:00" and (hi - lo) == timedelta(days=1)
+    assert timeutil.iso(lo) == "2026-11-09T16:00:00+00:00" and (hi - lo) == timedelta(days=1)   # 服务写出的是 UTC
 
 
 @pytest.mark.parametrize("ts, local, instant", [
@@ -148,7 +148,7 @@ def test_audio_units_identity_and_time():
     assert [u.speaker for u in units] == ["p_3", "me", "其他人"]
     assert units[0].speaker_name == "张总" and units[1].speaker_name is None and units[2].speaker_name is None
     assert units[0].at == T0 and units[0].end == T0 + timedelta(seconds=4)
-    assert units[0].group == G and units[0].utc_offset == "+08:00"
+    assert units[0].group == G and units[0].utc_offset == "+00:00"
     assert units[0].file == {"type": "audio", "ref": {"blob_id": "b1"}}
     assert AudioUnits().extract(audio_item(transcript=None)) == []  # 没有转写 → 不进入观察层
     whole = AudioUnits().extract(audio_item(transcript={"segments": [{"text": "一整段", "sender": {"id": "s1"}}]}))

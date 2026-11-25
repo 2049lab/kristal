@@ -76,7 +76,7 @@ class RepoSources:
 
     @cached_property
     def offset(self) -> str:
-        """用户现在在哪个时区：最近一段素材的时区（没接生产链路、还没有素材时 +08:00）。"""
+        """用户现在在哪个时区：最近一段素材的时区（没接生产链路、还没有素材时 UTC）。"""
         return self.rt.user_offset(self.d, self.u) if self.rt is not None else timeutil.DEFAULT_OFFSET
 
     def rows(self) -> list[InterpretationRecord]:

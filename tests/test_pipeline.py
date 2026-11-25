@@ -196,7 +196,7 @@ def test_context_query_owner_and_rendering(env):
     assert sec["memory_type"] == "life_timeline" and sec["complete"]
     assert m["data"]["level"] == "day" and m["data"]["period"] == "2026-11-10" and "children" not in m["data"]
     assert m["sources"][0]["items"][0]["owner_app_name"] and m["sources_total"] == 1
-    assert m["visibility"] == "app" and m["time_range"][0] == "2026-11-10T10:00:00+08:00"
+    assert m["visibility"] == "app" and m["time_range"][0] == "2026-11-10T02:00:00+00:00"   # 服务写出的时间是 UTC
     audits = svc.ctx.audits.list("demo", "u_alice", None, 5)
     assert audits[0]["action"] == "context.query" and audits[0]["resources"] == [m["memory_id"]]
 
@@ -668,15 +668,15 @@ def test_traveller_days_follow_where_they_are(env):
     assert len(day10.sources) == 2 and p.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-11")
 
 
-def test_legacy_z_times_still_count_as_beijing(env):
-    """2026-11-17 之前入库、发生时间写成 Z 的数据不迁移：仍按 +08:00 算日期（和改动前一致）。"""
+def test_z_times_count_as_utc(env):
+    """发生时间写成 Z（不说明用户在哪个时区）：按 UTC 算日期。"""
     svc, clock, queue, gen = env
     [r] = write(svc, recording("legacy", 0))
-    rec = svc.ctx.items.get("demo", "u_alice", r["item_id"])  # 写入后、T1 之前把存储里的时间改成存量写法
-    svc.ctx.items.update(replace(rec, occurred_at="2026-11-09T17:30:00Z"), rec.version)  # 北京 11-10 01:30
+    rec = svc.ctx.items.get("demo", "u_alice", r["item_id"])  # 写入后、T1 之前把存储里的时间改成 Z 写法
+    svc.ctx.items.update(replace(rec, occurred_at="2026-11-10T01:30:00Z"), rec.version)
     queue.run_until_idle()
     [seg] = rt(svc).segments.on_day("demo", "u_alice", date(2026, 11, 10))
-    assert seg.utc_offset == "+08:00" and seg.start_at == datetime(2026, 11, 9, 17, 30, tzinfo=timezone.utc)
+    assert seg.utc_offset == "+00:00" and seg.start_at == datetime(2026, 11, 10, 1, 30, tzinfo=timezone.utc)
     assert rt(svc).memories.get("demo", "u_alice", "life_timeline", "day:2026-11-10")
 
 
