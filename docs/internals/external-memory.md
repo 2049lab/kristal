@@ -79,3 +79,36 @@ class Mem0Model(ExternalMemoryModel):
 
 - 票据批准后按 ID 取回时，没有问题可检索，外部记忆类型返回的是命名空间这一级的记录，不带命中结果。
 - revision 日志里没有 `label_id` 的旧变化（加列之前写的）不会同步给外部记忆类型。
+
+## 7. mem0（`memory_type: mem0`）
+
+代码：`infrastructure/memory_frameworks/mem0.py`；可选依赖 `kristal[mem0]`（`mem0ai==2.2.1`，版本钉死）；测试：`tests/test_mem0.py`
+（真实的 mem0 库，模型和向量走 Kristal 的 mock）。
+
+| 项 | 做法 |
+|---|---|
+| 命名空间 | mem0 的 `user_id` |
+| 写入 | 同一个段里新增的单元合成一次 `add`；产生的记忆 ID 记在这一批的每个单元上；metadata 写 `kristal_refs`、`kristal_segment`、`created_at`（这批第一条消息的时间） |
+| 时间 | 开源版不支持 `timestamp`：时间写进消息文本（`[2026-11-10 10:00]`），同时写进 `created_at` |
+| 改写 | mem0 2.x 只新增、不修改：`rewrite_replaces`，基类先按 ID 删旧版，同批没变的单元补写 |
+| 撤出、注销 | 按 ID 删 / `delete_all`；mem0 历史库里被删记忆的原文、按 `user_id` 存的最近消息一并删掉 |
+| 模型、向量 | 默认（`use_kristal_models`）换掉 mem0 内部的 `llm`、`embedding_model`：抽取走模型阶段 `mem0.extract`（没单独配时用 `stages.default`），向量用 Kristal 的 `embedding` |
+| 存储 | 默认本地 qdrant 文件 + SQLite 历史库，在 `{KRISTAL_DATA_DIR}/mem0/`；多实例部署必须在 `options.vector_store` 配共享的向量库 |
+| 遥测 | 模块导入时设 `MEM0_TELEMETRY=False`；mem0 的配置目录放在数据目录下（`MEM0_DIR`），不写 `~/.mem0` |
+| `flush()` | 库形态默认的 `flush()` 也等 mem0 同步完（`ns:` 单元） |
+
+```toml
+[memory_types.mem0]
+enabled = true
+sources = ["conversation/chat.*", "conversation/agent.session"]   # 默认值
+[memory_types.mem0.options]
+infer = true                  # false：不调模型、原样存
+search_threshold = 0.1
+top_k = 20
+custom_instructions = ""      # 交给 mem0 的抽取说明，如“用输入的语言记录”
+# vector_store = { provider = "qdrant", config = { url = "http://…", collection_name = "kristal_mem0" } }
+```
+
+实测（公司 MAAS，`mem0.extract` 用 deepseek-v4.1-flash）：一段 3 条消息的助手会话，`flush()` 54 秒（含人生叙事）；按问题检索命中
+"去杭州出差""酒店预算""不吃香菜"，都能溯源到段；覆盖原文后旧事实（预算 600）被删掉，新事实写入。两点要注意：mem0 默认按英文记录
+（用 `custom_instructions` 要求按输入的语言记录）；它把"下周三"这类相对时间按当天日期换算，不按消息的时间。

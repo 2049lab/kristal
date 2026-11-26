@@ -92,6 +92,9 @@ class Runtime:
         stopped = True
         if self.queue is not None and hasattr(self.queue, "close"):
             stopped = self.queue.close() is not False
+        if stopped and self.pipeline is not None:   # 记忆类型自己打开的连接（外部记忆框架的本地向量库等）
+            for model in self.pipeline.models:
+                model.close()
         if self.lease is not None:
             self.lease.release()
             self.lease = None
@@ -268,22 +271,32 @@ def _sql_context(plan: Plan, s: Settings, infra: Infra, db, public_url: str) -> 
                        nonces=RedisNonceRepo(r), binding_cache=RedisBindingCache(r))
 
 
+def extra_models(s: Settings, generator: Generator | None = None, embedder: Any = None, shared: bool = False) -> list:
+    """配置里写了的外部记忆框架（[memory_types.<名字>]）：只在写了时才导入它的适配器（适配器在启用时才导入框架本身）。"""
+    out = []
+    if "mem0" in s.memory_types:
+        from kristal.infrastructure.memory_frameworks.mem0 import Mem0Model
+        out.append(Mem0Model(s.data_path / "mem0", generator, embedder, shared))
+    return out
+
+
 def memory_type_overrides(s: Settings) -> dict[str, dict[str, Any]]:
-    """部署级的记忆类型配置（[memory_types.<名字>]）；写了不认识的类型、全部关掉时启动报错。"""
+    """部署级的记忆类型配置（[memory_types.<名字>]）；写了不认识的类型、配置项不对、全部关掉时启动报错。"""
     overrides = {name: cfg.model_dump() for name, cfg in s.memory_types.items()}
     try:
-        default_registries(None, memory_types=overrides)
+        default_registries(None, memory_types=overrides, extra_models=extra_models(s))
     except ValueError as e:
         raise ConfigError(str(e)) from None
     return overrides
 
 
-def declared_stages(recognition: bool = True, interpretation: bool = True, memory_types=None) -> set[str]:
+def declared_stages(recognition: bool = True, interpretation: bool = True, memory_types=None,
+                    extra=()) -> set[str]:
     """代码声明的模型阶段（清洗规则包的理解、各记忆类型的生成和读取时的规划、画像；开了的话加上身份比对、解读）。"""
     from kristal.domain.graph.identify_prompts import STAGES as PERSON_STAGES
     from kristal.domain.graph.interpretation.registry import STAGES as INTERPRET_STAGES
     from kristal.domain.graph.profile_prompts import STAGES as PROFILE_STAGES
-    profiles, models = default_registries(None, memory_types=memory_types)
+    profiles, models = default_registries(None, memory_types=memory_types, extra_models=extra)
     return (profiles.stages() | models.stages() | set(PROFILE_STAGES) | (set(PERSON_STAGES) if recognition else set())
             | (set(INTERPRET_STAGES) if interpretation else set()))
 
@@ -342,13 +355,24 @@ def _sql_repos(db):
     return sql_repos(db)
 
 
+def _external(plan: Plan, s: Settings, ctx: AppContext, generator: Generator) -> list:
+    """这次运行用的外部记忆框架：模型和向量用 Kristal 的；多实例部署时要求共享存储。"""
+    try:
+        models = extra_models(s, generator, ctx.retrieval.embedder if ctx.retrieval else None,
+                              shared=plan.deployment == "cluster")
+        default_registries(None, memory_types=memory_type_overrides(s), extra_models=models)   # 在这里校验，报错带上原因
+    except ValueError as e:
+        raise ConfigError(str(e)) from None
+    return models
+
+
 def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator: Generator, db
               ) -> tuple[PipelineRuntime, object]:
     seg = GapDurationSegmentation(gap=s.pipeline_gap_seconds, max_duration=s.pipeline_max_seconds,
                                   silence=s.pipeline_silence_seconds)
     profiles, models = default_registries(generator, seg, s.pipeline_debounce_seconds, s.pipeline_assign_delay_seconds,
                                           s.pipeline_event_debounce_seconds, s.pipeline_story_debounce_seconds,
-                                          memory_type_overrides(s))
+                                          memory_type_overrides(s), _external(plan, s, ctx, generator))
     clock = SystemClock()
     if plan.pipeline == "redis":
         from kristal.infrastructure.tasks.redis import RedisTaskQueue
@@ -432,7 +456,7 @@ def build_runtime(s: Settings, infra: Infra, public_url: str) -> Runtime:
                                                or timeutil.DEFAULT_OFFSET)
         # 生成器 web 和 worker 都建：worker 生产，web 读取时规划；配置有错（代码声明的阶段没配模型、密钥为空）启动即失败
         generator = build_generator(s, declared_stages(s.recognition_enabled, s.interpretation_enabled,
-                                                       memory_type_overrides(s)))
+                                                       memory_type_overrides(s), extra_models(s)))
         ctx.retrieval = build_retrieval(plan, s, infra, generator, db)
         _recognition(plan, s, infra, ctx, generator)
         rt, queue = (None, None)
@@ -443,5 +467,6 @@ def build_runtime(s: Settings, infra: Infra, public_url: str) -> Runtime:
             lease.release()
         raise
     logger.info("运行时已组装 {} llm={}", plan.describe(), s.llm_provider)
-    models = rt.models if rt else default_registries(None, memory_types=memory_type_overrides(s))[1]
+    models = rt.models if rt else default_registries(None, memory_types=memory_type_overrides(s),
+                                                     extra_models=_external(plan, s, ctx, generator))[1]
     return Runtime(assemble(ctx, models), rt, queue, plan, db, lease)

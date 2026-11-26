@@ -45,9 +45,9 @@ _ESSENTIAL = {"item.process", "observation.segment", "memory.consume", "memory.i
 
 
 def _essential(task) -> bool:
-    """flush 默认等的任务：到当天叙事写好、能被读到为止。叙事的“日”单元以 day: 开头。"""
-    if task.name == "memory.build":
-        return str(task.args.get("unit", "")).startswith("day:")
+    """flush 默认等的任务：到写进去的内容能被读到为止（当天的叙事写好、外部记忆框架同步完）。"""
+    if task.name == "memory.build":   # 日叙事（day:）、外部记忆框架的命名空间同步（ns:）
+        return str(task.args.get("unit", "")).startswith(("day:", "ns:"))
     return task.name in _ESSENTIAL
 
 

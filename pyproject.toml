@@ -41,7 +41,9 @@ milvus = ["pymilvus>=2.6.17,<2.7"]
 langfuse = ["langfuse==3.15.0", "openai==3.3.0", "httpx2==2.12.0", "httpcore2==2.12.0"]
 # 中文：人名按拼音匹配、画像解读用的农历节气
 zh = ["pypinyin>=0.51,<1", "lunar_python>=1.4.9,<2"]
-all = ["kristal[server,mysql,redis,s3,milvus,langfuse,zh]"]
+# 外部记忆框架 mem0（docs/internals/external-memory.md）：适配器用到它的内部对象，版本钉死
+mem0 = ["mem0ai==2.2.1"]
+all = ["kristal[server,mysql,redis,s3,milvus,langfuse,zh,mem0]"]
 dev = ["kristal[all]", "pytest>=8", "pyflakes>=3.2,<4", "fakeredis>=2.26,<2.41", "pytest-cov==7.1.0", "coverage==7.17.3"]
 
 [project.scripts]

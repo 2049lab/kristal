@@ -29,7 +29,8 @@ Items (raw input) ─► Observations / Segments ─► Facets (memory types) �
 ```bash
 pip install kristal                 # library, standalone (SQLite + local files), no other services needed
 pip install "kristal[server]"       # + HTTP service (kristal serve)
-pip install "kristal[all]"          # + MySQL, Redis, S3, Milvus, Langfuse, Chinese name/calendar support
+pip install "kristal[mem0]"         # + mem0 as a memory type (docs/internals/external-memory.md)
+pip install "kristal[all]"          # + MySQL, Redis, S3, Milvus, Langfuse, Chinese name/calendar support, mem0
 ```
 
 Python 3.11 or 3.12.
