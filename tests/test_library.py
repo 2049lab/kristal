@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from kristal import Kristal, KristalError
+from kristal.api.common import Access
 from kristal.starter.runtime import ConfigError
 
 MSGS = [{"role": "user", "content": "今天把新版本的发布计划定下来了。", "at": "2026-11-20T09:00:00+08:00"},
@@ -125,3 +126,16 @@ def test_library_pacing_defaults_yield_to_explicit_configuration(tmp_path, monke
     monkeypatch.delenv("KRISTAL_PIPELINE_SILENCE_SECONDS")
     with Kristal(cfg, data_dir=tmp_path / "d", storage="auto", pipeline="auto") as k:
         assert k.settings.pipeline_silence_seconds == 45                      # 配置文件
+
+
+@pytest.mark.parametrize("subtype", ["chat.im", "agent.session"])
+def test_add_conversation_types(tmp_path, subtype):
+    """库的 add 选素材类型：聊天、助手会话都进观察层成段；助手的话保留 assistant，不算在用户头上。"""
+    msgs = [{"role": "user", "content": "帮我记一下：周五下午发布新版本", "at": "2026-11-20T09:00:00+08:00"},
+            {"role": "assistant", "content": "好的，已记下周五下午发布。", "at": "2026-11-20T09:00:05+08:00"}]
+    with _open(tmp_path) as k:
+        [r] = k.add(msgs, user_id="alice", subtype=subtype)
+        assert r["status"] == "accepted" and k.flush(120)
+        item = k.services.items.get(k._caller("alice", None), r["item_id"], Access())["item"]
+        assert [m["role"] for m in item["payload"]["messages"]] == ["user", "assistant"]
+        assert item["processing"]["segmenting"] == "done"

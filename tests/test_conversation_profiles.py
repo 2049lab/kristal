@@ -1,0 +1,224 @@
+"""对话类素材的清洗规则包（internals/pipeline.md §6.6）：聊天 `conversation/chat.*`、助手会话 `conversation/agent.session`。
+领域规则（选包、拆单元、按条数切段、渲染）直接测；链路用内存实现 + 假时钟驱动，从写入到成段、到写出叙事。"""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from kristal.api.capture.items import ItemsBatchRequest
+from kristal.api.common import Access, Caller
+from kristal.application.container import build_services, default_registries
+from kristal.domain.graph.directory import ME, OTHERS
+from kristal.domain.models import ItemRecord
+from kristal.domain.observation.kinds.common import GapDurationSegmentation, MessageCountSegmentation
+from kristal.domain.observation.kinds.conversation import AGENT_SESSION_GAP, MessageUnits
+from kristal.domain.observation.model import SegmentDraft, TailState
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+
+ROOT = Path(__file__).resolve().parents[1]
+BEIJING = timezone(timedelta(hours=8))
+START = datetime(2026, 11, 10, 2, 0, tzinfo=timezone.utc)
+ASSIST = Caller("assistant", "demo", "u_alice", None, "aksk")
+
+
+def _at(minutes: float) -> str:
+    return (START + timedelta(minutes=minutes)).astimezone(BEIJING).isoformat()
+
+
+def _msg(mid: str, role: str, minutes: float, text: str, **extra) -> dict:
+    return {"id": mid, "role": role, "at": _at(minutes), "content": [{"type": "text", "text": text}], **extra}
+
+
+def _item(subtype: str, ext: str, messages: list[dict], thread: str | None = None, **payload) -> dict:
+    out = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": subtype,
+           "external_id": ext, "occurred_at": messages[0]["at"], "payload": {"messages": messages, **payload}}
+    return {**out, "thread_id": thread} if thread else out
+
+
+def _record(subtype: str, messages: list[dict], **payload) -> ItemRecord:
+    now = START.isoformat()
+    return ItemRecord("itm_1", "demo", "u_alice", "assistant", "conversation", subtype, "c-1", "1.0", "1",
+                      {"messages": messages, **payload}, "app", "declared", messages[0]["at"], now, now)
+
+
+# ---------------- 选包 ----------------
+
+@pytest.mark.parametrize("subtype, profile", [("chat.im", "chat"), ("agent.session", "agent_session"),
+                                              ("transcript.meeting", "transcript")])
+def test_each_conversation_type_has_its_own_profile(subtype, profile):
+    profiles, _ = default_registries(MockGenerator())
+    assert profiles.select(_record(subtype, [_msg("a", "user", 0, "早")])).name == profile
+
+
+def test_each_profile_declares_its_understanding_stage_and_scene():
+    profiles, _ = default_registries(MockGenerator())
+    chat = profiles.select(_record("chat.im", [_msg("a", "user", 0, "早")]))
+    agent = profiles.select(_record("agent.session", [_msg("a", "user", 0, "早")]))
+    assert chat.understander.stages == ("observation.understand.chat",)
+    assert agent.understander.stages == ("observation.understand.agent_session",)
+    assert chat.understander.scene.startswith("即时聊天") and "AI 助手" in agent.understander.scene
+
+
+# ---------------- 拆单元 ----------------
+
+def test_units_tag_the_assistant_and_skip_system_and_tool_messages():
+    msgs = [_msg("a", "user", 0, "帮我订明天的会议室"), _msg("b", "assistant", 0.1, "好的，订几点？"),
+            _msg("c", "tool", 0.2, "{\"ok\": true}"), _msg("d", "system", 0.3, "你是助手"),
+            _msg("e", "participant", 0.4, "我也去", sender={"id": "s1", "person_id": "p_3", "name": "张总"}),
+            _msg("f", "participant", 0.5, "收到", sender={"id": "s2"})]
+    units = MessageUnits(with_assistant=True).extract(_record("agent.session", msgs))
+    # 助手先是“其他人”、角色 assistant：切段时按写入时的归属换成这个 app 的 agent 人物
+    assert [(u.speaker, u.role) for u in units] == [(ME, "user"), (OTHERS, "assistant"), ("p_3", "participant"),
+                                                    (OTHERS, "participant")]
+    assert units[2].speaker_name == "张总"
+    # 转写线保持原来的取法：system、tool 也展开，assistant 记成 participant
+    legacy = MessageUnits().extract(_record("transcript.meeting", msgs[:4]))
+    assert [u.role for u in legacy] == ["user", "participant", "participant", "participant"]
+
+
+# ---------------- 按条数切段 ----------------
+
+def _units(n: int, step_min: float = 1, start_min: float = 0, speakers=(ME, "p_3")):
+    msgs = [_msg(f"m{i}", "user" if speakers[i % len(speakers)] == ME else "participant", start_min + i * step_min,
+                 f"第 {i} 条", **({} if speakers[i % len(speakers)] == ME else
+                                  {"sender": {"id": "s", "person_id": speakers[i % len(speakers)]}}))
+            for i in range(n)]
+    return MessageUnits(with_assistant=True).extract(_record("chat.im", msgs))
+
+
+def test_message_count_segmentation_hard_cut_soft_cut_and_tail():
+    seg = MessageCountSegmentation(gap=1800, max_messages=4, pause=60, silence=600)
+    now = START + timedelta(days=1)
+    # 间隔超过 30 分钟硬切
+    a = _units(3)
+    b = _units(6, start_min=40)[3:]
+    plan = seg.plan(a + b, TailState(None), now)
+    assert [len(d.units) for d in plan.closed] == [3, 3] and not plan.tail
+    # 攒满 4 条后在下一个“间隔 ≥ 60 秒或换人”的地方切；不到 1.5 倍不强切
+    plan = seg.plan(_units(9, step_min=0.5), TailState(None), now)
+    assert [len(d.units) for d in plan.closed] == [4, 4, 1]
+    # 尾部没静默够：留在尾部等
+    fresh = seg.plan(_units(3), TailState(None), START + timedelta(minutes=3))
+    assert not fresh.closed and len(fresh.tail) == 3
+
+
+def test_agent_session_is_one_segment_however_long_the_pauses():
+    seg = MessageCountSegmentation(gap=AGENT_SESSION_GAP, max_messages=60, silence=600)
+    units = _units(4, step_min=180, speakers=(ME,))           # 每条隔 3 小时
+    plan = seg.plan(units, TailState(None), START + timedelta(days=2))
+    assert [len(d.units) for d in plan.closed] == [4]
+
+
+def test_chat_renders_one_line_per_message():
+    profiles, _ = default_registries(MockGenerator())
+    chat = profiles.select(_record("chat.im", [_msg("a", "user", 0, "早")]))
+    units = _units(3, speakers=(ME,))
+    rendered = chat.renderer.render(SegmentDraft(tuple(units)))
+    assert rendered.text.count("第 ") == 3 and len([x for x in rendered.text.splitlines() if x.strip()]) == 3
+
+
+# ---------------- 链路 ----------------
+
+@pytest.fixture()
+def env():
+    clock = ManualClock(START + timedelta(hours=1))
+    queue = LocalTaskQueue(clock)
+    gen = MockGenerator()
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock,
+                         queue=queue, generator=gen, segmentation=GapDurationSegmentation(silence=600),
+                         debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30)
+    return svc, clock, queue, gen
+
+
+def _write(svc, *items):
+    return svc.items.write_batch(ASSIST, ItemsBatchRequest(items=list(items)))["results"]
+
+
+def _settle(clock, queue, minutes: float = 15):
+    for _ in range(int(minutes * 2)):
+        clock.advance(30)
+        queue.run_until_idle()
+
+
+def _segments(svc):
+    return [s for s in svc.ctx.pipeline.segments.on_day("demo", "u_alice", date(2026, 11, 10)) if not s.superseded]
+
+
+def test_chat_end_to_end_cuts_on_long_gaps(env):
+    svc, clock, queue, gen = env
+    msgs = [_msg("a", "user", 0, "周五一起吃饭？"), _msg("b", "participant", 1, "好啊", sender={"id": "s1", "person_id": "p_3"}),
+            _msg("c", "user", 120, "定在七点"), _msg("d", "participant", 121, "行", sender={"id": "s1", "person_id": "p_3"})]
+    [r] = _write(svc, _item("chat.im", "chat-1", msgs, participants=[{"id": "s1", "person_id": "p_3"}]))
+    assert r["status"] == "accepted"
+    clock.advance(timedelta(hours=3).total_seconds())
+    _settle(clock, queue)
+    segs = _segments(svc)
+    assert len(segs) == 2                                              # 两次聊天隔了两小时：两段
+    assert svc.items.get(ASSIST, r["item_id"], Access())["item"]["processing"]["segmenting"] == "done"
+
+
+def test_chat_late_messages_merge_into_the_same_segment(env):
+    svc, clock, queue, gen = env
+    first = [_msg("a", "user", 0, "明天开会吗"), _msg("b", "participant", 1, "开", sender={"id": "s1"})]
+    _write(svc, _item("chat.im", "chat-2", first, thread="dm-1"))
+    clock.advance(timedelta(hours=1).total_seconds())
+    _settle(clock, queue)
+    assert len(_segments(svc)) == 1
+    late = [_msg("c", "user", 5, "几点"), _msg("d", "participant", 6, "十点", sender={"id": "s1"})]
+    _write(svc, _item("chat.im", "chat-3", late, thread="dm-1"))           # 同一个聊天窗口，晚到的后半段
+    clock.advance(timedelta(hours=1).total_seconds())
+    _settle(clock, queue)
+    [seg] = _segments(svc)                                              # 重切成一段，旧段作废
+    assert all(t in seg.text for t in ("明天开会吗", "十点"))
+
+
+def test_agent_session_end_to_end_one_segment_with_the_assistant(env):
+    svc, clock, queue, gen = env
+    msgs = [_msg("a", "user", 0, "帮我规划下周去杭州"), _msg("b", "assistant", 0.2, "可以，先定出发时间。"),
+            _msg("c", "user", 90, "周三出发"), _msg("d", "assistant", 90.2, "好的，周三。")]
+    _write(svc, _item("agent.session", "sess-1", msgs))
+    clock.advance(timedelta(hours=3).total_seconds())
+    _settle(clock, queue)
+    [seg] = _segments(svc)
+    assert "{{me}}：帮我规划下周去杭州" in seg.text                             # 用户的话归本人
+    [code] = re.findall(r"\{\{(p_\w+)\}\}：可以，先定出发时间。", seg.text)      # 助手的话归这个 app 的 agent 人物
+    from kristal.api.graph.persons import ResolveRequest
+    assert svc.persons.resolve(ASSIST, ResolveRequest(person_ids=[code]))["persons"][code]["person_type"] == "agent"
+
+
+def test_chat_feeds_a_memory_type_that_consumes_it(env):
+    """人生叙事默认只读录音场景；记忆类型声明消费聊天后，聊天照样写成叙事（消费范围由第 2 步做成可配置）。"""
+    svc, clock, queue, gen = env
+    model = svc.ctx.pipeline.models.get("life_timeline")
+    model.sources = (*model.sources, "conversation/chat.*")
+    msgs = [_msg("a", "user", 0, "这周把发布说明写完"), _msg("b", "participant", 1, "好", sender={"id": "s1", "person_id": "p_3"})]
+    _write(svc, _item("chat.im", "chat-9", msgs))
+    clock.advance(timedelta(hours=1).total_seconds())
+    _settle(clock, queue, minutes=30)
+    assert svc.ctx.pipeline.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-10")
+
+
+def test_understanding_prompt_gets_the_scene_before_the_material(env):
+    """场景说明拼在素材说明前面交给理解；提示词正文不变。"""
+    svc, clock, queue, gen = env
+    seen = []
+    run = gen.run
+
+    def spy(spec, payload, *, trace="-"):
+        if spec.stage.startswith("observation.understand."):
+            seen.append((spec.stage, payload["material"]))
+        return run(spec, payload, trace=trace)
+
+    gen.run = spy
+    _write(svc, _item("chat.im", "chat-s", [_msg("a", "user", 0, "早")]),
+           _item("agent.session", "sess-s", [_msg("a", "user", 0, "帮我查天气"), _msg("b", "assistant", 0.1, "晴")]))
+    clock.advance(timedelta(hours=1).total_seconds())
+    _settle(clock, queue)
+    got = dict(seen)
+    assert got["observation.understand.chat"].startswith("即时聊天") and "conversation/chat.im" in got["observation.understand.chat"]
+    assert "AI 助手" in got["observation.understand.agent_session"]

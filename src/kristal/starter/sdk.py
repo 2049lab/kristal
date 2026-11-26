@@ -40,6 +40,7 @@ def _req(cls, **values: Any):
                               errors=[{"loc": list(x["loc"]), "msg": x["msg"]} for x in e.errors()]) from None
 
 
+_AGENT_ROLES = ("assistant", "system", "tool")
 _ESSENTIAL = {"item.process", "observation.segment", "memory.consume", "memory.index", "life_timeline.assign"}
 
 
@@ -111,7 +112,9 @@ class Kristal:
         """写入一段对话（messages）或协议格式的原文（items，见 docs/data-model.md Item），返回每条的写入结果。
 
         messages 的每一条：{"role": "user" | 其他, "content": 文字, "at": 发生时间（可选，带时区偏移）, "name": 说话人（可选）}；
-        role 是 user 的是用户本人说的，其余都算别人。同一个 external_id 再写一次是续写 / 覆盖。"""
+        role 是 user 的是用户本人说的。subtype 选素材类型：transcript.*（默认 transcript.ambient，录音转写）、
+        chat.im（即时聊天）、agent.session（和 AI 助手的会话）；聊天和助手会话里 role 为 assistant / system / tool 的
+        原样保留（助手归到这个 app 的 agent 人物），其余都算别人。同一个 external_id 再写一次是续写 / 覆盖。"""
         from kristal.api.capture.items import ItemsBatchRequest
         batch = [dict(x) for x in items or []]
         if messages is not None:
@@ -127,16 +130,21 @@ class Kristal:
         if not messages:
             raise ValueError("messages 不能为空")
         now = _now_local()
+        keep = () if subtype.startswith("transcript.") else _AGENT_ROLES   # 转写里没有助手：其余都算别人
         msgs = []
         for i, m in enumerate(messages):
-            me = m.get("role") == "user"
-            sender: dict[str, Any] = {"id": "user" if me else str(m.get("name") or m.get("role") or "other")}
-            if m.get("name"):
-                sender["name"] = str(m["name"])
-            if m.get("person_id"):
-                sender["person_id"] = m["person_id"]
-            msgs.append({"id": str(m.get("id") or f"m{i}"), "role": "user" if me else "participant", "sender": sender,
-                         "at": m.get("at") or now, "content": [{"type": "text", "text": str(m["content"])}]})
+            role = m.get("role")
+            role = role if role == "user" or role in keep else "participant"
+            msg: dict[str, Any] = {"id": str(m.get("id") or f"m{i}"), "role": role, "at": m.get("at") or now,
+                                   "content": [{"type": "text", "text": str(m["content"])}]}
+            if role in ("user", "participant"):
+                sender: dict[str, Any] = {"id": "user" if role == "user" else str(m.get("name") or m.get("role") or "other")}
+                if m.get("name"):
+                    sender["name"] = str(m["name"])
+                if m.get("person_id"):
+                    sender["person_id"] = m["person_id"]
+                msg["sender"] = sender
+            msgs.append(msg)
         item: dict[str, Any] = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": subtype,
                                 "external_id": external_id or f"conv-{uuid.uuid4().hex[:12]}",
                                 "occurred_at": msgs[0]["at"], "payload": {"messages": msgs}}

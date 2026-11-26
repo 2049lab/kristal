@@ -92,6 +92,36 @@ class GapDurationSegmentation(SegmentationPolicy):
         return max(1.0, (due - now).total_seconds() + 1)
 
 
+@dataclass(frozen=True)
+class MessageCountSegmentation(GapDurationSegmentation):
+    """对话类（聊天、助手会话）的切段：一条消息就是一个单元，长短按条数而不是时长算（internals/pipeline.md §6.6）。
+
+    - 硬切：相邻消息间隔 > gap；
+    - 软切：攒满 max_messages 条后，在下一个“间隔 ≥ pause 或换人”的地方切；强切：≥ 1.5 × max_messages 条；
+    - 尾部闭合、重切时找受影响的已闭合段，和 GapDurationSegmentation 一样。
+    """
+
+    gap: float = 1800          # 【初值】
+    max_messages: int = 60     # 【初值】
+    pause: float = 60          # 【初值】
+
+    def plan(self, units: Sequence[Unit], tail: TailState, now: datetime) -> SegmentPlan:
+        groups: list[list[Unit]] = []
+        cur: list[Unit] = []
+        for u in sorted(units, key=lambda u: (u.at, u.item_id, u.ref.locator)):
+            if cur:
+                gap = (u.at - max(x.end for x in cur)).total_seconds()
+                soft = len(cur) >= self.max_messages and (gap >= self.pause or u.speaker != cur[-1].speaker)
+                if gap > self.gap or soft or len(cur) >= 1.5 * self.max_messages:
+                    groups.append(cur)
+                    cur = []
+            cur.append(u)
+        if cur and self._silent(cur, tail, now):
+            groups.append(cur)
+            cur = []
+        return SegmentPlan(tuple(SegmentDraft(tuple(g)) for g in groups), tuple(cur))
+
+
 class TimelineRenderer(SegmentRenderer):
     """通用渲染：条目按时间排列，人物用代号；纯文本每行 `[HH:MM:SS] {{p_3}}：文本`；每个来源文件一个附件。
 
@@ -173,16 +203,18 @@ class LlmUnderstander(SegmentUnderstander):
     """经 Generator 端口调模型理解一段；人物表由 PersonCodec 编码，输出里的代号校验后存成模板。
     stage 是这个清洗规则包声明的模型阶段（observation.understand.<profile>），模型配置按它选模型。"""
 
-    def __init__(self, generator: Generator, stage: str):
+    def __init__(self, generator: Generator, stage: str, scene: str = ""):
         self.generator = generator
         self.spec = replace(UNDERSTAND, stage=stage)
         self.stages = (stage,)
+        self.scene = scene   # 这类素材是什么场景（如“即时聊天”），拼在素材说明前面；提示词正文不变
 
     def understand(self, seg: RenderedSegment, ctx: UnderstandContext) -> Understanding:
         codec = PersonCodec(seg.persons, seg.person_hints, ctx.persons)
         offset = seg.utc_offset
+        material = f"{self.scene}：{ctx.material}" if self.scene else ctx.material
         payload = {
-            "material": ctx.material, "material_short": ctx.material.split("（")[0],
+            "material": material, "material_short": ctx.material.split("（")[0],
             "time_range": f"{timeutil.local(seg.start, offset):%Y-%m-%d %H:%M} – {timeutil.hms(seg.end, offset)[:5]}",
             "clock_range": f"{timeutil.hms(seg.start, offset)[:5]}–{timeutil.hms(seg.end, offset)[:5]}",
             # 模型只看短代号（P1、P2）：先编码输入，再生成人物表

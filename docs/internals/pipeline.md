@@ -471,7 +471,9 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 | kind | `UnitExtractor` | `SegmentationPolicy` | `SegmentRenderer` | 依赖 / 难点 |
 |---|---|---|---|---|
 | `conversation/transcript.*`（✅ `transcript_profile`，`kinds/conversation.py`） | 一条消息（一句话） | 复用 `GapDurationSegmentation`（同语音线） | `TimelineRenderer(merge_speaker=True)`，没有原声附件 | 消息没有结束时间，按 `at` 切段；续写见 §6.3 |
-| 其他 `conversation` | 一条消息 | 间隔 > 30 分钟、单段 > 200 条；以后加话题闭合 | 正文保留，工具调用压成一句，去掉 `thinking`、`system` | `session` 密级的组带会话 |
+| `conversation/chat.*`（✅ `chat_profile`） | 一条消息；`role: assistant` 标成 assistant，切段时按写入时的归属换成 app 的 agent 人物；`system`、`tool` 不展开 | `MessageCountSegmentation`：间隔 > 30 分钟硬切，攒满 60 条后在“间隔 ≥ 60 秒或换人”处切，满 90 条强切【初值】；尾部闭合同语音线 | `TimelineRenderer(merge_speaker=False)`：一条消息一条 | 场景说明“即时聊天”拼在素材说明前交给理解（`observation.understand.chat`） |
+| `conversation/agent.session`（✅ `agent_session_profile`） | 同 chat | 同 chat，但不按间隔硬切（一次会话一段，间隔上限 7 天【初值】） | 同 chat | 场景说明“用户和 AI 助手的会话”（`observation.understand.agent_session`）；工具调用以后压成一句 |
+| 其他 `conversation` | 一条消息 | 同 chat；以后加话题闭合 | 正文保留，工具调用压成一句，去掉 `thinking`、`system` | `session` 密级的组带会话 |
 | 视频 `media` | 同音频 + 关键帧 | 复用 `GapDurationSegmentation` | 转写 + 关键帧描述 | 抽帧、`Captioner`；帧和转写对齐 |
 | 图片 `media` | 一张图 | 相邻间隔 > 2 小时 | 描述 + OCR | 截图量大，先去重、降频 |
 | `document` | 章节 / 标题块 | 短文一段，长文按章节 | 清洗后的正文 | 章节识别、PDF 解析 |
