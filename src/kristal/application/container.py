@@ -87,9 +87,10 @@ def assemble(ctx: AppContext, memory_models=None) -> Services:
 
 def default_registries(generator, segmentation=None, debounce_seconds: float | None = None,
                        assign_delay: float | None = None, event_debounce: float | None = None,
-                       story_debounce: float | None = None, memory_types=None):
+                       story_debounce: float | None = None, memory_types=None, extra_models=()):
     """注册清洗规则包和记忆类型：加一种 kind 或记忆，只在这里多注册一个。
-    memory_types 是部署级配置（[memory_types.<名字>]：enabled、sources），按它启用和覆盖消费范围。"""
+    memory_types 是部署级配置（[memory_types.<名字>]：enabled、sources、options），按它启用和覆盖消费范围；
+    extra_models 是额外可用的记忆类型（外部记忆框架的适配器、测试用的类型），同样按部署级配置启用。"""
     from kristal.domain.memory.registry import MemoryModelRegistry
     from kristal.domain.memory.types.life_timeline import LifeTimelineModel
     from kristal.domain.observation.kinds.audio import audio_profile
@@ -98,8 +99,8 @@ def default_registries(generator, segmentation=None, debounce_seconds: float | N
     silence = segmentation.silence if segmentation is not None else 600
     return (ProfileRegistry([audio_profile(generator, segmentation), transcript_profile(generator, segmentation),
                              chat_profile(generator, silence), agent_session_profile(generator, silence)]),
-            MemoryModelRegistry([LifeTimelineModel(debounce_seconds, assign_delay, event_debounce, story_debounce)])
-            .configured(memory_types))
+            MemoryModelRegistry([LifeTimelineModel(debounce_seconds, assign_delay, event_debounce, story_debounce),
+                                 *extra_models]).configured(memory_types))
 
 
 def sql_context(db, public_base_url: str, *, blob_storage=None, tickets=None, tokens=None, nonces=None,
@@ -141,7 +142,7 @@ def sql_repos(db):
 
 def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None, debounce_seconds=None,
                     directory=None, assign_delay: float | None = None, event_debounce: float | None = None,
-                    story_debounce: float | None = None, repos=None, memory_types=None):
+                    story_debounce: float | None = None, repos=None, memory_types=None, extra_models=()):
     """生产链路（单测、本地联调）：去重、锁、计数都在进程内；queue 是 LocalTaskQueue。
     repos 不给时观察层、记忆层的仓储也在进程内；给了（sql_repos）就用数据库的。"""
     from kristal.infrastructure.memory.pipeline import (MemoryCounter, MemoryCursorRepo, MemoryDedup,
@@ -160,7 +161,7 @@ def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None,
                                 cursors=MemoryCursorRepo(), dirty=MemoryDirtyRepo(),
                                 memories=MemoryMemoryRepo(segments, ctx.items), life_events=MemoryLifeEventRepo())
     profiles, models = default_registries(generator, segmentation, debounce_seconds, assign_delay, event_debounce,
-                                          story_debounce, memory_types)
+                                          story_debounce, memory_types, extra_models)
     dispatcher = Dispatcher(queue, MemoryDedup(), MemoryLocker(), MemoryCounter())
     rt = PipelineRuntime(ctx, repos.observations, repos.segments, repos.labels, repos.cursors, repos.dirty,
                          repos.memories, dispatcher, clock, profiles, models, generator,

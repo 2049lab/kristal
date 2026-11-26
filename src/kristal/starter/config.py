@@ -41,8 +41,9 @@ class MemoryTypeConfig(BaseModel):
     """部署级的记忆类型配置（kristal.toml 的 [memory_types.<名字>]，concepts · 记忆类型的路由）。"""
 
     model_config = ConfigDict(extra="forbid")
-    enabled: bool = True
+    enabled: bool | None = None        # 不写：按类型的默认（自建的类型默认启用，外部记忆框架默认不启用）
     sources: list[str] | None = None   # 覆盖类型自己声明的消费范围，如 ["conversation/chat.*"]；不写用类型的默认值
+    options: dict[str, Any] = {}       # 类型自己的配置项（外部记忆框架的连接、模型等），由类型自己校验
 
 
 class Settings(BaseSettings):

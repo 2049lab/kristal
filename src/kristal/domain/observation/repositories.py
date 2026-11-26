@@ -75,8 +75,9 @@ class SegmentRepo(Protocol):
 
     def count_using_item(self, account_domain: str, user_id: str, item_id: str) -> int: ...
 
-    def relabel(self, account_domain: str, user_id: str, labels: dict[str, tuple[str, Label]]) -> None:
-        """只改配料表（密级变严时立即并入新的组，concepts §6.7）。labels：segment_id → (label_id, Label)。"""
+    def relabel(self, account_domain: str, user_id: str, labels: dict[str, tuple[str, Label]]) -> list[SegmentChange]:
+        """改配料表（密级变严时立即并入新的组，concepts §6.7）。labels：segment_id → (label_id, Label)。
+        有效的段换了配料表时在 revision 日志里记一对 remove（旧配料表）+ add（新配料表），返回这些变化。"""
 
     def set_understanding(self, account_domain: str, user_id: str, segment_id: str, understanding: dict[str, Any]) -> bool:
         """只补理解的附加产出（存量回填，internals/life-events.md）：段的身份、正文、标题、摘要、配料表都不变，不写 revision 日志。

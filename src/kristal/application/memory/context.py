@@ -108,6 +108,8 @@ class ContextAppService:
         recs = {m.memory_id: m for m in scope.rt.memories.get_many(key.account_domain, key.user_id,
                                                                    [c.memory_id for c in found])}
         cands = [c for c in found if c.memory_id in recs and scope.classify(recs[c.memory_id])[0] == "readable"]
+        for c in cands:   # 外部记忆框架：命中结果放进要展示的记忆（权限已按原记录判定过）
+            recs[c.memory_id] = model.materialize(recs[c.memory_id], c.hint)
         held: Held = []
         if scope.visible.confirm:
             hids = [c.memory_id for c in model.recall(replace(q, limit=WITHHELD_SCAN), scope.confirm_scope(), store)]

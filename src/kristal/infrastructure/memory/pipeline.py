@@ -76,7 +76,7 @@ class MemorySegmentRepo:
                     old.superseded = False
                     rev = self._rev[key] = self._rev.get(key, 0) + 1
                     changes.append(SegmentChange(rev, old.segment_id, SegmentChange.ADD, old.start_at, old.utc_offset,
-                                                 old.kind, old.subtype, old.owner_app_id))
+                                                 old.kind, old.subtype, old.owner_app_id, old.label_id))
                     continue
                 rev = self._rev[key] = self._rev.get(key, 0) + 1
                 seg = copy.deepcopy(s)
@@ -84,7 +84,7 @@ class MemorySegmentRepo:
                 self._s[seg.segment_id] = seg
                 keys[seg.segment_key] = seg
                 changes.append(SegmentChange(rev, seg.segment_id, SegmentChange.ADD, seg.start_at, seg.utc_offset,
-                                             seg.kind, seg.subtype, seg.owner_app_id))
+                                             seg.kind, seg.subtype, seg.owner_app_id, seg.label_id))
             for s in batch.superseded:
                 cur = self._s.get(s.segment_id)
                 if cur is None or cur.superseded:
@@ -92,7 +92,7 @@ class MemorySegmentRepo:
                 cur.superseded = True
                 rev = self._rev[key] = self._rev.get(key, 0) + 1
                 changes.append(SegmentChange(rev, cur.segment_id, SegmentChange.REMOVE, cur.start_at, cur.utc_offset,
-                                             cur.kind, cur.subtype, cur.owner_app_id))
+                                             cur.kind, cur.subtype, cur.owner_app_id, cur.label_id))
             self._log.setdefault(key, []).extend(changes)
             stored = self.obs._o.get(o.observation_id)
             o.version = (stored.version if stored else 0) + 1
@@ -153,12 +153,24 @@ class MemorySegmentRepo:
     def count_using_item(self, domain: str, user: str, item_id: str) -> int:
         return len(self.using_items(domain, user, [item_id]))
 
-    def relabel(self, domain: str, user: str, labels: dict[str, tuple[str, Label]]) -> None:
+    def relabel(self, domain: str, user: str, labels: dict[str, tuple[str, Label]]) -> list[SegmentChange]:
+        key, changes = (domain, user), []
         with self.lock:
             for sid, (lid, lab) in labels.items():
                 s = self._s.get(sid)
-                if s is not None and (s.account_domain, s.user_id) == (domain, user):
-                    s.label_id, s.label = lid, lab
+                if s is None or (s.account_domain, s.user_id) != key or s.label_id == lid:
+                    continue
+                old = s.label_id
+                s.label_id, s.label = lid, lab
+                if s.superseded:
+                    continue
+                for op, label_id in ((SegmentChange.REMOVE, old), (SegmentChange.ADD, lid)):
+                    rev = self._rev[key] = self._rev.get(key, 0) + 1
+                    changes.append(SegmentChange(rev, sid, op, s.start_at, s.utc_offset, s.kind, s.subtype,
+                                                 s.owner_app_id, label_id))
+                s.revision = changes[-1].revision
+            self._log.setdefault(key, []).extend(changes)
+        return changes
 
     def set_understanding(self, domain: str, user: str, segment_id: str, understanding: dict) -> bool:
         with self.lock:

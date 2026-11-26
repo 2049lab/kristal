@@ -45,6 +45,14 @@ class MemoryReader(Protocol):
         """按 ID 取段（没作废的、作废的都给，调用方自己看 superseded）；light 同 SegmentRepo.get_many。"""
     def life_events(self) -> Any:
         """人生事件仓储（LifeEventRepo）；没装配时为 None。只有人生叙事用，别的记忆类型不碰。"""
+    def labels(self, key: UserKey) -> dict[str, Any]:
+        """这个用户的全部配料表：label_id → Label。"""
+        ...
+
+    def segment_changes(self, key: UserKey, after_revision: int, limit: int) -> list[Any]:
+        """revision 日志里 after_revision 之后的段变化（SegmentChange，含作废），按 revision 排序。"""
+        ...
+
     def assign_lag(self, key: UserKey) -> tuple[int, int]:
         """(归事件的游标, 用户最新的 revision)：日叙事等这一天的段都归过事件。"""
 
@@ -233,9 +241,27 @@ class MemoryModel(ABC):
         默认没有：只更新基础部分。"""
         return []
 
-    def change(self, record: MemoryRecord, typ: str) -> dict[str, Any]:
+    default_enabled: ClassVar[bool] = True   # 没在 [memory_types.<名字>] 里写 enabled 时启不启用；外部记忆框架默认不启用
+
+    def configure(self, options: Mapping[str, Any]) -> None:
+        """部署级配置 [memory_types.<名字>.options]：类型自己的配置项（外部记忆框架的连接、模型等）。默认不接受任何配置。"""
+        if options:
+            raise ValueError(f"记忆类型 {self.memory_type} 没有 options 配置项：{sorted(options)}")
+
+    def on_user_deleted(self, key: UserKey, label_ids: Sequence[str]) -> None:
+        """用户注销：Kristal 自己的数据由仓储删除；记忆类型在外部存了东西时在这里清理。label_ids 是这个用户全部的配料表。"""
+
+    def units_of_labels(self, label_ids: Sequence[str]) -> list[str]:
+        """按配料表划分工作单元的类型（外部记忆框架）：这些配料表对应的单元。密级变严时据此立即收紧它们的配料表。"""
+        return []
+
+    def materialize(self, record: MemoryRecord, hint: str) -> MemoryRecord:
+        """带问题读取时，把召回的候选变成要展示的那条记忆。默认原样；外部记忆框架把命中结果放进正文和来源。"""
+        return record
+
+    def change(self, record: MemoryRecord, typ: str) -> dict[str, Any] | None:
         """写成、更新、删除一条记忆时发给订阅方的变更（data-model Change）。typ 是 memory.created / updated / deleted；
-        类型可以把内部的单元换成自己的变更（人生叙事的事件发 life_event.*）。"""
+        类型可以把内部的单元换成自己的变更（人生叙事的事件发 life_event.*）；返回 None 表示不发。"""
         return {"type": typ, "memory_id": record.memory_id, "memory_type": record.memory_type}
 
     policy: ConsumptionPolicy | None = None   # 注册表绑定的 app 级路由；没绑定（单测）时不按 app 限制

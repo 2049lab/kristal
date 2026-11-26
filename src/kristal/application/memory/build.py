@@ -120,7 +120,9 @@ class BuildUnit(TaskHandler):
         # 整件事再做一遍（结果相同）；反过来的话，崩在两步之间父单元就永远不会重建
         if change is not None:
             typ, rec = change
-            rt.ctx.add_change(d, u, self._recipients(d, rec), model.change(rec, typ), "memories")
+            payload = model.change(rec, typ)
+            if payload is not None:   # 有的类型（外部记忆框架的账本）不发变更
+                rt.ctx.add_change(d, u, self._recipients(d, rec), payload, "memories")
             rt.submit_index(d, u, mt, [rec.memory_id], task.lane, task.trace)
             self._chapters(d, u, model, rec, typ)
         # 要用这条记忆更新谁的画像由记忆类型定（默认没有）。只在素材收完后的那一版触发：素材线一直开着、到了等待上限强制写的

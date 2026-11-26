@@ -555,7 +555,7 @@ POST /v1/tickets/{id}:read（记忆类票据，read_kind = memory）
 | `kristal_items`（生产链路用到的列） | `thread_id`、`observation_id`、`segmenting_status`、`received_version`；`shard` + `touched_ms` 给巡检 |
 | `kristal_observations` | ID 由（账号域, 用户, 写入方, `thread_id`）哈希确定，并发 upsert 结果相同；`state` 分档摘要、`pending` 尾部缓冲的 Unit 引用（不存正文）、`tail_days` 尾部单元落在用户的哪几天（§7“用户的哪一天”） |
 | `kristal_segments` | `segment_key` = 哈希（素材线、**配料表**、组成它的 Unit 引用）：重复提交 `INSERT IGNORE` 幂等；同样的 Unit 密级变了就是另一个段。`local_day` 这一段算用户的哪一天，叙事按它取段（`idx_user_day`）。`understanding`（2026-11-17 加）是理解的附加产出（场景、话题清单、情绪），唯一允许就地更新的列（存量回填）；没有这一列时代码读写都跳过 |
-| `kristal_segment_log` | revision 日志：每次提交一行 `add`（新段）或 `remove`（作废），带段的开始时间、时区、素材类型（`kind`、`subtype`）和写入方（`owner_app_id`）：记忆类型按部署级的消费范围和 app 级路由（`MemoryModel.consumes`，[concepts §6.3](../concepts.md#63-记忆层按类型垂直建模)）跳过无关的变化，不必读段。消费者按 revision 读，作废也看得到（只看 `segments.revision` 看不到作废） |
+| `kristal_segment_log` | revision 日志：每次提交一行 `add`（新段）或 `remove`（作废），带段的开始时间、时区、素材类型（`kind`、`subtype`）和写入方（`owner_app_id`）：记忆类型按部署级的消费范围和 app 级路由（`MemoryModel.consumes`，[concepts §6.3](../concepts.md#63-记忆层按类型垂直建模)）跳过无关的变化，不必读段；还带段的配料表（`label_id`），按配料表划分单元的外部记忆类型据此定单元。密级变严、段换了配料表时记一对 remove（旧配料表）+ add（新配料表）。消费者按 revision 读，作废也看得到（只看 `segments.revision` 看不到作废） |
 | `kristal_user_revisions` | 每个用户最新的 revision；T2 提交时 `SELECT … FOR UPDATE` 行锁分配，提交顺序 = revision 顺序 |
 | `kristal_segment_sources` | 段 → 原文（血缘）；按原文反查段（覆盖、密级变化、删除前计数） |
 | `kristal_consumer_cursors` | 每个记忆类型一个游标，条件更新只前进 |
