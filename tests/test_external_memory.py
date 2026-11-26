@@ -1,0 +1,231 @@
+"""外部记忆框架的接入（domain/memory/external.py）：用一个内存版的假外部框架测基类的编排。
+覆盖：默认不启用、options 校验；写入同步进命名空间、续写只追加、重切不重复写、覆盖产生更正、密级收紧真正删掉
+（按 ID 删、退回重建两条路）、重复投递不重复写；读取只查能读的命名空间、命中能溯源到段；注销清空；app 级路由。"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Sequence
+
+import pytest
+from pydantic import BaseModel
+
+from kristal.api.capture.items import ItemsBatchRequest, SetVisibilityRequest
+from kristal.api.common import Caller
+from kristal.api.objects import AppProfile
+from kristal.application.container import build_services, default_registries
+from kristal.domain.memory.external import (ADDED, REWRITTEN, ExternalChange, ExternalHit, ExternalMemoryModel, Ledger)
+from kristal.domain.observation.kinds.common import GapDurationSegmentation
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+
+from test_conversation_profiles import ROOT, START, _item, _msg, _settle
+
+ASSIST = Caller("assistant", "demo", "u_alice", None, "aksk")
+REC = Caller("recorder", "demo", "u_alice", None, "aksk")
+
+
+class FakeOptions(BaseModel):
+    model_config = {"extra": "forbid"}
+    supports_delete: bool = True
+
+
+class FakeExternalModel(ExternalMemoryModel):
+    """假外部框架：命名空间是字典；写入每个单元记一条；检索按关键词。"""
+
+    memory_type = "fake_ext"
+    sources = ("conversation/chat.*",)
+    config_model = FakeOptions
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.store: dict[str, dict[str, dict[str, Any]]] = {}
+        self.writes: list[tuple[str, str, str]] = []   # (命名空间, 变化类型, 单元)
+        self.dropped: list[str] = []
+        self._n = 0
+
+    def apply(self, namespace: str, changes: Sequence[ExternalChange], ledger: Ledger) -> dict[str, list[str]]:
+        out = {}
+        for c in changes:
+            self._n += 1
+            mid = f"m{self._n}"
+            text = " ".join(m["content"] for m in self.to_messages(c.new))
+            if c.kind == REWRITTEN:
+                text = f"更正：原来记的“{c.old.text if c.old else ''}”改为 {text}"
+            self.store.setdefault(namespace, {})[mid] = {"text": text, "refs": [c.ref]}
+            self.writes.append((namespace, c.kind, c.ref))
+            out[c.ref] = [mid]
+        return out
+
+    def search(self, namespace, query, limit, *, time_range=(None, None)):
+        hits = [ExternalHit(v["text"], float(sum(t in v["text"] for t in query.split())), tuple(v["refs"]), mid)
+                for mid, v in self.store.get(namespace, {}).items() if any(t in v["text"] for t in query.split())]
+        return sorted(hits, key=lambda h: -h.score)[:limit]
+
+    def drop(self, namespace):
+        self.dropped.append(namespace)
+        self.store.pop(namespace, None)
+
+    def delete_ids(self, namespace, ids):
+        if not self.options.supports_delete:
+            return False
+        for i in ids:
+            self.store.get(namespace, {}).pop(i, None)
+        return True
+
+
+def _env(**options):
+    clock = ManualClock(START + timedelta(hours=1))
+    queue = LocalTaskQueue(clock)
+    fake = FakeExternalModel()
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock,
+                         queue=queue, generator=MockGenerator(), segmentation=GapDurationSegmentation(silence=600),
+                         debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30,
+                         memory_types={"fake_ext": {"enabled": True, "options": options}}, extra_models=[fake])
+    return svc, clock, queue, svc.ctx.pipeline.models.get("fake_ext")
+
+
+def _write(svc, caller, *items):
+    return svc.items.write_batch(caller, ItemsBatchRequest(items=list(items)))["results"]
+
+
+def _run(clock, queue, hours: float = 1):
+    clock.advance(timedelta(hours=hours).total_seconds())
+    _settle(clock, queue, minutes=10)
+
+
+def _texts(fake):
+    return sorted(v["text"] for ns in fake.store.values() for v in ns.values())
+
+
+# ---------------- 注册和配置 ----------------
+
+def test_external_types_are_off_by_default_and_options_are_validated():
+    names = default_registries(MockGenerator(), extra_models=[FakeExternalModel()])[1].types()
+    assert names == ["life_timeline"]                                    # 外部框架默认不启用
+    on = default_registries(MockGenerator(), memory_types={"fake_ext": {"enabled": True}},
+                            extra_models=[FakeExternalModel()])[1]
+    assert on.types() == ["life_timeline", "fake_ext"]
+    with pytest.raises(ValueError, match="options 不对"):
+        default_registries(MockGenerator(), memory_types={"fake_ext": {"enabled": True, "options": {"x": 1}}},
+                           extra_models=[FakeExternalModel()])
+    with pytest.raises(ValueError, match="没有 options"):
+        default_registries(MockGenerator(), memory_types={"life_timeline": {"options": {"x": 1}}})
+
+
+# ---------------- 写入同步 ----------------
+
+def test_sync_appends_new_units_and_ignores_recuts():
+    svc, clock, queue, fake = _env()
+    msgs = [_msg("a", "user", 0, "周五发布新版本"), _msg("b", "participant", 1, "好", sender={"id": "s1", "person_id": "p_3"})]
+    _write(svc, ASSIST, _item("chat.im", "c1", msgs, thread="dm"))
+    _run(clock, queue)
+    assert [k for _, k, _ in fake.writes] == [ADDED, ADDED]
+    [ns] = fake.store
+    assert all("p_3" not in t and "{{" not in t for t in _texts(fake))     # 说话人换成名字交给外部框架
+    # 同一个聊天窗口晚到的后半段：旧段作废、重切成一段；旧的两条只是重切，不再写
+    _write(svc, ASSIST, _item("chat.im", "c2", [_msg("c", "user", 3, "我来写发布说明")], thread="dm"))
+    _run(clock, queue)
+    assert [k for _, k, _ in fake.writes] == [ADDED, ADDED, ADDED] and len(fake.store[ns]) == 3
+    [seg] = [x for x in svc.ctx.pipeline.segments.on_day("demo", "u_alice", START.date()) if not x.superseded]
+    rec = svc.ctx.pipeline.memories.get("demo", "u_alice", "fake_ext", f"ns:{seg.label_id}")   # 账本记录
+    assert len(rec.data["units"]) == 3 and rec.level == "namespace" and rec.content_template == ""
+    # 重复投递 / 巡检补投：账本已经是最新，不重复写
+    _run(clock, queue, hours=2)
+    assert len(fake.writes) == 3
+
+
+def test_overwrite_is_a_rewrite_with_the_old_text():
+    svc, clock, queue, fake = _env()
+    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我喜欢吃香菜")]))
+    _run(clock, queue)
+    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我不喜欢吃香菜")]))   # 同一个 external_id：覆盖
+    _run(clock, queue)
+    assert [k for _, k, _ in fake.writes] == [ADDED, REWRITTEN]
+    assert any(t.startswith("更正：原来记的“我喜欢吃香菜”") and "我不喜欢吃香菜" in t for t in _texts(fake))
+
+
+@pytest.mark.parametrize("supports_delete", [True, False])
+def test_tightened_visibility_really_removes_from_the_old_namespace(supports_delete):
+    svc, clock, queue, fake = _env(supports_delete=supports_delete)
+    [r] = _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "密码是 1234")]))
+    _write(svc, ASSIST, _item("chat.im", "c2", [_msg("a", "user", 0, "明天开会")], thread="other"))
+    _run(clock, queue)
+    before = {ns: dict(v) for ns, v in fake.store.items()}
+    assert len(before) == 1 and len(next(iter(before.values()))) == 2
+    svc.items.set_visibility(ASSIST, r["item_id"], SetVisibilityRequest(visibility="once"))   # 收紧：换配料表
+    _run(clock, queue)
+    [old_ns] = before
+    assert all("1234" not in v["text"] for v in fake.store.get(old_ns, {}).values())   # 旧命名空间里真的没了
+    assert any("明天开会" in v["text"] for v in fake.store.get(old_ns, {}).values())  # 仍然有效的还在
+    assert any("1234" in v["text"] for ns, vs in fake.store.items() if ns != old_ns for v in vs.values())
+    assert (old_ns in fake.dropped) is (not supports_delete)             # 不能按 ID 删时退回重建
+
+
+# ---------------- 读取 ----------------
+
+def _query(svc, caller, q):
+    from kristal.api.memory.context import ContextQueryRequest
+    return svc.context.query(caller, ContextQueryRequest.model_validate({"query": q, "recipe": "default"}))
+
+
+def test_reading_only_searches_readable_namespaces_and_traces_to_segments():
+    svc, clock, queue, fake = _env()
+    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "周五 发布 新版本")]))
+    _run(clock, queue)
+    pkg = _query(svc, ASSIST, "发布")
+    [sec] = [s for s in pkg["sections"] if s["memory_type"] == "fake_ext"]
+    [m] = sec["memories"]
+    assert "发布" in m["content"] and m["data"]["hits"][0]["segments"]
+    assert m["sources"] and m["sources"][0]["segment_id"] == m["data"]["hits"][0]["segments"][0]   # 溯源到段
+    other = _query(svc, REC, "发布")                                       # 别的 app 没有授权：查不到内容
+    assert all(not s["memories"] for s in other["sections"] if s["memory_type"] == "fake_ext")
+
+
+# ---------------- 注销、路由 ----------------
+
+def test_user_deletion_drops_the_namespaces():
+    from kristal.api.platform.admin import UserDeleteRequest
+    svc, clock, queue, fake = _env()
+    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "周五发布")]))
+    _run(clock, queue)
+    assert fake.store
+    svc.admin.delete_user(UserDeleteRequest(account_domain="demo", user_id="u_alice"))
+    assert not any(fake.store.values())
+
+
+def test_app_level_routing_keeps_data_out_of_the_external_type():
+    svc, clock, queue, fake = _env()
+    svc.config.put_profile(ASSIST, AppProfile(memory_types=["life_timeline"]))
+    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "周五发布")]))
+    _run(clock, queue)
+    assert fake.writes == []
+
+
+# ---------------- 变化分类（领域规则） ----------------
+
+def _u(ref, seg, rev="r1", text="x"):
+    from kristal.domain.memory.external import ExternalUnit
+    return ExternalUnit(ref, seg, START, "+08:00", "me", "用户", "user", text, ({"type": "text", "text": text},), rev)
+
+
+def _c(rev, seg, op):
+    from kristal.domain.observation.model import SegmentChange
+    return SegmentChange(rev, seg, op, START, "+08:00", "conversation", "chat.im", "assistant", "lbl_1")
+
+
+def test_classify_covers_recut_rewrite_withdraw_and_transient_units():
+    from kristal.domain.memory.external import RECUT, WITHDRAWN, classify
+    ledger = Ledger("ns", 10, {"a": {"rev": "r1", "ids": ["m1"], "seg": "s_old"},
+                               "b": {"rev": "r1", "ids": ["m2"], "seg": "s_old"},
+                               "c": {"rev": "r1", "ids": ["m3"], "seg": "s_old"}})
+    segs = {"s_old": [_u("a", "s_old"), _u("b", "s_old"), _u("c", "s_old")],
+            "s_new": [_u("a", "s_new"), _u("b", "s_new", rev="r2", text="改了"), _u("d", "s_new")],
+            "s_tmp": [_u("e", "s_tmp")]}
+    changes = [_c(11, "s_new", "add"), _c(12, "s_old", "remove"), _c(13, "s_tmp", "add"), _c(14, "s_tmp", "remove")]
+    out, alive, recut = classify(ledger, changes, segs, {u.ref: u for u in segs["s_old"]})
+    got = {c.ref: c.kind for c in out}
+    assert got == {"b": REWRITTEN, "c": WITHDRAWN, "d": ADDED}         # e 来了又走：不交给外部框架
+    assert recut == ["a"] and RECUT == "recut" and set(alive) == {"a", "b", "d"}
+    assert next(c for c in out if c.ref == "b").old.text == "x" and next(c for c in out if c.ref == "c").old_ids == ("m3",)
+    assert {c.ref for c in out if c.kind == WITHDRAWN} == {"c"}

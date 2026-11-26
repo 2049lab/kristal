@@ -55,6 +55,7 @@ Item ──T1──► 规则包选定 ──► 素材线 Observation ──T2�
 | 要加的 | 做什么 | 不用改 |
 |---|---|---|
 | 一种新的素材（新的 kind / subtype 进观察层） | 写一个 `ObservationProfile`（素材线怎么归组、单元怎么展开、怎么切段、渲染、理解、摘要，`domain/observation/strategies.py` 的几个策略），注册进 `ProfileRegistry` | T1 / T2 编排、记忆层 |
+| 接入一个开源记忆框架 | 写一个 `ExternalMemoryModel` 子类：`apply`、`search`、`drop`，按需 `delete_ids`、`to_messages`、`config_model`（[external-memory.md](external-memory.md)）；默认不启用，部署方在 `[memory_types.<名字>]` 里打开 | T1–T4、读取、权限、审计 |
 | 一种新的记忆类型 | 写一个 `MemoryModel` 子类：读哪些素材（`sources`）、受影响的单元、收集输入、生成、上卷、召回、对外字段；注册进 `MemoryModelRegistry`。需要专属接口就在 `api/memory/types/`、`application/memory/types/`、`controllers/memory/types/` 同名加一组 | T3 / T4、上下文包、观察层 |
 | 让一种记忆给画像供料 | 在它的 `MemoryModel` 里实现 `profile_requests`、`profile_material`、`profile_guide` | 画像服务、画像提示词、表结构 |
 | 画像加一项上层 | `domain/graph/profile.py` 的 `PROFILE_DIMENSIONS` 加一条 | 表结构、协议的形状 |
