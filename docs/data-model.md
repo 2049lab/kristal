@@ -137,6 +137,8 @@
 | `participants` | [Participant](#participant)`[]` | 否 | 说话人标签 → 身份的声明表（多人转写用）：每个文件声明一次，消息的 `sender.id` 引用这里的 `id`，`person_id` 写在这里就不用每句都写。传了时 `sender.id` 必须出现在表里；和消息上的 `sender.person_id` 冲突时以消息为准；再次写入时不带 `participants` 就沿用上一次的，带了就整个替换（[规则](concepts.md#83-人物从哪来只由外部建)）。agent 会话等不需要认人的对话不传 |
 | `messages` | [Message](#message)`[]` | 是 | 消息列表。同一 `external_id` 多次写入时按消息 `id` 合并：新消息追加，已有消息内容变了就覆盖 |
 
+按 subtype 选用的场景（[concepts 当前支持范围](concepts.md)）：`transcript.*` 是录音转写（每句话一条消息，按说话的停顿和时长切段）；`chat.*` 是人和人的即时聊天（一条消息一条，按聊天间隔和条数切段；聊天里的 AI 助手写 `role: assistant`）；`agent.session` 是用户和 AI 助手的一次会话（一次会话一段，太长时按条数切；`assistant` 的话归到这个 app 的 agent 人物，`system`、`tool` 消息不进入观察层）。消息格式三者相同。
+
 每条 `conversation` 都是一段完整的对话流，服务不处理会话之间的关系。来源有分叉、撤销等情况时（如 Codex 的 fork），由调用方整理成各自完整的对话流分别写入；公共的历史在两条里各出现一次，构建记忆时按事实去重。
 
 #### Message

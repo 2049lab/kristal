@@ -710,7 +710,7 @@ def test_extension_without_touching_orchestration(env):
 
     p = rt(svc)
     p.models.get("life_timeline").sources = ("*/*",)   # 这里测的是扩展点；线上人生叙事目前只读录音场景
-    p.profiles.register(replace(audio_profile(gen), name="chat", selector="conversation/chat.*",
+    p.profiles.register(replace(audio_profile(gen), name="ticket", selector="conversation/support.ticket",
                                 units=MessageUnits(), renderer=TimelineRenderer(merge_speaker=False),
                                 accepts=lambda item: item.kind is Kind.CONVERSATION))
 
@@ -747,7 +747,7 @@ def test_extension_without_touching_orchestration(env):
             return dict(record.data)
 
     p.models.register(DailyTopics())
-    conv = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "chat.im",
+    conv = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "support.ticket",
             "external_id": "ext-chat", "occurred_at": "2026-11-10T11:00:00+08:00", "payload": {"messages": [
                 {"id": "m1", "role": "user", "at": "2026-11-10T11:00:00+08:00", "content": [{"type": "text", "text": "在吗"}]},
                 {"id": "m2", "role": "assistant", "at": "2026-11-10T11:00:05+08:00",

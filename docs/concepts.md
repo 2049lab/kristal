@@ -498,7 +498,7 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 
 | 层 | 支持 | 其他 |
 |---|---|---|
-| 观察层 | 音频 `media`（`media_type: audio`），调用方自带带身份的转写（§6.2） | 其他 kind 照常写入、溯源，暂不进入观察层，`processing.segmenting` 为 `skipped` |
+| 观察层 | 音频 `media`（`media_type: audio`），调用方自带带身份的转写（§6.2）；对话 `conversation`：转写 `transcript.*`、即时聊天 `chat.*`、助手会话 `agent.session` | 其他 kind / subtype 照常写入、溯源，暂不进入观察层，`processing.segmenting` 为 `skipped` |
 | 记忆层 | 人生叙事 `life_timeline`（§6.4） | 以后按需增加类型 |
 
 ### 6.2 观察层：Item → Segment → Observation
@@ -538,7 +538,9 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 |---|---|---|
 | 音频 `media` | 一句话：说话人代号 + 文字 | ✅ |
 | 转写 `conversation/transcript.*` | 一句话：说话人代号 + 文字，和音频相同（没有原声附件） | ✅ |
-| 其他 `conversation` | 一条消息：用户和助手的正文，工具调用压成一句，去掉 `thinking`、`system` | 以后 |
+| 即时聊天 `conversation/chat.*` | 一条消息：说话人代号 + 文字；聊天里的 AI 助手（`role: assistant`）是这个 app 的 agent 人物 | ✅ |
+| 助手会话 `conversation/agent.session` | 一条消息：用户和助手的正文（助手是这个 app 的 agent 人物）；`system`、`tool` 消息和工具调用不展开，以后压成一句 | ✅ |
+| 其他 `conversation`（如 `support.ticket`） | 一条消息 | 以后 |
 | 视频 `media` | 一句话，或一个关键帧的描述 | 以后 |
 | 图片 `media` | 一张图：图片块 + 描述和 OCR | 以后 |
 | `document` | 一个段落；长文按章节切段 | 以后 |
