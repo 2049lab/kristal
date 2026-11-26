@@ -33,8 +33,9 @@ class MemoryModelRegistry:
         return iter(self._models.values())
 
     def configured(self, overrides: Mapping[str, Mapping[str, Any]] | None) -> "MemoryModelRegistry":
-        """部署级配置（kristal.toml 的 [memory_types.<名字>]）：enabled = false 的不注册；sources 覆盖类型自己的默认值。
-        写了不认识的类型、一个都没启用时报错（ValueError，组合根转成启动错误）。"""
+        """部署级配置（kristal.toml 的 [memory_types.<名字>]）：enabled = false 的不注册（没写时按类型的 default_enabled）；
+        sources 覆盖类型自己的默认值；options 交给类型自己校验（configure）。
+        写了不认识的类型、配置项不对、一个都没启用时报错（ValueError，组合根转成启动错误）。"""
         overrides = overrides or {}
         unknown = sorted(set(overrides) - set(self._models))
         if unknown:
@@ -42,10 +43,12 @@ class MemoryModelRegistry:
         out = MemoryModelRegistry()
         for name, model in self._models.items():
             cfg = overrides.get(name) or {}
-            if cfg.get("enabled", True) is False:
+            enabled = cfg.get("enabled")
+            if not (model.default_enabled if enabled is None else enabled):
                 continue
             if cfg.get("sources") is not None:
                 model.sources = tuple(cfg["sources"])
+            model.configure(cfg.get("options") or {})
             out.register(model)
         if not out.types():
             raise ValueError("memory_types 把全部记忆类型都关掉了：至少启用一种")

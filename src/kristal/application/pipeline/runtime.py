@@ -16,6 +16,7 @@ from kristal.domain.access.labels import Label, PermissionGroup
 from kristal.domain.capture.timing import latest_at
 from kristal.domain.errors import rate_limited
 from kristal.domain.graph.directory import NoPersonDirectory, PersonCard, PersonDirectory
+from kristal.domain.memory.model import UserKey
 from kristal.domain.memory.registry import MemoryModelRegistry
 from kristal.domain.models import Lane, ItemRecord, Stage, StageStatus
 from kristal.domain.observation.kinds.common import describe_material
@@ -220,12 +221,21 @@ class PipelineRuntime:
             segs = self.segments.using_items(d, u, [item.item_id])
             seg_labels = {s.segment_id: s.label.union(Label.of([group])) for s in segs}
             mems = self.memories.using_segments(d, u, list(seg_labels))
+            # 按配料表划分单元的记忆类型（外部记忆框架的账本）不记来源段：按段原来的配料表找到它的单元，一并收紧
+            old_labels = sorted({s.label_id for s in segs})
+            for model in self.models:
+                units = model.units_of_labels(old_labels)
+                if units:
+                    mems += [m for m in self.memories.of_units(d, u, model.memory_type, units)
+                             if m.memory_id not in {x.memory_id for x in mems}]
             mem_labels = {m.memory_id: m.label.union(Label.of([group])) for m in mems}
             all_labels = list(seg_labels.values()) + list(mem_labels.values())
             if all_labels:
                 self.labels.ensure(d, u, all_labels)
-                self.segments.relabel(d, u, {k: (v.label_id(d, u), v) for k, v in seg_labels.items()})
+                moved = self.segments.relabel(d, u, {k: (v.label_id(d, u), v) for k, v in seg_labels.items()})
                 self.memories.relabel(d, u, {k: (v.label_id(d, u), v) for k, v in mem_labels.items()})
+                if moved:   # 段换了配料表：按配料表划分单元的记忆类型（外部记忆框架）要把内容移到新的单元
+                    self.submit_consume(d, u, Lane.RT, trace)
                 for mt in {m.memory_type for m in mems}:  # 向量索引里的配料表随之更新（读取时仍按 MySQL 重新判定）
                     self.submit_index(d, u, mt, [m.memory_id for m in mems if m.memory_type == mt], Lane.RT, trace)
             step("密级变化", f"原文 {item.item_id} 密级变严：下游 {len(segs)} 段、{len(mems)} 条记忆的配料表已立即收紧",
@@ -238,6 +248,9 @@ class PipelineRuntime:
 
     def delete_user(self, d: str, u: str) -> None:
         step("注销", f"删除用户 {d}:{u} 的全部派生数据（记忆、脏标记、游标、配料表、段、素材线、事件、比对单、向量）")
+        label_ids = list(self.labels.all_of(d, u)) if self.labels is not None else []
+        for model in self.models:   # 记忆类型在外部存的东西（外部记忆框架的命名空间）先清
+            model.on_user_deleted(UserKey(d, u), label_ids)
         for repo in (self.memories, self.dirty, self.cursors, self.labels, self.segments, self.observations,
                      self.life_events):
             if repo is not None:

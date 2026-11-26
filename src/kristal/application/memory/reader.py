@@ -64,6 +64,12 @@ class RepoMemoryReader:
     def life_events(self) -> Any:
         return self.rt.life_events
 
+    def labels(self, key: UserKey) -> dict:
+        return self.rt.labels.all_of(key.account_domain, key.user_id)
+
+    def segment_changes(self, key: UserKey, after_revision: int, limit: int) -> list:
+        return self.rt.segments.log_after(key.account_domain, key.user_id, after_revision, limit)
+
     def assign_lag(self, key: UserKey) -> tuple[int, int]:
         from kristal.domain.memory.types.life_timeline_events import CONSUMER
         d, u = key.account_domain, key.user_id

@@ -241,6 +241,7 @@ CREATE TABLE `kristal_segment_log` (
 	`kind` varchar(16) NOT NULL DEFAULT '' COMMENT '这一段的素材 kind：记忆类型据此只看自己读的素材（为空表示未知，当作都读）',
 	`subtype` varchar(64) NOT NULL DEFAULT '' COMMENT '这一段的素材 subtype',
 	`owner_app_id` varchar(64) NOT NULL DEFAULT '' COMMENT '这一段的写入方 app：app 级路由据此判断交不交给某个记忆类型（为空表示未知，当作允许）',
+	`label_id` varchar(40) NOT NULL DEFAULT '' COMMENT '这一段的配料表：按配料表划分工作单元的记忆类型（外部记忆框架）据此定单元（为空表示未知）',
 	PRIMARY KEY (`account_domain`, `user_id`, `revision`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT 'revision 日志：观察层的变化流，各记忆类型按游标消费';
 

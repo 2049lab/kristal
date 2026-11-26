@@ -50,7 +50,7 @@ def test_settings_read_memory_types_from_toml_and_reject_bad_ones(tmp_path):
     from kristal.starter.config import settings_from
     s = settings_from(cfg)
     assert s.memory_types["life_timeline"].sources == ["conversation/chat.*"]
-    assert memory_type_overrides(s) == {"life_timeline": {"enabled": True, "sources": ["conversation/chat.*"]}}
+    assert memory_type_overrides(s) == {"life_timeline": {"enabled": None, "sources": ["conversation/chat.*"], "options": {}}}
     with pytest.raises(ConfigError, match="不认识"):
         memory_type_overrides(Settings(_env_file=None, memory_types={"nope": {}}))
     with pytest.raises(Exception):
