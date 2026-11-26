@@ -40,7 +40,7 @@ class ConsumeRevisions(TaskHandler):
             step("1 读变化", f"{mt} 的游标 {cursor} 之后没有新的段变化，结束", memory_type=mt, cursor=cursor)
             return
         # 只看这种记忆读的素材（model.sources）；不读的段变化直接跳过，游标照样推进
-        relevant = [c for c in changes if model.consumes(c.kind, c.subtype)]
+        relevant = [c for c in changes if model.consumes(c.kind, c.subtype, c.owner_app_id)]
         units: dict[str, int] = {}
         newest: dict[str, datetime] = {}  # 每个单元里最新的段变化：决定它的 T4 走哪条车道
         for c in relevant:

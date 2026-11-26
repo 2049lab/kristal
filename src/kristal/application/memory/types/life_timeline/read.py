@@ -203,7 +203,7 @@ class LifeTimelineAppService:
 
 def _waiting_events(rt, domain: str, user: str, day: date, model) -> bool:
     """这一天还有段没归过事件（日叙事要等它们归完，internals/life-events.md）：归事件的游标小于这天的段的最大 revision。"""
-    revs = [s.revision for s in rt.segments.on_day(domain, user, day) if model is None or model.consumes(s.kind, s.subtype)]
+    revs = [s.revision for s in rt.segments.on_day(domain, user, day) if model is None or model.consumes(s.kind, s.subtype, s.owner_app_id)]
     return bool(revs) and rt.cursors.get(domain, user, CONSUMER) < max(revs)
 
 

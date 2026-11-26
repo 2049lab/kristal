@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import dotenv_values
-from pydantic import SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, SecretStr, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict, TomlConfigSettingsSource
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -35,6 +35,14 @@ def config_path() -> Path | None:
 def read_toml(path: Path) -> dict[str, Any]:
     with open(path, "rb") as f:
         return tomllib.load(f)
+
+
+class MemoryTypeConfig(BaseModel):
+    """部署级的记忆类型配置（kristal.toml 的 [memory_types.<名字>]，concepts · 记忆类型的路由）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    sources: list[str] | None = None   # 覆盖类型自己声明的消费范围，如 ["conversation/chat.*"]；不写用类型的默认值
 
 
 class Settings(BaseSettings):
@@ -153,6 +161,8 @@ class Settings(BaseSettings):
     # 库调用时传进来的：主配置文件（代替 KRISTAL_CONFIG）、直接给的模型配置（models / stages / embedding / rerank）
     config_file: str = ""
     models_config: dict[str, Any] | None = None
+    # 启用哪些记忆类型、各自消费哪些素材（[memory_types.<名字>]）；不写时全部启用、按类型自己的声明
+    memory_types: dict[str, MemoryTypeConfig] = {}
     # 单独的模型配置文件（.toml 或 .json，内容是 models / stages / embedding / rerank）；留空读主配置文件里的这几张表，
     # 都没有而设置了 OPENAI_API_KEY 时用 OpenAI 的默认配置。密钥只写环境变量名（api_key_env），值从进程环境或 .env 读
     llm_config: str = ""

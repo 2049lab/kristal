@@ -114,6 +114,8 @@ class AppProfile(Model):
     types: dict[str, TypeConfig] | None = None
     # 结构按记忆类型各自的 params_model 在应用层校验（data-model ContextRecipe）
     context_recipes: dict[str, dict[str, Any]] | None = None
+    # 这个 app 的数据交给哪些记忆类型（concepts · 记忆类型的路由）；不写交给全部启用的类型，[] 表示都不交
+    memory_types: list[str] | None = None
 
 
 class TypeDefinition(Model):

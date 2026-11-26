@@ -1031,6 +1031,7 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 |---|---|---|---|
 | `context` | [Context](#context) | 否 | 全 app 通用的说明 |
 | `types` | `map<string, TypeConfig>` | 否 | 本 app 对某类数据的配置，键是完整的 `kind/subtype`（不支持前缀），如 `media/screen.screenshot` |
+| `memory_types` | `string[]` | 否 | 本 app 的数据交给哪些记忆类型（[规则](concepts.md#63-记忆层按类型垂直建模)）：只能填部署里已启用的类型，填了没启用的返回 422；`[]` 表示都不交；不写交给全部启用的类型 |
 | `context_recipes` | `map<string, ContextRecipe>` | 否 | 上下文包的组合规则，键是规则名，如 `default`、`daily_letter`（小写字母、数字、下划线）。没配 `default` 时使用平台的默认规则：全部记忆类型、各用默认值（[ContextRecipe](#contextrecipe)） |
 
 **`types` 和[类型注册](#typedefinition)的区别**：

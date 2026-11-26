@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from .base import MemoryModel
+from typing import Any, Mapping
+
+from .base import ConsumptionPolicy, MemoryModel
 
 
 class MemoryModelRegistry:
@@ -29,3 +31,27 @@ class MemoryModelRegistry:
 
     def __iter__(self):
         return iter(self._models.values())
+
+    def configured(self, overrides: Mapping[str, Mapping[str, Any]] | None) -> "MemoryModelRegistry":
+        """部署级配置（kristal.toml 的 [memory_types.<名字>]）：enabled = false 的不注册；sources 覆盖类型自己的默认值。
+        写了不认识的类型、一个都没启用时报错（ValueError，组合根转成启动错误）。"""
+        overrides = overrides or {}
+        unknown = sorted(set(overrides) - set(self._models))
+        if unknown:
+            raise ValueError(f"memory_types 里有不认识的记忆类型：{unknown}；可用的有 {self.types()}")
+        out = MemoryModelRegistry()
+        for name, model in self._models.items():
+            cfg = overrides.get(name) or {}
+            if cfg.get("enabled", True) is False:
+                continue
+            if cfg.get("sources") is not None:
+                model.sources = tuple(cfg["sources"])
+            out.register(model)
+        if not out.types():
+            raise ValueError("memory_types 把全部记忆类型都关掉了：至少启用一种")
+        return out
+
+    def bind_policy(self, policy: ConsumptionPolicy | None) -> None:
+        """绑定 app 级路由：之后每个类型的 consumes 都会按写入方 app 判断。"""
+        for model in self._models.values():
+            model.policy = policy

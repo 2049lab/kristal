@@ -39,7 +39,7 @@ class MemoryReader(Protocol):
         """画像快照（as_of 当天或之前最新的一份）：不是所有记忆类型都要，需要的在自己的 gather 里调。"""
     def person_segments(self, key: UserKey, codes: Sequence[str], lo: datetime, hi: datetime) -> list[Segment]:
         """这些人物代号出现过的、还没被替代的段（按段的人物索引查，[lo, hi) 按段的开始时间）。"""
-    def open_threads(self, key: UserKey, day: date, consumes: Callable[[str, str], bool] | None = None) -> int:
+    def open_threads(self, key: UserKey, day: date, consumes: Callable[[str, str, str], bool] | None = None) -> int:
         """还有几条素材线没闭合、还会给用户这一天产出段；consumes 给了时只数这种记忆读的素材线。"""
     def segments_by_ids(self, key: UserKey, segment_ids: Sequence[str], light: bool = False) -> list[Segment]:
         """按 ID 取段（没作废的、作废的都给，调用方自己看 superseded）；light 同 SegmentRepo.get_many。"""
@@ -193,6 +193,12 @@ class InterpretationMaterial:
     guide: str = ""
 
 
+class ConsumptionPolicy(Protocol):
+    """app 级路由（concepts · 记忆类型的路由）：写入方 app 允不允许某个记忆类型消费它的数据。实现在 application 层。"""
+
+    def allows(self, memory_type: str, owner_app_id: str) -> bool: ...
+
+
 class MemoryModel(ABC):
     memory_type: ClassVar[str]
     params_model: ClassVar[type[BaseModel]]
@@ -232,9 +238,14 @@ class MemoryModel(ABC):
         类型可以把内部的单元换成自己的变更（人生叙事的事件发 life_event.*）。"""
         return {"type": typ, "memory_id": record.memory_id, "memory_type": record.memory_type}
 
-    def consumes(self, kind: str, subtype: str) -> bool:
-        """这种记忆读不读这类素材的段；类型未知（旧数据）时当作读，宁可多重建一次也不漏。"""
-        return not kind or any(scope_matches(p, kind, subtype) for p in self.sources)
+    policy: ConsumptionPolicy | None = None   # 注册表绑定的 app 级路由；没绑定（单测）时不按 app 限制
+
+    def consumes(self, kind: str, subtype: str, owner_app_id: str = "") -> bool:
+        """这种记忆读不读这一段：素材类型在 sources 里（部署级可覆盖），并且写入方 app 允许这个类型。
+        类型、写入方未知（旧数据）时当作读，宁可多重建一次也不漏。"""
+        if kind and not any(scope_matches(p, kind, subtype) for p in self.sources):
+            return False
+        return not owner_app_id or self.policy is None or self.policy.allows(self.memory_type, owner_app_id)
 
     # ---- 生产 ----
     def aliases(self, record: MemoryRecord) -> dict[str, str]:

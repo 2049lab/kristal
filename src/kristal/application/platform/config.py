@@ -44,7 +44,14 @@ class ConfigAppService:
                 raise DomainError(422, "schema_invalid", f"types 的键 {key} 不合法", {"path": f"$.types.{key}"})
         if self.memory_models is not None:
             validate_recipes(data.get("context_recipes") or {}, self.memory_models)
+            enabled = set(self.memory_models.types())
+            for i, name in enumerate(data.get("memory_types") or []):
+                if name not in enabled:
+                    raise DomainError(422, "schema_invalid", f"记忆类型 {name} 没有启用；启用的有 {sorted(enabled)}",
+                                      {"path": f"$.memory_types[{i}]"})
         self.ctx.profiles.put(caller.app_id, data)  # 整体覆盖
+        if self.ctx.routing is not None:
+            self.ctx.routing.invalidate(caller.app_id)   # 本实例立即生效；别的实例在短缓存过期后生效
         return data
 
     def types(self, caller: Caller, kind: str | None, subtype: str | None) -> dict:

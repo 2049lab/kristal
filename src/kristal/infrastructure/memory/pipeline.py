@@ -76,7 +76,7 @@ class MemorySegmentRepo:
                     old.superseded = False
                     rev = self._rev[key] = self._rev.get(key, 0) + 1
                     changes.append(SegmentChange(rev, old.segment_id, SegmentChange.ADD, old.start_at, old.utc_offset,
-                                                 old.kind, old.subtype))
+                                                 old.kind, old.subtype, old.owner_app_id))
                     continue
                 rev = self._rev[key] = self._rev.get(key, 0) + 1
                 seg = copy.deepcopy(s)
@@ -84,7 +84,7 @@ class MemorySegmentRepo:
                 self._s[seg.segment_id] = seg
                 keys[seg.segment_key] = seg
                 changes.append(SegmentChange(rev, seg.segment_id, SegmentChange.ADD, seg.start_at, seg.utc_offset,
-                                             seg.kind, seg.subtype))
+                                             seg.kind, seg.subtype, seg.owner_app_id))
             for s in batch.superseded:
                 cur = self._s.get(s.segment_id)
                 if cur is None or cur.superseded:
@@ -92,7 +92,7 @@ class MemorySegmentRepo:
                 cur.superseded = True
                 rev = self._rev[key] = self._rev.get(key, 0) + 1
                 changes.append(SegmentChange(rev, cur.segment_id, SegmentChange.REMOVE, cur.start_at, cur.utc_offset,
-                                             cur.kind, cur.subtype))
+                                             cur.kind, cur.subtype, cur.owner_app_id))
             self._log.setdefault(key, []).extend(changes)
             stored = self.obs._o.get(o.observation_id)
             o.version = (stored.version if stored else 0) + 1

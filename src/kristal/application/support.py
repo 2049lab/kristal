@@ -59,6 +59,7 @@ class AppContext:
     retrieval: Any = None
     # 人物服务（application/graph/service.PersonService）：组合根按存储选仓储后挂上，web 和 worker 共用
     people: Any = None
+    routing: Any = None        # app 级路由（application/memory/routing.py）：改 App Profile 时让本实例立即生效
     # 身份比对、外貌描述（application/graph/recognition.PersonRecognition）：要模型，组装生成器之后挂上
     recognition: Any = None
     # 人物画像的生产（application/graph/profiles.PersonProfiles）：要模型，组装生成器之后挂上
