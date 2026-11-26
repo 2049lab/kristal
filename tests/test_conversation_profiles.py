@@ -222,3 +222,33 @@ def test_understanding_prompt_gets_the_scene_before_the_material(env):
     got = dict(seen)
     assert got["observation.understand.chat"].startswith("即时聊天") and "conversation/chat.im" in got["observation.understand.chat"]
     assert "AI 助手" in got["observation.understand.agent_session"]
+
+
+# ---------------- 多模态：消息里夹带的文件随段的附件交给下游 ----------------
+
+IMG = {"type": "image", "ref": {"url": "https://example.com/menu.png"}, "mime_type": "image/png", "name": "菜单"}
+
+
+def test_units_keep_file_blocks_and_text_shows_a_placeholder():
+    msgs = [{**_msg("a", "user", 0, "看看这家"), "content": [{"type": "text", "text": "看看这家"}, IMG,
+                                                          {"type": "json", "data": {"x": 1}}]},
+            {**_msg("b", "user", 1, ""), "content": [{"type": "image", "ref": {"url": "https://example.com/2.png"}}]}]
+    a, b = MessageUnits(with_assistant=True).extract(_record("chat.im", msgs))
+    assert [x["type"] for x in a.content] == ["text", "image"]           # json 块不进入观察层
+    assert a.text == "看看这家 [图片：菜单]" and b.text == "[图片]"        # 只有图片的消息也是一个单元
+
+
+def test_chat_segment_carries_inline_attachments(env):
+    svc, clock, queue, gen = env
+    msgs = [{**_msg("a", "user", 0, "这家怎么样"), "content": [{"type": "text", "text": "这家怎么样"}, IMG]},
+            _msg("b", "participant", 1, "看着不错", sender={"id": "s1", "person_id": "p_3"})]
+    _write(svc, _item("chat.im", "chat-img", msgs))
+    clock.advance(timedelta(hours=1).total_seconds())
+    _settle(clock, queue)
+    [seg] = _segments(svc)
+    assert "[图片：菜单]" in seg.text                                      # 理解、标题只看文字和占位
+    [att] = [x for x in seg.attachments if x["role"] == "inline"]
+    assert att == {"type": "image", "ref": IMG["ref"], "item_id": att["item_id"], "item_version": 1, "role": "inline",
+                   "anchor_at": att["anchor_at"], "locator": {"message_id": "a"}, "mime_type": "image/png",
+                   "name": "菜单"}
+    assert [b["type"] for b in seg.entries[0]["content"]] == ["text", "image"]   # entries 里也在原位置

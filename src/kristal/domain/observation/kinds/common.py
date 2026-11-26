@@ -12,7 +12,7 @@ from ...graph.directory import ME, PersonCodec, real_name, token
 from ...models import ItemRecord
 from ...ports import Generator
 from ..identities import IDENTIFY, guard
-from ..model import ObservationState, RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, \
+from ..model import FILE_BLOCKS, ObservationState, RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, \
     Understanding, Unit
 from ..strategies import IdentityContext, IdentityResolver, IdentityVerdict, ObservationBuilder, SegmentationPolicy, \
     SegmentRenderer, SegmentUnderstander, ThreadResolver, UnderstandContext
@@ -184,8 +184,16 @@ def _sources(units: list[Unit]) -> list[dict[str, Any]]:
 
 
 def _attachments(units: list[Unit]) -> list[dict[str, Any]]:
+    """段的附件（data-model SegmentAttachment）：音视频原文的片段（clip），加上消息里夹带的文件（inline）。
+    只引用原文里的文件，不复制；理解只看文字和占位，附件留给需要多模态的记忆类型自己取用。"""
     out: dict[str, dict[str, Any]] = {}
+    inline: list[dict[str, Any]] = []
     for u in units:
+        for b in u.content:
+            if b.get("type") in FILE_BLOCKS and b.get("ref"):
+                inline.append({"type": b["type"], "ref": b["ref"], "item_id": u.item_id, "item_version": u.item_version,
+                               "role": "inline", "anchor_at": timeutil.iso(u.at), "locator": dict(u.locator),
+                               **{k: b[k] for k in ("mime_type", "name") if b.get(k)}})
         if not u.file:
             continue
         a = out.get(u.item_id)
@@ -196,7 +204,7 @@ def _attachments(units: list[Unit]) -> list[dict[str, Any]]:
                               **({"range_ms": list(rng)} if rng else {})}
         elif rng and "range_ms" in a:
             a["range_ms"] = [min(a["range_ms"][0], rng[0]), max(a["range_ms"][1], rng[1])]
-    return list(out.values())
+    return list(out.values()) + inline
 
 
 class LlmUnderstander(SegmentUnderstander):

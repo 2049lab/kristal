@@ -37,6 +37,14 @@ class UnitRef:
         return UnitRef(d["item_id"], int(d["item_version"]), _locator_key(d["locator"]))
 
 
+FILE_BLOCKS = {"image": "图片", "audio": "音频", "video": "视频", "file": "文件"}   # 内容块里的文件类型 → 占位里的叫法
+
+
+def _placeholder(block: dict[str, Any]) -> str:
+    name = str(block.get("name") or "").strip()
+    return f"[{FILE_BLOCKS[block['type']]}：{name}]" if name else f"[{FILE_BLOCKS[block['type']]}]"
+
+
 @dataclass(frozen=True)
 class Unit:
     item_id: str
@@ -74,7 +82,10 @@ class Unit:
 
     @property
     def text(self) -> str:
-        return " ".join(b.get("text", "") for b in self.content if b.get("type") == "text").strip()
+        """给理解、叙事看的文字：文字块原样，文件块在原位置写成占位（如“[图片：截图1]”），内容本身随段的附件走。"""
+        parts = [b.get("text", "") if b.get("type") == "text" else _placeholder(b) for b in self.content
+                 if b.get("type") == "text" or b.get("type") in FILE_BLOCKS]
+        return " ".join(p for p in parts if p).strip()
 
 
 @dataclass(frozen=True)
