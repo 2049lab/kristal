@@ -538,8 +538,8 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 |---|---|---|
 | 音频 `media` | 一句话：说话人代号 + 文字 | ✅ |
 | 转写 `conversation/transcript.*` | 一句话：说话人代号 + 文字，和音频相同（没有原声附件） | ✅ |
-| 即时聊天 `conversation/chat.*` | 一条消息：说话人代号 + 文字；聊天里的 AI 助手（`role: assistant`）是这个 app 的 agent 人物 | ✅ |
-| 助手会话 `conversation/agent.session` | 一条消息：用户和助手的正文（助手是这个 app 的 agent 人物）；`system`、`tool` 消息和工具调用不展开，以后压成一句 | ✅ |
+| 即时聊天 `conversation/chat.*` | 一条消息：说话人代号 + 文字；消息里的图片、文件随段的附件保留（理解只看文字和占位）；聊天里的 AI 助手（`role: assistant`）是这个 app 的 agent 人物 | ✅ |
+| 助手会话 `conversation/agent.session` | 一条消息：用户和助手的正文（助手是这个 app 的 agent 人物），图片、文件同聊天；`system`、`tool` 消息和工具调用不展开，以后压成一句 | ✅ |
 | 其他 `conversation`（如 `support.ticket`） | 一条消息 | 以后 |
 | 视频 `media` | 一句话，或一个关键帧的描述 | 以后 |
 | 图片 `media` | 一张图：图片块 + 描述和 OCR | 以后 |

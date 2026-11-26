@@ -23,11 +23,22 @@ from ...access.labels import PermissionGroup
 from ...graph.directory import ME, OTHERS
 from ...models import ItemRecord
 from ...ports import Generator
-from ..model import Unit
+from ..model import FILE_BLOCKS, Unit
 from ..profiles import ObservationProfile
 from ..strategies import UnitExtractor
 from .common import (GapDurationSegmentation, ItemThread, LlmUnderstander, MessageCountSegmentation,
                      TieredSummaryBuilder, TimelineRenderer)
+
+
+def _blocks(content: list[dict]) -> tuple[dict, ...]:
+    """消息里保留的内容块：非空的文字，加上图片、音频、视频、文件块（原样，随段的附件交给下游）；json 块不进入观察层。"""
+    out = []
+    for b in content:
+        if b.get("type") == "text" and (b.get("text") or "").strip():
+            out.append({"type": "text", "text": b["text"].strip()})
+        elif b.get("type") in FILE_BLOCKS:
+            out.append(dict(b))
+    return tuple(out)
 
 
 class MessageUnits(UnitExtractor):
@@ -48,8 +59,7 @@ class MessageUnits(UnitExtractor):
         out: list[Unit] = []
         table = {str(pt["id"]): pt for pt in item.payload.get("participants") or [] if isinstance(pt, dict) and pt.get("id")}
         for m in item.payload.get("messages") or []:
-            blocks = tuple({"type": "text", "text": b["text"].strip()} for b in m.get("content") or []
-                           if b.get("type") == "text" and (b.get("text") or "").strip())
+            blocks = _blocks(m.get("content") or [])
             if not blocks or not m.get("at"):
                 continue
             if self.with_assistant and m.get("role") in ("system", "tool"):

@@ -542,8 +542,12 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | `ref` | [FileRef](#fileref) | 是 | 文件；服务生成的文件（如视频关键帧）也存成 Blob |
 | `item_id`、`item_version` | `string`、`integer` | 是 | 来自哪条原文 |
 | `range_ms` | `[integer, integer]` | 条件 | 音视频：在这个文件里的起止毫秒。一段跨多个文件时每个文件一个附件 |
-| `role` | `enum` | 是 | `clip` 原始片段 / `keyframe` 关键帧 / `photo` 照片 / `inline` 正文里的图片 |
+| `role` | `enum` | 是 | `clip` 原始片段 / `keyframe` 关键帧 / `photo` 照片 / `inline` 正文或消息里夹带的文件（对话消息里的图片、音频、视频、文件块，原样引用） |
 | `anchor_at` | `time` | 是 | 对应的绝对时间，用来和 `entries` 对齐 |
+| `locator` | [Locator](#locator) | 条件 | `inline`：来自原文的哪个位置，对话是 `{ "message_id": … }` |
+| `mime_type`、`name` | `string` | 否 | `inline`：原内容块上的媒体类型、显示名 |
+
+段的理解、标题、概括只看文字：消息里的文件块在 `text` 里写成占位（如 `[图片：菜单]`），文件本身放在 `attachments`，`entries` 里也按原位置保留。需要多模态的记忆类型自己从附件取用。
 
 ---
 
