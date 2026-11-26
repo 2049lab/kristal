@@ -343,7 +343,7 @@ class Reranker(ABC):
 
 | 服务 | 做什么 |
 |---|---|
-| `MemoryConsumeService`（T3） | 加锁 → 按游标取段 → `affected_units` → 批量标脏 → 推进游标 → 投递 T4（防抖） |
+| `MemoryConsumeService`（T3） | 加锁 → 按游标取段 → 按 `consumes`（消费范围 + app 级路由）过滤 → `affected_units` → 批量标脏 → 推进游标 → 投递 T4（防抖） |
 | `MemoryBuildService`（T4） | 加锁 → 读脏标记 → `gather` → 配料表 = 输入的组的并集 → `generate` → 条件写入记忆、来源、向量 → 发 `MemoryChanged` → 标脏 `parents` |
 | `MemoryReadService`（`memory/read.py`） | 读记忆的共用部分：每个请求算一次权限（`ReadScope`：可读 / 需要确认的配料表、被指定条目挡住的记忆）→ 按 ID 读 → withheld（票据里存被挡住的记忆 ID 和发起的接口）→ 渲染人物、`sources`、`include_segments`；票据取回按 ID 读，不重跑查询 |
 | `ContextAppService`（`context:query`） | 取组合规则 → `ReadScope` → 每种类型调 `model.recall(RecallQuery, 可读的配料表)` → 截断 → 同样的召回在需要确认的配料表里再跑一遍得到 withheld → 组装 |
@@ -555,7 +555,7 @@ POST /v1/tickets/{id}:read（记忆类票据，read_kind = memory）
 | `kristal_items`（生产链路用到的列） | `thread_id`、`observation_id`、`segmenting_status`、`received_version`；`shard` + `touched_ms` 给巡检 |
 | `kristal_observations` | ID 由（账号域, 用户, 写入方, `thread_id`）哈希确定，并发 upsert 结果相同；`state` 分档摘要、`pending` 尾部缓冲的 Unit 引用（不存正文）、`tail_days` 尾部单元落在用户的哪几天（§7“用户的哪一天”） |
 | `kristal_segments` | `segment_key` = 哈希（素材线、**配料表**、组成它的 Unit 引用）：重复提交 `INSERT IGNORE` 幂等；同样的 Unit 密级变了就是另一个段。`local_day` 这一段算用户的哪一天，叙事按它取段（`idx_user_day`）。`understanding`（2026-11-17 加）是理解的附加产出（场景、话题清单、情绪），唯一允许就地更新的列（存量回填）；没有这一列时代码读写都跳过 |
-| `kristal_segment_log` | revision 日志：每次提交一行 `add`（新段）或 `remove`（作废），带段的开始时间、时区和素材类型（`kind`、`subtype`：只读某些素材的记忆类型据此跳过无关的变化，不必读段）。消费者按 revision 读，作废也看得到（只看 `segments.revision` 看不到作废） |
+| `kristal_segment_log` | revision 日志：每次提交一行 `add`（新段）或 `remove`（作废），带段的开始时间、时区、素材类型（`kind`、`subtype`）和写入方（`owner_app_id`）：记忆类型按部署级的消费范围和 app 级路由（`MemoryModel.consumes`，[concepts §6.3](../concepts.md#63-记忆层按类型垂直建模)）跳过无关的变化，不必读段。消费者按 revision 读，作废也看得到（只看 `segments.revision` 看不到作废） |
 | `kristal_user_revisions` | 每个用户最新的 revision；T2 提交时 `SELECT … FOR UPDATE` 行锁分配，提交顺序 = revision 顺序 |
 | `kristal_segment_sources` | 段 → 原文（血缘）；按原文反查段（覆盖、密级变化、删除前计数） |
 | `kristal_consumer_cursors` | 每个记忆类型一个游标，条件更新只前进 |

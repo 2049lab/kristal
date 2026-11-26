@@ -56,7 +56,7 @@ class AssignEvents(TaskHandler):
         taken: list[SegmentChange] = []
         adds = 0
         for c in changes:
-            if c.op == SegmentChange.ADD and model.consumes(c.kind, c.subtype):
+            if c.op == SegmentChange.ADD and model.consumes(c.kind, c.subtype, c.owner_app_id):
                 if adds >= MAX_BATCH_SEGMENTS:
                     break
                 adds += 1
@@ -65,7 +65,7 @@ class AssignEvents(TaskHandler):
         new_rev = taken[-1].revision
         removed = list(dict.fromkeys(c.segment_id for c in taken if c.op == SegmentChange.REMOVE))
         add_ids = list(dict.fromkeys(c.segment_id for c in taken if c.op == SegmentChange.ADD
-                                     and model.consumes(c.kind, c.subtype)))
+                                     and model.consumes(c.kind, c.subtype, c.owner_app_id)))
         segs = [s for s in rt.segments.get_many(d, u, add_ids) if not s.superseded] if add_ids else []
         done = repo.processed(d, u, [s.segment_id for s in segs])
         segs = sorted((s for s in segs if s.segment_id not in done), key=lambda s: (s.start_at, s.segment_id))

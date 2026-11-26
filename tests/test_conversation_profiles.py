@@ -124,8 +124,8 @@ def test_chat_renders_one_line_per_message():
 
 # ---------------- 链路 ----------------
 
-@pytest.fixture()
-def env():
+def pipeline_env():
+    """内存实现 + 假时钟的生产链路（别的用例文件也复用）。"""
     clock = ManualClock(START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
     gen = MockGenerator()
@@ -133,6 +133,11 @@ def env():
                          queue=queue, generator=gen, segmentation=GapDurationSegmentation(silence=600),
                          debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30)
     return svc, clock, queue, gen
+
+
+@pytest.fixture()
+def env():
+    return pipeline_env()
 
 
 def _write(svc, *items):

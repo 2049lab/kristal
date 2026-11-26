@@ -229,6 +229,7 @@ class SegmentChange:
     utc_offset: str
     kind: str = ""     # 这一段的素材类型：记忆类型据此只看自己读的素材（旧数据为空：当作都读）
     subtype: str = ""
+    owner_app_id: str = ""   # 这一段的写入方：app 级路由据此判断交不交给某个记忆类型（为空：当作允许）
 
     ADD = "add"
     REMOVE = "remove"

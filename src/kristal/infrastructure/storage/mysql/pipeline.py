@@ -138,29 +138,30 @@ class MySQLSegmentRepo:
                         continue
                     rev += 1
                     tx.execute(f"INSERT INTO {self.tl} (account_domain, user_id, revision, segment_id, op, start_ms, "
-                               f"utc_offset, kind, subtype) VALUES (%s,%s,%s,%s,'add',%s,%s,%s,%s)",
-                               (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype))
+                               f"utc_offset, kind, subtype, owner_app_id) VALUES (%s,%s,%s,%s,'add',%s,%s,%s,%s,%s)",
+                               (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype,
+                                s.owner_app_id))
                     changes.append(SegmentChange(rev, s.segment_id, SegmentChange.ADD, s.start_at, s.utc_offset,
-                                                 s.kind, s.subtype))
+                                                 s.kind, s.subtype, s.owner_app_id))
                     continue
                 rev += 1
                 for src in s.sources:
                     tx.execute(f"INSERT IGNORE INTO {self.ts} (segment_id, item_id, account_domain, user_id, item_version) "
                                f"VALUES (%s,%s,%s,%s,%s)", (s.segment_id, src["item_id"], d, u, src["item_version"]))
                 tx.execute(f"INSERT INTO {self.tl} (account_domain, user_id, revision, segment_id, op, start_ms, utc_offset, "
-                           f"kind, subtype) VALUES (%s,%s,%s,%s,'add',%s,%s,%s,%s)",
-                           (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype))
+                           f"kind, subtype, owner_app_id) VALUES (%s,%s,%s,%s,'add',%s,%s,%s,%s,%s)",
+                           (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype, s.owner_app_id))
                 changes.append(SegmentChange(rev, s.segment_id, SegmentChange.ADD, s.start_at, s.utc_offset, s.kind,
-                                             s.subtype))
+                                             s.subtype, s.owner_app_id))
             for s in batch.superseded:
                 if not tx.execute(f"UPDATE {self.t} SET superseded=1 WHERE segment_id=%s AND superseded=0", (s.segment_id,)):
                     continue
                 rev += 1
                 tx.execute(f"INSERT INTO {self.tl} (account_domain, user_id, revision, segment_id, op, start_ms, utc_offset, "
-                           f"kind, subtype) VALUES (%s,%s,%s,%s,'remove',%s,%s,%s,%s)",
-                           (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype))
+                           f"kind, subtype, owner_app_id) VALUES (%s,%s,%s,%s,'remove',%s,%s,%s,%s,%s)",
+                           (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype, s.owner_app_id))
                 changes.append(SegmentChange(rev, s.segment_id, SegmentChange.REMOVE, s.start_at, s.utc_offset, s.kind,
-                                             s.subtype))
+                                             s.subtype, s.owner_app_id))
             tx.execute(f"UPDATE {self.tr} SET revision=%s WHERE account_domain=%s AND user_id=%s", (rev, d, u))
             tx.execute(f"UPDATE {self.to} SET start_ms=%s, end_ms=%s, state=%s, pending=%s, tail_days=%s, "
                        f"last_arrival_ms=%s, version=version+1, updated_ms=%s WHERE observation_id=%s",
@@ -221,11 +222,11 @@ class MySQLSegmentRepo:
         return r["utc_offset"] if r else None
 
     def log_after(self, domain: str, user: str, revision: int, limit: int) -> list[SegmentChange]:
-        rows = self.db.fetch_all(f"SELECT revision, segment_id, op, start_ms, utc_offset, kind, subtype FROM {self.tl} "
+        rows = self.db.fetch_all(f"SELECT revision, segment_id, op, start_ms, utc_offset, kind, subtype, owner_app_id FROM {self.tl} "
                                  f"WHERE account_domain=%s AND user_id=%s AND revision > %s ORDER BY revision LIMIT %s",
                                  (domain, user, revision, limit))
         return [SegmentChange(int(r["revision"]), r["segment_id"], r["op"], from_ms(r["start_ms"]), r["utc_offset"],
-                              r["kind"] or "", r["subtype"] or "") for r in rows]
+                              r["kind"] or "", r["subtype"] or "", r["owner_app_id"] or "") for r in rows]
 
     def latest_revision(self, domain: str, user: str) -> int:
         r = self.db.fetch_one(f"SELECT revision FROM {self.tr} WHERE account_domain=%s AND user_id=%s", (domain, user))

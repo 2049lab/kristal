@@ -25,3 +25,8 @@ base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
 model = "text-embedding-3-small"
 dimensions = 1536
+
+# 记忆类型的路由（docs/concepts.md §6.3）：不写时全部启用、按各类型的默认消费范围。
+# [memory_types.life_timeline]
+# enabled = true
+# sources = ["conversation/transcript.*", "media/recording.*", "conversation/chat.*"]

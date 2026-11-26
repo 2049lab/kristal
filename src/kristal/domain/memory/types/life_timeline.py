@@ -464,7 +464,7 @@ class LifeTimelineModel(MemoryModel):
         segs = reader.segments_on_day(key, day) if subject.is_user else \
             [s for s in reader.person_segments(key, sorted(subject.codes), *timeutil.any_zone_window(day))
              if s.local_day == day]
-        segs = sorted((s for s in segs if not s.superseded and self.consumes(s.kind, s.subtype)),
+        segs = sorted((s for s in segs if not s.superseded and self.consumes(s.kind, s.subtype, s.owner_app_id)),
                       key=lambda s: (s.start_at, s.segment_id))
         if not segs:
             return None
@@ -705,7 +705,7 @@ class LifeTimelineModel(MemoryModel):
         out = []
         if (n := reader.open_threads(key, day, self.consumes)):
             out.append(f"还开着的素材线 {n} 条")
-        segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype)]
+        segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype, s.owner_app_id)]
         cursor, _ = reader.assign_lag(key)
         if segs and cursor < (top := max(s.revision for s in segs)):
             out.append(f"还没归事件：归事件游标 {cursor}，这一天的段最大 revision {top}")
@@ -714,7 +714,7 @@ class LifeTimelineModel(MemoryModel):
     def events_assigned(self, key: UserKey, day: date, reader: MemoryReader) -> bool:
         """这一天的段都归过事件了吗（写日叙事要读“今天涉及的事”，internals/life-events.md）：归事件的游标不小于这天的段的 revision。
         归事件只等 30 分钟，日叙事本来就要等素材线收完，实际很少因为它多等。"""
-        segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype)]
+        segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype, s.owner_app_id)]
         if not segs:
             return True
         cursor, _ = reader.assign_lag(key)
@@ -722,7 +722,7 @@ class LifeTimelineModel(MemoryModel):
 
     def _gather_day(self, key: UserKey, unit: str, day: date, reader: MemoryReader) -> BuildInput:
         # 段落库时已按自己的时区算好挂在哪一天（Segment.local_day），直接按这一天取
-        segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype)]
+        segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype, s.owner_app_id)]
         segs.sort(key=lambda s: (s.start_at, s.segment_id))
         primary, budget = [], PRIMARY_TEXT_BUDGET
         share = budget // max(1, len(segs))

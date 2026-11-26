@@ -75,4 +75,4 @@ class RepoMemoryReader:
 
 def open_on_day(observations: Sequence, day: date, consumes=None) -> int:
     """这些还没闭合的素材线里，有几条还会给这一天产出段（只数这种记忆读的素材）。"""
-    return sum(1 for o in observations if o.is_open_on(day) and (consumes is None or consumes(o.kind, o.subtype)))
+    return sum(1 for o in observations if o.is_open_on(day) and (consumes is None or consumes(o.kind, o.subtype, o.owner_app_id)))
