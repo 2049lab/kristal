@@ -21,7 +21,7 @@ from typing import Any, Sequence
 from pydantic import BaseModel, ConfigDict
 
 from kristal.domain.memory.external import ExternalChange, ExternalHit, ExternalMemoryModel, Ledger
-from kristal.domain.ports import Embedder, Generator, PromptSpec
+from kristal.domain.ports import Embedder, GenerationError, Generator, PromptSpec
 from kristal.infrastructure.telemetry.logs import step
 
 STAGE = "mem0.extract"
@@ -77,13 +77,27 @@ class _KristalLlm:
 
 
 class _KristalEmbedder:
-    """mem0 的 embedding_model 接口 → Kristal 配置的向量模型。"""
+    """mem0 的 embedding_model 接口 → Kristal 配置的向量模型。
+
+    检索问题的向量化用 Kristal 的“问题”模式：超时短（query_timeout_seconds，默认 2 秒）、不重试，因为 Kristal 自己的
+    语义检索失败时能退回按时间读。mem0 没有退路：这一次失败整个命名空间就查不到，所以失败时再试一次
+    （两次都在基类 search_timeout 的总预算之内）。"""
+
+    SEARCH_ATTEMPTS = 2
 
     def __init__(self, embedder: Embedder):
         self.embedder = embedder
 
     def embed(self, text, memory_action=None):
-        return self.embedder.embed([text], query=memory_action == "search")[0]
+        if memory_action != "search":
+            return self.embedder.embed([text])[0]
+        for attempt in range(self.SEARCH_ATTEMPTS):
+            try:
+                return self.embedder.embed([text], query=True)[0]
+            except GenerationError as e:
+                if attempt + 1 >= self.SEARCH_ATTEMPTS:
+                    raise
+                step("mem0 检索", f"问题向量化失败（{e}），再试一次", _level="WARNING", error=str(e))
 
     def embed_batch(self, texts, memory_action="add"):
         return self.embedder.embed(list(texts), query=memory_action == "search")

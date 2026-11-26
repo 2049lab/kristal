@@ -144,3 +144,30 @@ def test_library_with_mem0_enabled_in_configuration(tmp_path):
         sections = {s["memory_type"]: s for s in k.context("alice", "杭州")["sections"]}
         assert sections["mem0"]["memories"] and "杭州" in sections["mem0"]["memories"][0]["content"]
     assert (tmp_path / "data" / "mem0" / "qdrant").exists()                # 默认存在本地数据目录下
+
+
+def test_search_embedding_retries_once_on_a_transient_failure():
+    """检索问题的向量化偶尔超时（实测 546 次里 1 次超过 2 秒）：mem0 没有退路，再试一次；两次都失败才报错。"""
+    from kristal.domain.ports import GenerationError
+    from kristal.infrastructure.memory_frameworks.mem0 import _KristalEmbedder
+
+    class Flaky:
+        dim = 4
+
+        def __init__(self, fails):
+            self.fails, self.calls = fails, []
+
+        def embed(self, texts, *, query=False, instruct=""):
+            self.calls.append(query)
+            if self.fails:
+                self.fails -= 1
+                raise GenerationError("向量化 调用失败：ReadTimeout")
+            return [[1.0, 0, 0, 0] for _ in texts]
+
+    ok = Flaky(1)
+    assert _KristalEmbedder(ok).embed("问题", "search") == [1.0, 0, 0, 0] and ok.calls == [True, True]
+    with pytest.raises(GenerationError):
+        _KristalEmbedder(Flaky(2)).embed("问题", "search")
+    doc = Flaky(0)
+    _KristalEmbedder(doc).embed("记忆", "add")
+    assert doc.calls == [False]                                          # 写入用文档模式（它自己有重试）
