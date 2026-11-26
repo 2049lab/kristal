@@ -143,6 +143,8 @@ def test_library_with_mem0_enabled_in_configuration(tmp_path):
         assert k.flush(120)                                                # 默认 flush 也等 mem0 同步完
         sections = {s["memory_type"]: s for s in k.context("alice", "杭州")["sections"]}
         assert sections["mem0"]["memories"] and "杭州" in sections["mem0"]["memories"][0]["content"]
+        only = k.context("alice", "杭州", memory_types=["mem0"])["sections"]          # 按类型名点名外部记忆类型
+        assert [s["memory_type"] for s in only] == ["mem0"] and only[0]["memories"]
     assert (tmp_path / "data" / "mem0" / "qdrant").exists()                # 默认存在本地数据目录下
 
 

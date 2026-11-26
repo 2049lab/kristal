@@ -5,13 +5,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import Field, field_validator
 
 from ..common import Access, Caller, Model, Out, TimeRange
 
-MemoryTypeName = Literal["life_timeline"]
+# 记忆类型名：内置的 life_timeline，以及部署启用的外部记忆类型（如 mem0）。是不是已启用的类型由服务按注册表判断
+MemoryTypeName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 
 
 class ConversationTurn(Model):

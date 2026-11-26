@@ -116,3 +116,36 @@ def summarize(rows: Sequence[dict[str, Any]], names: dict[int, str]) -> dict[str
 def save(path: Path, obj: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+class ModelChat:
+    """按 Kristal 模型配置（[models.<名字>]）直接调 OpenAI 兼容的 /chat/completions，返回纯文本。
+    评测的作答和评分要照搬官方提示词、要模型的原始输出，所以不走 Kristal 的 JSON 生成器。"""
+
+    def __init__(self, config: str | Path, name: str, temperature: float = 0.0, max_tokens: int = 8192):
+        import os
+        import tomllib
+
+        from dotenv import dotenv_values
+        m = tomllib.loads(Path(config).read_text(encoding="utf-8"))["models"][name]
+        key = os.environ.get(m.get("api_key_env", "")) or dotenv_values(".env").get(m.get("api_key_env", "")) or ""
+        auth = {"Authorization": f"Bearer {key}"} if m.get("auth_header", "bearer") == "bearer" else {"api-key": key}
+        self.url = m["base_url"].rstrip("/") + "/chat/completions"
+        self.headers = {**auth, **(m.get("extra_headers") or {}), "Content-Type": "application/json"}
+        self.body = {"model": m["model"], "temperature": temperature, "max_tokens": max_tokens, **(m.get("extra_body") or {})}
+        self.name, self.timeout = name, float(m.get("timeout_seconds", 600))
+
+    def __call__(self, messages: list[dict]) -> str:
+        import time
+
+        import httpx
+        for attempt in range(4):
+            try:
+                r = httpx.post(self.url, headers=self.headers, json={**self.body, "messages": messages}, timeout=self.timeout)
+                if r.status_code < 500 and r.status_code != 429:
+                    r.raise_for_status()
+                    return r.json()["choices"][0]["message"]["content"] or ""
+            except (httpx.TransportError, httpx.TimeoutException):
+                pass
+            time.sleep(2 * (attempt + 1))
+        raise RuntimeError(f"{self.name} 调用失败")

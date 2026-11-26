@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -187,14 +188,29 @@ class Mem0Model(ExternalMemoryModel):
             messages = [m for c in cs for m in self.to_messages(c.new)]
             meta = {"kristal_refs": [c.ref for c in cs], "kristal_segment": seg,
                     "created_at": cs[0].new.at.isoformat()}
-            res = self.memory.add(messages, user_id=namespace, metadata=meta, infer=o.infer,
-                                  prompt=self.instructions(cs[0].new) if o.infer else None)
+            res = self._add(messages, namespace, meta, self.instructions(cs[0].new) if o.infer else None)
             ids = [r["id"] for r in (res or {}).get("results", []) if r.get("id")]
             step("mem0 写入", f"段 {seg} 的 {len(cs)} 个单元写进 mem0（{namespace}），产生 {len(ids)} 条记忆",
                  namespace=namespace, segment_id=seg, units=[c.ref for c in cs], messages=messages, result=res)
             for c in cs:
                 out[c.ref] = ids
         return out
+
+    ADD_ATTEMPTS = 3
+
+    def _add(self, messages, namespace: str, meta: dict[str, Any], prompt: str | None) -> Any:
+        """一次 add，偶发失败（向量化超时、抽取输出不合格）时重试。mem0 在抽取、向量化都成功后才一次性写入，
+        失败的那次什么都没留下，所以重试不会重复写；不重试的话整批从头再来，前面已经写进去的段会被重复写入。"""
+        o: Mem0Options = self.options  # type: ignore[assignment]
+        for attempt in range(self.ADD_ATTEMPTS):
+            try:
+                return self.memory.add(messages, user_id=namespace, metadata=meta, infer=o.infer, prompt=prompt)
+            except Exception as e:  # noqa: BLE001  mem0 把模型、向量的错误包成自己的异常类型
+                if attempt + 1 >= self.ADD_ATTEMPTS:
+                    raise
+                step("mem0 写入", f"第 {attempt + 1} 次失败（{type(e).__name__}: {e}），重试", _level="WARNING",
+                     namespace=namespace, segment_id=meta.get("kristal_segment"), error=str(e))
+                time.sleep(2 * (attempt + 1))
 
     def instructions(self, first: ExternalUnit) -> str:
         """每次写入交给 mem0 的抽取说明（mem0 的 add(prompt=…) 会替换掉配置里的说明，所以在这里合起来）。"""
