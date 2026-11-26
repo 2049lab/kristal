@@ -23,6 +23,39 @@ directory and user profile sit alongside; every write and read is auditable.
 
 ---
 
+## 0. Kristal at a glance
+
+Kristal is a **shell for memory**. The shell owns everything memory types share; memory types are plugged in.
+
+| The shell (shared, built once) | Plugged in (one per memory type) |
+|---|---|
+| intake of many sources (recordings, transcripts, chats, assistant sessions, files) | how memories are modeled: a native `MemoryModel` (e.g. `life_timeline`) |
+| cleaning, threading, segmentation, understanding (per source profile) | or an adapter to an open-source framework: an `ExternalMemoryModel` subclass (e.g. `mem0`) whose storage and retrieval stay the framework's |
+| authorization (labels, grants, tickets), audit, tracing to raw items, erasure | which inputs it consumes (`sources`, deployment and app routing) |
+| unified consumption (context package), persons and profiles, multi-app sharing | its own options (`[memory_types.<name>.options]`) and optional dependency (`kristal[<name>]`) |
+
+Two entry points run the same runtime: the library (`from kristal import Kristal`) and the service (`kristal serve`,
+`kristal worker`, `KristalClient`). Storage, queue, files and vectors use what is configured and fall back to local
+defaults (SQLite, in-process queue, local directory, vectors in the database).
+
+### 0.1 Module map
+
+| Area | Where | What lives there |
+|---|---|---|
+| protocol | `docs/concepts.md`, `docs/data-model.md`, `docs/api.md`; `src/kristal/api/` | external behavior and request/response models |
+| sources | `domain/observation/kinds/` (`audio.py`, `conversation.py`, `common.py`) | source profiles: units, segmentation, rendering, understanding |
+| pipeline | `application/pipeline/` | T1 item → T2 segment → T3 consume → T4 build, tasks, sweeper |
+| memory types | `domain/memory/` (`base.py`, `registry.py`, `external.py`, `types/`) | the `MemoryModel` contract, routing, the external-framework base class, `life_timeline` |
+| framework adapters | `infrastructure/memory_frameworks/` | one module per framework (`mem0.py`); imports its library only when enabled |
+| reading | `application/memory/` (`context.py`, `read.py`, `retrieval.py`, `routing.py`) | context package, recall, rerank, app-level routing |
+| persons and profiles | `domain/graph/`, `application/graph/` | person directory, identity, profiles, interpretation |
+| access | `domain/access/`, `application/access/` | labels, read decisions, grants, tickets |
+| storage | `infrastructure/storage/` (`mysql/schema.sql` is the single schema), `infrastructure/memory/` | SQL repositories (MySQL and SQLite), Redis, S3, local files, in-memory implementations |
+| models | `infrastructure/llm/` | OpenAI-compatible generation, embedding, rerank; stage routing |
+| wiring | `starter/` (`config.py`, `runtime.py`, `sdk.py`, `client.py`, `web/`) | settings, deployment plan, composition, library, HTTP |
+| tests | `tests/` | by layer and chain; storage variants via `KRISTAL_TEST_STORAGE` |
+| benchmarks | `benchmarks/` | public benchmark harnesses (not packaged) |
+
 ## 1. Repository layout
 
 ```
@@ -316,6 +349,22 @@ cp .env.template .env                                     # optional; kristal.to
 - Commit with your own identity; never rewrite other people's authorship.
 - Never commit `.env`, logs, secrets, real user data, `.DS_Store` or `__pycache__`. Never force-push `main`.
 - Do not push to the shared remote or change repository visibility without maintainer approval.
+
+### 8.1 Working as a team
+
+- **Design before code.** A change that adds a source, a memory type, an adapter, a table, a configuration key or an
+  endpoint starts with a short proposal in `docs/design/YYYY-MM-DD-<topic>.md`: scope, interfaces, data and protocol
+  changes, tests, risks. Review it, then implement; when merged, fold it into the current docs and archive it.
+- **Own a slice.** One pull request touches one area of the module map where possible. Cross-area changes (for
+  example a new hook on `MemoryModel` plus its first user) land kernel first, then the user, as separate commits.
+- **Contracts are shared.** `MemoryModel`, `ExternalMemoryModel`, `ObservationProfile`, repository protocols, the
+  schema and the protocol docs are used by everyone: changing them needs a reviewer who owns a consumer.
+- **Schema changes** go into `infrastructure/storage/mysql/schema.sql` only (SQLite derives from it), with a note on
+  how existing databases upgrade.
+- **Every PR** passes `python -m pytest`, the SQLite run when storage is touched, and `pyflakes`; new behavior has
+  tests at the right layer; docs and `.env.template` are updated in the same PR.
+- **Adapters** pin the framework version, keep imports inside their module, never weaken the withdrawal guarantee
+  (withdrawn content must really be deleted), and come with an integration test that skips when the extra is absent.
 
 ## 9. Releases
 
