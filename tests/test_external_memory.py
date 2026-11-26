@@ -28,6 +28,7 @@ REC = Caller("recorder", "demo", "u_alice", None, "aksk")
 class FakeOptions(BaseModel):
     model_config = {"extra": "forbid"}
     supports_delete: bool = True
+    batch: bool = False          # True：像 mem0 一样按段批量写，一次写入的结果记在这一批的每个单元上
 
 
 class FakeExternalModel(ExternalMemoryModel):
@@ -46,6 +47,19 @@ class FakeExternalModel(ExternalMemoryModel):
 
     def apply(self, namespace: str, changes: Sequence[ExternalChange], ledger: Ledger) -> dict[str, list[str]]:
         out = {}
+        if self.options.batch:
+            groups: dict[str, list[ExternalChange]] = {}
+            for c in changes:
+                groups.setdefault(c.new.segment_id, []).append(c)
+            for seg, cs in groups.items():
+                self._n += 1
+                mid = f"b{self._n}"
+                self.store.setdefault(namespace, {})[mid] = {
+                    "text": " | ".join(m["content"] for c in cs for m in self.to_messages(c.new)), "refs": [c.ref for c in cs]}
+                for c in cs:
+                    self.writes.append((namespace, c.kind, c.ref))
+                    out[c.ref] = [mid]
+            return out
         for c in changes:
             self._n += 1
             mid = f"m{self._n}"
@@ -74,10 +88,10 @@ class FakeExternalModel(ExternalMemoryModel):
         return True
 
 
-def _env(**options):
+def _env(fake_cls=None, **options):
     clock = ManualClock(START + timedelta(hours=1))
     queue = LocalTaskQueue(clock)
-    fake = FakeExternalModel()
+    fake = (fake_cls or FakeExternalModel)()
     svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock,
                          queue=queue, generator=MockGenerator(), segmentation=GapDurationSegmentation(silence=600),
                          debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30,
@@ -229,3 +243,23 @@ def test_classify_covers_recut_rewrite_withdraw_and_transient_units():
     assert recut == ["a"] and RECUT == "recut" and set(alive) == {"a", "b", "d"}
     assert next(c for c in out if c.ref == "b").old.text == "x" and next(c for c in out if c.ref == "c").old_ids == ("m3",)
     assert {c.ref for c in out if c.kind == WITHDRAWN} == {"c"}
+
+
+class ReplacingFake(FakeExternalModel):
+    rewrite_replaces = True
+
+
+def test_batched_writes_are_rewritten_together_after_a_delete():
+    """按段批量写、改写时先删旧版：同一批里没变的单元跟着被删，基类把它们和新版一起补写回来。"""
+    svc, clock, queue, fake = _env(ReplacingFake, batch=True)
+    msgs = [_msg("a", "user", 0, "我喜欢吃香菜"), _msg("b", "user", 1, "我住在杭州")]
+    _write(svc, ASSIST, _item("chat.im", "c1", msgs))
+    _run(clock, queue)
+    [ns] = fake.store
+    assert len(fake.store[ns]) == 1                                       # 一批一条
+    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我不喜欢吃香菜"), msgs[1]]))
+    _run(clock, queue)
+    texts = _texts(fake)
+    assert len(texts) == 1 and "我不喜欢吃香菜" in texts[0] and "我住在杭州" in texts[0]   # 旧版删了，同批的补写了
+    assert "我喜欢吃香菜" not in texts[0].replace("我不喜欢吃香菜", "")
+    assert [k for _, k, _ in fake.writes].count(ADDED) == 4               # 第一次 2 个，删后补写 2 个

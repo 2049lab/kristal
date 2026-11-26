@@ -191,6 +191,10 @@ class ExternalMemoryModel(MemoryModel):
     sources = ("conversation/*",)
     debounce_seconds = 30                   # 【初值】
     narration = "first"
+    # True：改写时基类先按 ID 删掉旧版产生的外部记忆，再把新版交给 apply（适合只新增、不修改的框架，如 mem0 2.x）；
+    # False：旧版 ID 随 rewritten 交给 apply，怎么处理由子类决定（如写反例）
+    rewrite_replaces: ClassVar[bool] = False
+    search_timeout: ClassVar[float] = 5.0   # 带问题读取时，全部命名空间一起检索最多等多久（秒）【初值】
 
     def __init__(self) -> None:
         self.options: BaseModel = self.config_model()
@@ -262,20 +266,39 @@ class ExternalMemoryModel(MemoryModel):
         old_units = {u.ref: u for s in (*segs.values(), *old_segs.values()) for u in units_of(s, persons)
                      if ledger.units.get(u.ref, {}).get("seg") == s.segment_id}
         out, alive, recut = classify(ledger, changes, units, old_units)
+        deleted = self._deleted_ids(out)
+        changed = {c.ref for c in out}
+        # 一次写入产生的外部记忆记在这一批的每个单元上：删掉其中一个单元的，同批其他单元的信息也没了，要补写
+        siblings = sorted(r for r, v in ledger.units.items() if r not in changed and set(v.get("ids") or ()) & deleted)
         rebuild: list[ExternalUnit] = []
-        if any(c.kind == WITHDRAWN for c in out):   # 撤出可能要重建命名空间：备好仍然有效的全部单元
-            gone = {c.ref for c in out if c.kind == WITHDRAWN}
+        sibling_units: list[ExternalUnit] = []
+        gone = {c.ref for c in out if c.kind == WITHDRAWN}
+        if siblings or gone or deleted:
             keep = [r for r in ledger.units if r not in gone] + [r for r in alive if r not in ledger.units]
-            need = sorted({ledger.units[r]["seg"] for r in keep if r not in alive} - set(segs))
-            more = reader.segments_by_ids(key, need) if need else []
-            extra = self._persons(key, reader, more)
-            pool = {u.ref: u for s in more for u in units_of(s, {**persons, **extra})}
-            rebuild = [u for r in keep if (u := alive.get(r) or pool.get(r)) is not None]
+            pool = self._units_for(key, reader, ledger, [r for r in {*keep, *siblings} if r not in alive], segs, persons)
+            sibling_units = [u for r in siblings if (u := alive.get(r) or pool.get(r)) is not None]
+            if gone or deleted:   # 删不掉时要重建命名空间：备好仍然有效的全部单元
+                rebuild = [u for r in keep if (u := alive.get(r) or pool.get(r)) is not None]
         # 账本的配料表就是命名空间的配料表（不按段算：密级变严后，移走的段已经换成了新的配料表）
         label = reader.labels(key).get(label_id)
         return BuildInput(key, unit, extra_labels=(label,) if label is not None else (), extra={
             "namespace": namespace, "label_id": label_id, "ledger": ledger, "revision": last, "changes": out,
-            "recut": {r: alive[r].segment_id for r in recut}, "rebuild": rebuild, "record": record})
+            "recut": {r: alive[r].segment_id for r in recut}, "rebuild": rebuild, "siblings": sibling_units,
+            "record": record})
+
+    def _deleted_ids(self, changes: Sequence[ExternalChange]) -> set[str]:
+        """这批变化会按 ID 删掉的外部记忆：撤出的，以及（rewrite_replaces 时）改写的旧版。"""
+        return {i for c in changes if c.kind == WITHDRAWN or (c.kind == REWRITTEN and self.rewrite_replaces)
+                for i in c.old_ids}
+
+    def _units_for(self, key: UserKey, reader: MemoryReader, ledger: Ledger, refs: Sequence[str],
+                   loaded: Mapping[str, Segment], persons: Mapping[str, PersonCard]) -> dict[str, ExternalUnit]:
+        """账本里这些单元现在的样子：从它们所在的段里取（已经读过的段不再读）。"""
+        want = {ledger.units[r]["seg"] for r in refs if r in ledger.units}
+        more = reader.segments_by_ids(key, sorted(want - set(loaded))) if want - set(loaded) else []
+        cards = {**persons, **self._persons(key, reader, more)}
+        segs = [*(loaded[s] for s in want if s in loaded), *more]
+        return {u.ref: u for s in segs for u in units_of(s, cards) if u.ref in set(refs)}
 
     @staticmethod
     def _persons(key: UserKey, reader: MemoryReader, segments: Sequence[Segment]) -> dict[str, PersonCard]:
@@ -290,20 +313,26 @@ class ExternalMemoryModel(MemoryModel):
             return []                                   # 还没写过、也没有要写的
         writes = [c for c in changes if c.kind in (ADDED, REWRITTEN)]
         withdrawn = [c for c in changes if c.kind == WITHDRAWN]
-        ids = self.apply(namespace, writes, ledger) if writes else {}
-        for c in writes:
-            ledger.units[c.ref] = {"rev": c.new.rev, "ids": list(ids.get(c.ref) or ()), "seg": c.new.segment_id,
-                                   "at": timeutil.iso(c.new.at)}
         for ref, seg in ex["recut"].items():
             ledger.units[ref]["seg"] = seg
-        if withdrawn:
-            # 权限底线：撤出的内容必须从这个命名空间里真正消失。每个单元都记着外部记忆 ID、框架也能按 ID 删时按 ID 删；
-            # 否则（有单元没记到 ID，或者框架不支持）清空命名空间，用仍然有效的单元重写
-            gone = [i for c in withdrawn for i in c.old_ids]
-            for c in withdrawn:
-                ledger.units.pop(c.ref, None)
-            if not all(c.old_ids for c in withdrawn) or not self.delete_ids(namespace, gone):
-                self._rebuild(namespace, ex["rebuild"], ledger)
+        for c in withdrawn:
+            ledger.units.pop(c.ref, None)
+        deleted = sorted(self._deleted_ids(changes))
+        replaced = [c for c in writes if c.kind == REWRITTEN and self.rewrite_replaces]
+        # 权限底线：撤出的内容必须从这个命名空间里真正消失。都记着外部记忆 ID、框架也能按 ID 删时按 ID 删；
+        # 否则（有单元没记到 ID，或者框架不支持）清空命名空间，用仍然有效的单元重写
+        must = withdrawn + replaced
+        if must and (not all(c.old_ids for c in withdrawn) or (deleted and not self.delete_ids(namespace, deleted))):
+            self._rebuild(namespace, ex["rebuild"], ledger)
+        else:
+            if replaced:   # 旧版已删：改写当成新增交给 apply
+                writes = [replace(c, kind=ADDED, old_ids=()) if c in replaced else c for c in writes]
+            redo = [ExternalChange(ADDED, u.ref, new=u) for u in ex["siblings"]]
+            batch = writes + [c for c in redo if c.ref not in {w.ref for w in writes}]
+            ids = self.apply(namespace, batch, ledger) if batch else {}
+            for c in batch:
+                ledger.units[c.ref] = {"rev": c.new.rev, "ids": list(ids.get(c.ref) or ()), "seg": c.new.segment_id,
+                                       "at": timeutil.iso(c.new.at)}
         ledger.revision = max(ledger.revision, ex["revision"])
         times = [timeutil.parse(v["at"]) for v in ledger.units.values() if v.get("at")]
         start = min(times) if times else timeutil.now()
@@ -327,10 +356,12 @@ class ExternalMemoryModel(MemoryModel):
             return []
         records = store.by_time(q.key, self.memory_type, scope.label_ids, None, None, [], SEARCH_SCAN,
                                 scope.exclude)
+        found = store.map_parallel(
+            "外部记忆检索", lambda rec: self.search(rec.data.get("namespace") or "", q.query, q.limit,
+                                                 time_range=(q.time_lo, q.time_hi)), records, self.search_timeout)
         scored = []
-        for rec in records:
+        for rec, hits in zip(records, found):
             units = rec.data.get("units") or {}
-            hits = self.search(rec.data.get("namespace") or "", q.query, q.limit, time_range=(q.time_lo, q.time_hi))
             if not hits:
                 continue
             payload = [{"text": h.text, "score": h.score, "id": h.id, "data": h.data,

@@ -50,6 +50,23 @@ def within(what: str, timeout: float, fn: Callable[[], T], trace: str = "-") -> 
     return None, (time.perf_counter() - t0) * 1000
 
 
+def parallel_within(what: str, timeout: float, fns: list[Callable[[], T]]) -> list[T | None]:
+    """几个调用并行跑（带链路 ID），整体等到 timeout；超时或出错的那个返回 None，只记日志，不抛出。"""
+    t0 = time.perf_counter()
+    futs = [_CALLS.submit(tracing.carry(f)) for f in fns]
+    out: list[T | None] = []
+    for i, fut in enumerate(futs):
+        try:
+            out.append(fut.result(timeout=max(0.0, timeout - (time.perf_counter() - t0))))
+        except FutureTimeout:
+            step(what, f"第 {i + 1}/{len(futs)} 个超过 {timeout:.1f} 秒没返回，跳过", _level="WARNING", timeout_seconds=timeout)
+            out.append(None)
+        except Exception as e:  # noqa: BLE001  读路径上一个失败不让整个读取失败
+            step(what, f"第 {i + 1}/{len(futs)} 个失败，跳过", _level="WARNING", _exc=True, error=f"{type(e).__name__}: {e}")
+            out.append(None)
+    return out
+
+
 def parallel(fns: list[Callable[[], Any]]) -> list[Any]:
     """几种记忆类型并行召回（各自内部的模型调用自带超时）。用单独的池，避免和 within 的池互相等待。"""
     if len(fns) <= 1:

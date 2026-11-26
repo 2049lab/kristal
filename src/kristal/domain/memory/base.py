@@ -98,6 +98,10 @@ class MemoryQuery(Protocol):
                  levels: Sequence[str], limit: int, lo: datetime | None, hi: datetime | None) -> list[VectorHit]:
         """语义检索（问题向量化 → 向量索引），块级命中；不可用时返回空。"""
 
+    def map_parallel(self, what: str, fn: Callable[[Any], Any], items: Sequence[Any], timeout: float) -> list[Any]:
+        """对每一项并行调 fn（带链路 ID），整体最多等 timeout 秒；超时或出错的那一项是 None。"""
+        ...
+
     def renderer(self, record: MemoryRecord) -> Callable[[str], str]:
         """把这条记忆模板里的人物代号换成当前名字（按记忆类型的称呼规则）。"""
 
@@ -247,6 +251,9 @@ class MemoryModel(ABC):
         """部署级配置 [memory_types.<名字>.options]：类型自己的配置项（外部记忆框架的连接、模型等）。默认不接受任何配置。"""
         if options:
             raise ValueError(f"记忆类型 {self.memory_type} 没有 options 配置项：{sorted(options)}")
+
+    def close(self) -> None:
+        """进程退出前释放类型自己打开的资源（外部记忆框架的连接、本地文件锁）。默认没有。"""
 
     def on_user_deleted(self, key: UserKey, label_ids: Sequence[str]) -> None:
         """用户注销：Kristal 自己的数据由仓储删除；记忆类型在外部存了东西时在这里清理。label_ids 是这个用户全部的配料表。"""

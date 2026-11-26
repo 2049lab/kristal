@@ -90,6 +90,10 @@ class RepoMemoryQuery:
     def of_units(self, key: UserKey, memory_type: str, units) -> list[MemoryRecord]:
         return self.memories.of_units(key.account_domain, key.user_id, memory_type, list(units))
 
+    def map_parallel(self, what: str, fn, items, timeout: float) -> list:
+        from .retrieval import parallel_within
+        return parallel_within(what, timeout, [lambda x=x: fn(x) for x in items])
+
     def semantic(self, key: UserKey, memory_type: str, text: str, label_ids, levels, limit, lo, hi):
         r = self.retrieval
         if r is None or not r.semantic_ready or not label_ids or not text:
