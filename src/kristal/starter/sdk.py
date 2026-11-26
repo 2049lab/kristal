@@ -62,14 +62,18 @@ class Kristal:
         from .infra import build_infra
         from .log_setup import setup_library_logging
         from .runtime import build_runtime
-        values = {**LIBRARY_DEFAULTS, **(dict(config) if isinstance(config, Mapping) else {}), **settings}
+        values = {**(dict(config) if isinstance(config, Mapping) else {}), **settings}
         if isinstance(config, Mapping) and any(k in config for k in ("models", "stages", "embedding", "rerank")):
             values["models_config"] = {k: config[k] for k in ("models", "stages", "embedding", "rerank") if k in config}
             for k in ("models", "stages", "embedding", "rerank"):
                 values.pop(k, None)
         self.settings = settings_from(None if isinstance(config, Mapping) else config, **values)
-        if "log_dir" not in self.settings.model_fields_set:   # 没指定：日志和数据放在一起
-            self.settings = self.settings.model_copy(update={"log_dir": self.settings.data_path / "logs"})
+        # 库形态的默认节奏只替代内置默认值：参数、环境变量、配置文件里给了的照用（优先级和服务端一样）
+        given = self.settings.model_fields_set
+        update = {k: v for k, v in LIBRARY_DEFAULTS.items() if k not in given}
+        if "log_dir" not in given:   # 没指定：日志和数据放在一起
+            update["log_dir"] = self.settings.data_path / "logs"
+        self.settings = self.settings.model_copy(update=update)
         setup_library_logging(self.settings.log_dir, self.settings.log_level,
                               line_max_chars=self.settings.log_line_max_chars)
         self.infra = build_infra(self.settings)

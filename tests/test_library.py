@@ -108,3 +108,20 @@ def test_http_client_has_the_same_methods_against_a_strict_server(tmp_path):
         with pytest.raises(KristalError) as e:
             bad.memories("alice")
         assert e.value.http_status == 401
+
+
+def test_library_pacing_defaults_yield_to_explicit_configuration(tmp_path, monkeypatch):
+    """库形态的默认节奏（静默期 2 秒等）只替代内置默认值：环境变量、配置文件、构造参数给了的照用。"""
+    from kristal.starter.sdk import LIBRARY_DEFAULTS
+    with _open(tmp_path / "a") as k:
+        assert k.settings.pipeline_silence_seconds == LIBRARY_DEFAULTS["pipeline_silence_seconds"]
+    monkeypatch.setenv("KRISTAL_PIPELINE_SILENCE_SECONDS", "120")
+    with _open(tmp_path / "b") as k:
+        assert k.settings.pipeline_silence_seconds == 120                     # 环境变量
+    with _open(tmp_path / "c", pipeline_silence_seconds=30) as k:
+        assert k.settings.pipeline_silence_seconds == 30                      # 构造参数最优先
+    cfg = tmp_path / "kristal.toml"
+    cfg.write_text("pipeline_silence_seconds = 45\nllm_provider = \"mock\"\n", encoding="utf-8")
+    monkeypatch.delenv("KRISTAL_PIPELINE_SILENCE_SECONDS")
+    with Kristal(cfg, data_dir=tmp_path / "d", storage="auto", pipeline="auto") as k:
+        assert k.settings.pipeline_silence_seconds == 45                      # 配置文件
