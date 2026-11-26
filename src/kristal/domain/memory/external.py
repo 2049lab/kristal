@@ -31,6 +31,7 @@ from .base import MemoryModel, MemoryReader, RecallQuery, RecallScope, MemoryQue
 from .model import BuildInput, Candidate, MemoryDraft, MemoryRecord, UserKey
 
 UNIT_PREFIX = "ns:"
+USER_LABEL = "用户"            # 用户本人没有名字时的叫法
 LEDGER_MAX_UNITS = 50_000   # 一个命名空间的账本最多记这么多单元，超过告警（以后按时间拆分命名空间）【初值】
 CHANGES_PAGE = 1000          # 一次读多少条段变化
 SEARCH_SCAN = 50             # 带问题读取时最多查多少个命名空间【初值】
@@ -138,7 +139,7 @@ def units_of(segment: Segment, persons: Mapping[str, PersonCard]) -> list[Extern
     for e in segment.entries:
         speaker = e.get("speaker")
         card = persons.get(speaker) if speaker else None
-        name = (card.name if card and card.name else None) or ("用户" if speaker == ME else str(speaker or ""))
+        name = (card.name if card and card.name else None) or (USER_LABEL if speaker == ME else str(speaker or ""))
         out.append(ExternalUnit(unit_ref(e), segment.segment_id, timeutil.parse(e["at"]), segment.utc_offset, speaker,
                                 name, e.get("role"), _text(e.get("content") or []), tuple(e.get("content") or []),
                                 _rev(e)))
@@ -220,11 +221,12 @@ class ExternalMemoryModel(MemoryModel):
         return False
 
     def to_messages(self, unit: ExternalUnit) -> list[dict[str, Any]]:
-        """一个单元 → 外部框架的消息。默认：用户、助手按角色，其他人的话写明是谁说的，都带上当地时间。"""
+        """一个单元 → 外部框架的消息。默认：用户、助手按角色；写明是谁说的（用户本人知道名字时也写，抽出的事实主语明确），
+        都带上当地时间。"""
         when = f"{timeutil.local(unit.at, unit.utc_offset):%Y-%m-%d %H:%M}"
         if unit.role == "assistant":
             return [{"role": "assistant", "content": unit.text}]
-        who = "" if unit.role == "user" else f"{unit.speaker_name}："
+        who = "" if unit.role == "user" and unit.speaker_name == USER_LABEL else f"{unit.speaker_name}："
         return [{"role": "user", "content": f"[{when}] {who}{unit.text}"}]
 
     def namespace_of(self, key: UserKey, label_id: str) -> str:

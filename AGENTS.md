@@ -37,7 +37,8 @@ kristal/
 ├── tests/             tests by layer, see §7; sample data in tests/fixtures/mock_data (fictional)
 ├── .github/           CI
 ├── examples/          example configuration (model providers)
-└── scripts/           maintenance, benchmark and load-test scripts
+├── benchmarks/        public benchmark harnesses (not packaged; datasets and results are gitignored)
+└── scripts/           maintenance and load-test scripts
 ```
 
 Keep the root minimal. Discuss new top-level directories in an issue first and update this section.
