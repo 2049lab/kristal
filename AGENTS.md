@@ -198,6 +198,30 @@ context package, profile service) never knows concrete sources or facets.
 - New dependencies go into `pyproject.toml`. Prefer stable releases published more than 7 days ago, avoid unbounded
   version ranges, and use only licenses compatible with MIT (MIT, BSD, Apache-2.0, ISC, PSF).
 
+### 4.0 Quality bar
+
+Kristal is read, reused and extended by people we never meet. Every change is held to this bar:
+
+- **Readable first.** Names say what a thing is in the domain (`segment`, `memory_unit`, not `data2`). A function does
+  one thing and fits on a screen; split it when a reader has to scroll to follow it. Prefer plain code over clever code.
+- **Simple, not shallow.** Solve the actual problem with the smallest design that keeps the layering and extension
+  points intact. No speculative options, no dead code, no commented-out code, no copy-paste: share the abstraction.
+- **Robust by construction.** Validate at the boundary (API models, configuration, external responses), then trust the
+  types inside. Every external call has a timeout and a clear failure mode; retries are bounded and only for errors
+  that are safe to retry. Writes are idempotent; concurrent paths are covered by a test (§5).
+- **Errors are handled where they can be handled.** Raise `DomainError` with the documented code; do not swallow
+  exceptions. A broad `except` is allowed only at a process or task boundary and must log with the stack.
+- **No test-only branches in product code.** Do not reach into another module's private attributes; if a test needs a
+  seam, add a proper port or parameter.
+- **Configuration has one precedence order** (arguments → environment → `kristal.toml` → defaults) everywhere,
+  including the library. Tunable numbers live in one place, named, with an `[initial]` marker.
+- **Public surfaces are stable.** `Kristal`, `KristalClient`, the HTTP protocol, configuration names and table
+  schemas are public API: change them deliberately, document the change, and say so in the release notes.
+- **Every bug fix starts with a failing test**, and every new behavior comes with tests at the right layer
+  (domain rule → unit test; orchestration → service test; wire behavior → HTTP test; storage → repository contract
+  test on memory, SQLite and MySQL).
+- **Leave it cleaner.** If you touch a confusing piece of code, make it clearer in the same change, within reason.
+
 ### 4.1 Prompts
 
 Prompt wording drives output quality, so prompt changes are reviewed like behavior changes:
