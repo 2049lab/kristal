@@ -95,6 +95,32 @@ print(c.context("alice", "What did Alice decide?"))
 Interactive API docs are at `http://localhost:8000/docs`. For local development only, `KRISTAL_AUTH_MODE=relaxed`
 skips signature checks.
 
+## Inputs and memory types
+
+**Inputs.** Recordings with transcripts (`media/recording.*`), transcripts (`conversation/transcript.*`), instant
+messaging chats (`conversation/chat.*`) and assistant sessions (`conversation/agent.session`) are cleaned, segmented and
+understood; each kind has its own segmentation rules. Images and files inside messages travel with the segment as
+attachments. Other kinds are stored and traceable but not yet turned into memories. In the library, pick the kind with
+`k.add(messages, user_id=..., subtype="chat.im")`.
+
+**Memory types.** A memory type turns segments into memories. Kristal ships `life_timeline` (narratives of the user's
+days, months and years) and can plug in open-source memory frameworks as memory types; storage and retrieval are theirs,
+while authorization, tracing, audit and erasure stay Kristal's
+([docs/internals/external-memory.md](docs/internals/external-memory.md)). The first adapter is mem0:
+
+```toml
+# kristal.toml; install with: pip install "kristal[mem0]"
+[memory_types.mem0]
+enabled = true                       # external frameworks are off by default
+sources = ["conversation/chat.*", "conversation/agent.session"]
+
+[memory_types.life_timeline]
+sources = ["conversation/transcript.*", "media/recording.*", "conversation/chat.*"]
+```
+
+Which memory types receive a segment is the intersection of the deployment (`[memory_types.<name>]`: `enabled`,
+`sources`) and the writing app, which can limit it in its App Profile with `memory_types`.
+
 ## Deployment
 
 Kristal uses whatever infrastructure you configure and falls back to defaults for the rest:

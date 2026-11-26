@@ -171,3 +171,22 @@ def test_search_embedding_retries_once_on_a_transient_failure():
     doc = Flaky(0)
     _KristalEmbedder(doc).embed("记忆", "add")
     assert doc.calls == [False]                                          # 写入用文档模式（它自己有重试）
+
+
+def test_each_add_tells_mem0_the_message_date_and_language(tmp_path):
+    """mem0 按“今天”换算相对时间、默认用英文记：每次写入都附说明——这批消息发生在哪天、按消息的语言记录。"""
+    svc, clock, queue, m, gen = _env(tmp_path, infer=True, custom_instructions="只记事实")
+    seen = []
+    run = gen.run
+
+    def spy(spec, payload, *, trace="-"):
+        if spec.stage == "mem0.extract":
+            seen.append(payload["user"])
+        return run(spec, payload, trace=trace)
+
+    gen.run = spy
+    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我下周三去杭州")]))
+    _run(clock, queue)
+    [prompt] = seen
+    assert "These messages were sent on 2026-11-10 (Tuesday)" in prompt
+    assert "same language as the messages" in prompt and "只记事实" in prompt

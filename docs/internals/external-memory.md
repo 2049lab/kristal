@@ -89,7 +89,8 @@ class Mem0Model(ExternalMemoryModel):
 |---|---|
 | 命名空间 | mem0 的 `user_id` |
 | 写入 | 同一个段里新增的单元合成一次 `add`；产生的记忆 ID 记在这一批的每个单元上；metadata 写 `kristal_refs`、`kristal_segment`、`created_at`（这批第一条消息的时间） |
-| 时间 | 开源版不支持 `timestamp`：时间写进消息文本（`[2026-11-10 10:00]`），同时写进 `created_at` |
+| 时间 | 开源版不支持 `timestamp`：时间写进消息文本（`[2026-11-10 10:00]`），同时写进 `created_at`；mem0 抽取时按"今天"换算相对时间，所以每次 `add` 都附一条说明（`prompt`）：这批消息发生在哪天，"下周三"这类说法按那天换算成具体日期 |
+| 语言 | 默认（`same_language`）要求按消息的语言记录：mem0 默认用英文记 |
 | 改写 | mem0 2.x 只新增、不修改：`rewrite_replaces`，基类先按 ID 删旧版，同批没变的单元补写 |
 | 撤出、注销 | 按 ID 删 / `delete_all`；mem0 历史库里被删记忆的原文、按 `user_id` 存的最近消息一并删掉 |
 | 模型、向量 | 默认（`use_kristal_models`）换掉 mem0 内部的 `llm`、`embedding_model`：抽取走模型阶段 `mem0.extract`（没单独配时用 `stages.default`），向量用 Kristal 的 `embedding` |
@@ -105,10 +106,10 @@ sources = ["conversation/chat.*", "conversation/agent.session"]   # 默认值
 infer = true                  # false：不调模型、原样存
 search_threshold = 0.1
 top_k = 20
-custom_instructions = ""      # 交给 mem0 的抽取说明，如“用输入的语言记录”
+same_language = true          # 按消息的语言记录
+custom_instructions = ""      # 交给 mem0 的抽取说明，附加在 Kristal 默认的说明（消息日期、语言）之后
 # vector_store = { provider = "qdrant", config = { url = "http://…", collection_name = "kristal_mem0" } }
 ```
 
 实测（公司 MAAS，`mem0.extract` 用 deepseek-v4.1-flash）：一段 3 条消息的助手会话，`flush()` 54 秒（含人生叙事）；按问题检索命中
-"去杭州出差""酒店预算""不吃香菜"，都能溯源到段；覆盖原文后旧事实（预算 600）被删掉，新事实写入。两点要注意：mem0 默认按英文记录
-（用 `custom_instructions` 要求按输入的语言记录）；它把"下周三"这类相对时间按当天日期换算，不按消息的时间。
+"去杭州出差""酒店预算""不吃香菜"，都能溯源到段；覆盖原文后旧事实（预算 600）被删掉，新事实写入。实测发现的两个问题（mem0 默认用英文记录；把"下周三"这类相对时间按当天日期换算）已经由每次写入附带的说明解决。
