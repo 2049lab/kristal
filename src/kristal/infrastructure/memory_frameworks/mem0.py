@@ -3,6 +3,7 @@
 - 命名空间就是 mem0 的 user_id；同一个段里新增的单元合成一次 add（mem0 看得到上下文），产生的记忆 ID 记在这一批的每个单元上；
 - mem0 2.x 只新增、不修改：改写时基类先按 ID 删掉旧版（rewrite_replaces），同批没变的单元由基类补写；撤出按 ID 删；
 - 开源版不支持 timestamp：时间写进消息文本，同时写进 metadata 的 created_at（mem0 会用它作为记忆的创建时间）；
+  mem0 抽取时按“今天”换算相对时间，所以每次写入都附一条说明：这批消息发生在哪天，“下周三”这类说法按那天换算成具体日期；
 - 模型和向量默认走 Kristal 的（use_kristal_models）：替换 mem0 内部的 llm、embedding_model，抽取走模型阶段 mem0.extract，
   请求头、重试、日志、langfuse 和别的阶段一致。依赖 mem0 的内部属性，所以钉死版本（pyproject 的 kristal[mem0]）；
 - 存储默认在本地：qdrant 本地文件 + SQLite 历史库，都在 {data_dir}/mem0/；多实例部署要配共享的向量库；
@@ -20,7 +21,8 @@ from typing import Any, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
-from kristal.domain.memory.external import ExternalChange, ExternalHit, ExternalMemoryModel, Ledger
+from kristal.domain import timeutil
+from kristal.domain.memory.external import ExternalChange, ExternalHit, ExternalMemoryModel, ExternalUnit, Ledger
 from kristal.domain.ports import Embedder, GenerationError, Generator, PromptSpec
 from kristal.infrastructure.telemetry.logs import step
 
@@ -45,7 +47,8 @@ class Mem0Options(BaseModel):
     embedder: dict[str, Any] | None = None
     vector_store: dict[str, Any] | None = None   # 不配：本地 qdrant 文件（只能一个进程用）
     history_db_path: str = ""             # 不配：{data_dir}/mem0/history.db
-    custom_instructions: str = ""         # 交给 mem0 的抽取说明
+    custom_instructions: str = ""         # 交给 mem0 的抽取说明（附加在 Kristal 默认的说明之后）
+    same_language: bool = True            # 要求按消息的语言记录（mem0 默认用英文记）
 
 
 def _new_messages(prompt: str) -> list[str]:
@@ -152,8 +155,7 @@ class Mem0Model(ExternalMemoryModel):
             "llm": bridge if o.use_kristal_models else (o.llm or {}),
             "embedder": ({"provider": "openai", "config": {"api_key": "kristal-bridge", "embedding_dims": dims}}
                          if o.use_kristal_models else (o.embedder or {})),
-            "history_db_path": o.history_db_path or str(base / "history.db"),
-            **({"custom_instructions": o.custom_instructions} if o.custom_instructions else {})}
+            "history_db_path": o.history_db_path or str(base / "history.db")}
         m = Memory.from_config({k: v for k, v in config.items() if v})
         if o.use_kristal_models:   # 换成 Kristal 的模型和向量（mem0 的内部属性，版本钉死在 kristal[mem0]）
             m.llm = _KristalLlm(self.generator)
@@ -185,13 +187,26 @@ class Mem0Model(ExternalMemoryModel):
             messages = [m for c in cs for m in self.to_messages(c.new)]
             meta = {"kristal_refs": [c.ref for c in cs], "kristal_segment": seg,
                     "created_at": cs[0].new.at.isoformat()}
-            res = self.memory.add(messages, user_id=namespace, metadata=meta, infer=o.infer)
+            res = self.memory.add(messages, user_id=namespace, metadata=meta, infer=o.infer,
+                                  prompt=self.instructions(cs[0].new) if o.infer else None)
             ids = [r["id"] for r in (res or {}).get("results", []) if r.get("id")]
             step("mem0 写入", f"段 {seg} 的 {len(cs)} 个单元写进 mem0（{namespace}），产生 {len(ids)} 条记忆",
                  namespace=namespace, segment_id=seg, units=[c.ref for c in cs], messages=messages, result=res)
             for c in cs:
                 out[c.ref] = ids
         return out
+
+    def instructions(self, first: ExternalUnit) -> str:
+        """每次写入交给 mem0 的抽取说明（mem0 的 add(prompt=…) 会替换掉配置里的说明，所以在这里合起来）。"""
+        o: Mem0Options = self.options  # type: ignore[assignment]
+        day = f"{timeutil.local(first.at, first.utc_offset):%Y-%m-%d (%A)}"
+        parts = [f"These messages were sent on {day}. Resolve relative time expressions (e.g. \"yesterday\", "
+                 f"\"next Wednesday\", \"last week\") against that date, not against today, and write absolute dates."]
+        if o.same_language:
+            parts.append("Write every memory in the same language as the messages.")
+        if o.custom_instructions:
+            parts.append(o.custom_instructions)
+        return "\n".join(parts)
 
     def search(self, namespace, query, limit, *, time_range=(None, None)) -> list[ExternalHit]:
         o: Mem0Options = self.options  # type: ignore[assignment]
