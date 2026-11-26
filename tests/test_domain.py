@@ -44,7 +44,10 @@ def test_enums_match_api_literals():
     from kristal.api.memory.types import life_timeline
     from kristal.domain.models import LifeLevel, MemoryType
     assert set(get_args(life_timeline.LifeLevelName)) == set(LifeLevel)
-    assert set(get_args(context.MemoryTypeName)) == set(MemoryType)
+    # 记忆类型是开放集合（外部记忆类型由部署启用）：协议只约束名字的写法，内置类型都要符合
+    import re
+    pattern = next(m.pattern for m in get_args(context.MemoryTypeName)[1].metadata if hasattr(m, "pattern"))
+    assert all(re.fullmatch(pattern, t) for t in MemoryType)
 
 
 def test_life_timeline_period_to_unit():

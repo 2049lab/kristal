@@ -558,7 +558,7 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `memory_id` | `string` | 是 | ID，前缀 `mem_`。同一个位置的记忆重新生成后不变，如人生叙事的同一天 |
-| `memory_type` | `enum` | 是 | 记忆类型，当前只有 `life_timeline` 人生叙事 |
+| `memory_type` | `string` | 是 | 记忆类型：内置的 `life_timeline` 人生叙事，以及部署启用的外部记忆类型（如 `mem0`，[外部记忆框架](internals/external-memory.md)）|
 | `version` | `integer` | 是 | 从 1 开始，内容每变一次加 1 |
 | `content` | `string` | 是 | 正文，人物已换成当前的名字 |
 | `content_template` | `string` | 是 | 带人物代号的正文，如 `{{p_1}} 和 {{p_3}} 定下了检索方案` |
