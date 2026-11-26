@@ -145,6 +145,7 @@ context package, profile service) never knows concrete sources or facets.
 | To add | Implement | Register in | Untouched |
 |---|---|---|---|
 | a new source (kind / subtype) | an `ObservationProfile` composed of strategies: `ThreadResolver`, `UnitExtractor` (cleaning happens here), `SegmentationPolicy`, `SegmentRenderer`, `SegmentUnderstander`, `ObservationBuilder`, optional `IdentityResolver` | `ProfileRegistry` | T1 / T2, facets |
+| an open-source memory framework as a facet | an `ExternalMemoryModel` subclass: `apply`, `search`, `drop`; optionally `delete_ids`, `to_messages`, `config_model` ([docs](docs/internals/external-memory.md)); off by default, enabled in `[memory_types.<name>]` | `MemoryModelRegistry` (via `extra_models`) | T1–T4, reading, authorization, audit |
 | a new facet (memory type) | a `MemoryModel` subclass: `affected_units`, `gather`, `generate`, `order`, `present`; optionally `sources`, `ready`, `parents`, `recall`, `stages` | `MemoryModelRegistry` | T3 / T4, context package, observation |
 | facet-specific endpoints | same-named packages in `api/memory/types/<facet>`, `application/memory/types/<facet>`, `controllers/memory/types/<facet>` | composition root + app factory | other facets |
 | a facet feeding profiles | `profile_requests`, `profile_material`, `profile_guide`, `profile_sections` on the `MemoryModel` | — | profile service, prompts, schema |

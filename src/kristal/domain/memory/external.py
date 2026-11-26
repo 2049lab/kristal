@@ -1,0 +1,369 @@
+"""外部记忆框架的接入（docs/internals/external-memory.md）：把开源记忆框架（mem0 等）当成 Kristal 的一种记忆类型。
+
+存储和检索走外部框架自己的逻辑；权限、溯源、审计、注销由 Kristal 在外层统一保证。
+
+- 工作单元是**命名空间** `ns:<label_id>`（用户 × 配料表）：同一个配料表的段写进外部框架的同一个命名空间，
+  密级不同的内容不会被外部框架合并。
+- T4 产出的是这个命名空间的**账本记录**：配料表就是命名空间的配料表，读取时的权限判定、审计原样适用；
+  账本记着同步到的 revision、每个单元的内容版本和它在外部框架里产生的记忆 ID。
+- 变化按单元比对，分成 added / rewritten / recut / withdrawn。added、rewritten 交给子类的 apply（怎么写由框架决定，
+  比如写反例交给它自己消化冲突）；recut 什么都不做；withdrawn 必须真正删掉（按 ID 删，删不了就重建命名空间）。
+
+子类只实现 apply、search、drop，按需覆盖 to_messages、delete_ids、namespace_of。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from abc import abstractmethod
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Any, Callable, ClassVar, Mapping, Sequence
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from .. import timeutil
+from ..graph.directory import ME, PersonCard
+from ..observation.model import FILE_BLOCKS, Segment, SegmentChange
+from ..ports import Generator
+from .base import MemoryModel, MemoryReader, RecallQuery, RecallScope, MemoryQuery
+from .model import BuildInput, Candidate, MemoryDraft, MemoryRecord, UserKey
+
+UNIT_PREFIX = "ns:"
+LEDGER_MAX_UNITS = 50_000   # 一个命名空间的账本最多记这么多单元，超过告警（以后按时间拆分命名空间）【初值】
+CHANGES_PAGE = 1000          # 一次读多少条段变化
+SEARCH_SCAN = 50             # 带问题读取时最多查多少个命名空间【初值】
+
+ADDED, REWRITTEN, RECUT, WITHDRAWN = "added", "rewritten", "recut", "withdrawn"
+
+
+class NoOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ExternalParams(BaseModel):
+    """组合规则里外部记忆类型的参数：目前没有。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+@dataclass(frozen=True)
+class ExternalUnit:
+    """一个单元（一条消息、一句话）交给外部框架时的样子。"""
+
+    ref: str                          # 单元引用：原文 ID + 原文里的位置，同一个单元在新旧段里不变
+    segment_id: str
+    at: datetime
+    utc_offset: str
+    speaker: str | None               # 人物代号（me / p_3）或“其他人”
+    speaker_name: str                 # 已换成名字的说话人
+    role: str | None                  # user / participant / assistant
+    text: str                         # 文字；文件块写成占位
+    content: tuple[dict[str, Any], ...]   # 原样的内容块（含图片、文件），多模态框架可以自己取用
+    rev: str                          # 内容版本：内容、说话人、角色、时间的摘要
+
+    @property
+    def files(self) -> list[dict[str, Any]]:
+        return [b for b in self.content if b.get("type") in FILE_BLOCKS and b.get("ref")]
+
+
+@dataclass(frozen=True)
+class ExternalChange:
+    kind: str                         # added / rewritten / withdrawn（recut 不交给子类）
+    ref: str
+    new: ExternalUnit | None = None
+    old: ExternalUnit | None = None
+    old_ids: tuple[str, ...] = ()     # 旧版在外部框架里产生的记忆 ID
+
+
+@dataclass(frozen=True)
+class ExternalHit:
+    """外部框架的一条检索结果：文字、分数、来自哪些单元（基类据此对到段）、框架特有的字段。"""
+
+    text: str
+    score: float = 0.0
+    refs: tuple[str, ...] = ()
+    id: str = ""
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Ledger:
+    """账本（账本记录的 data）：namespace、同步到的 revision、单元引用 → {rev, ids, seg, at}。"""
+
+    namespace: str
+    revision: int = 0
+    units: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    @staticmethod
+    def of(record: MemoryRecord | None, namespace: str) -> "Ledger":
+        if record is None:
+            return Ledger(namespace)
+        d = record.data
+        return Ledger(d.get("namespace") or namespace, int(d.get("revision") or 0), dict(d.get("units") or {}))
+
+    def written(self, ref: str) -> bool:
+        """这个单元已经写进外部框架了（重试时子类据此跳过）。"""
+        return ref in self.units
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"namespace": self.namespace, "revision": self.revision, "units": self.units}
+
+
+def unit_ref(entry: Mapping[str, Any]) -> str:
+    src = entry.get("source") or {}
+    return f"{src.get('item_id')}#{json.dumps(src.get('locator') or {}, ensure_ascii=False, sort_keys=True)}"
+
+
+def _rev(entry: Mapping[str, Any]) -> str:
+    body = [entry.get("content"), entry.get("speaker"), entry.get("role"), entry.get("at")]
+    return hashlib.sha1(json.dumps(body, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _text(content: Sequence[Mapping[str, Any]]) -> str:
+    parts = []
+    for b in content:
+        if b.get("type") == "text":
+            parts.append(str(b.get("text") or ""))
+        elif b.get("type") in FILE_BLOCKS:
+            name = str(b.get("name") or "").strip()
+            parts.append(f"[{FILE_BLOCKS[b['type']]}：{name}]" if name else f"[{FILE_BLOCKS[b['type']]}]")
+    return " ".join(p for p in parts if p).strip()
+
+
+def units_of(segment: Segment, persons: Mapping[str, PersonCard]) -> list[ExternalUnit]:
+    """一个段 → 单元（按 entries，一条消息、一句话一个）。"""
+    out = []
+    for e in segment.entries:
+        speaker = e.get("speaker")
+        card = persons.get(speaker) if speaker else None
+        name = (card.name if card and card.name else None) or ("用户" if speaker == ME else str(speaker or ""))
+        out.append(ExternalUnit(unit_ref(e), segment.segment_id, timeutil.parse(e["at"]), segment.utc_offset, speaker,
+                                name, e.get("role"), _text(e.get("content") or []), tuple(e.get("content") or []),
+                                _rev(e)))
+    return out
+
+
+def classify(ledger: Ledger, changes: Sequence[SegmentChange], segments: Mapping[str, list[ExternalUnit]],
+             old_units: Mapping[str, ExternalUnit]) -> tuple[list[ExternalChange], dict[str, ExternalUnit], list[str]]:
+    """按 revision 顺序回放段变化，和账本比对：返回 (交给子类的变化, 回放后当前有效的单元, 只是重切的单元)。
+    segments：涉及的段的单元；old_units：账本里被动到的单元原来的样子（从它所在的段里取）。"""
+    current: dict[str, ExternalUnit | None] = {}
+    touched: set[str] = set()
+    for c in sorted(changes, key=lambda c: c.revision):
+        for u in segments.get(c.segment_id, []):
+            touched.add(u.ref)
+            if c.op == SegmentChange.ADD:
+                current[u.ref] = u
+            elif current.get(u.ref, None) is not None and current[u.ref].segment_id == c.segment_id:
+                current[u.ref] = None
+            elif u.ref not in current and ledger.units.get(u.ref, {}).get("seg") == c.segment_id:
+                current[u.ref] = None
+    out: list[ExternalChange] = []
+    recut: list[str] = []
+    alive: dict[str, ExternalUnit] = {}
+    for ref in sorted(touched):
+        now, before = current.get(ref, None), ledger.units.get(ref)
+        if ref not in current:            # 只在作废的段里出现过、账本里也不是它：和这个命名空间无关
+            continue
+        if now is not None:
+            alive[ref] = now
+        if before is None:
+            if now is not None:
+                out.append(ExternalChange(ADDED, ref, new=now))
+        elif now is None:
+            out.append(ExternalChange(WITHDRAWN, ref, old=old_units.get(ref), old_ids=tuple(before.get("ids") or ())))
+        elif now.rev == before.get("rev"):
+            recut.append(ref)
+        else:
+            out.append(ExternalChange(REWRITTEN, ref, new=now, old=old_units.get(ref),
+                                      old_ids=tuple(before.get("ids") or ())))
+    return out, alive, recut
+
+
+class ExternalMemoryModel(MemoryModel):
+    """外部记忆框架的基类（模板方法）：编排在这里，子类只和外部框架打交道。"""
+
+    params_model = ExternalParams
+    config_model: ClassVar[type[BaseModel]] = NoOptions
+    default_enabled = False                 # 外部框架默认不启用：部署方在 [memory_types.<名字>] 里显式打开
+    sources = ("conversation/*",)
+    debounce_seconds = 30                   # 【初值】
+    narration = "first"
+
+    def __init__(self) -> None:
+        self.options: BaseModel = self.config_model()
+
+    # ---------------- 子类实现 ----------------
+    @abstractmethod
+    def apply(self, namespace: str, changes: Sequence[ExternalChange], ledger: Ledger) -> dict[str, list[str]]:
+        """把 added / rewritten 写进外部框架。返回 单元引用 → 这次产生或改动的外部记忆 ID。
+        ledger.written(ref) 为真的单元已经写过（上一次在记账前中断），可以跳过。"""
+
+    @abstractmethod
+    def search(self, namespace: str, query: str, limit: int, *, time_range: tuple[datetime | None, datetime | None]
+               = (None, None)) -> list[ExternalHit]:
+        """在一个命名空间里检索。"""
+
+    @abstractmethod
+    def drop(self, namespace: str) -> None:
+        """清空一个命名空间（注销、撤出时退回重建）。"""
+
+    # ---------------- 钩子 ----------------
+    def delete_ids(self, namespace: str, ids: Sequence[str]) -> bool:
+        """按外部记忆 ID 删除；不支持时返回 False，基类退回重建命名空间。"""
+        return False
+
+    def to_messages(self, unit: ExternalUnit) -> list[dict[str, Any]]:
+        """一个单元 → 外部框架的消息。默认：用户、助手按角色，其他人的话写明是谁说的，都带上当地时间。"""
+        when = f"{timeutil.local(unit.at, unit.utc_offset):%Y-%m-%d %H:%M}"
+        if unit.role == "assistant":
+            return [{"role": "assistant", "content": unit.text}]
+        who = "" if unit.role == "user" else f"{unit.speaker_name}："
+        return [{"role": "user", "content": f"[{when}] {who}{unit.text}"}]
+
+    def namespace_of(self, key: UserKey, label_id: str) -> str:
+        h = hashlib.sha1(f"{key.account_domain}\n{key.user_id}\n{label_id}".encode()).hexdigest()
+        return f"kristal_{h[:24]}"
+
+    # ---------------- 配置 ----------------
+    def configure(self, options: Mapping[str, Any]) -> None:
+        try:
+            self.options = self.config_model.model_validate(dict(options))
+        except ValidationError as e:
+            raise ValueError(f"记忆类型 {self.memory_type} 的 options 不对：{e}") from None
+
+    # ---------------- T3 / T4 ----------------
+    def affected_units(self, changes: Sequence[SegmentChange]) -> set[str]:
+        return {UNIT_PREFIX + c.label_id for c in changes if c.label_id}
+
+    def gather(self, key: UserKey, unit: str, reader: MemoryReader) -> BuildInput:
+        label_id = unit[len(UNIT_PREFIX):]
+        namespace = self.namespace_of(key, label_id)
+        [record] = reader.memories(key, self.memory_type, [unit]) or [None]
+        ledger = Ledger.of(record, namespace)
+        changes, last = [], ledger.revision
+        while True:
+            page = reader.segment_changes(key, last, CHANGES_PAGE)
+            if not page:
+                break
+            last = page[-1].revision
+            changes += [c for c in page if c.label_id == label_id and self.consumes(c.kind, c.subtype, c.owner_app_id)]
+            if len(page) < CHANGES_PAGE:
+                break
+        ids = list(dict.fromkeys(c.segment_id for c in changes))
+        segs = {s.segment_id: s for s in reader.segments_by_ids(key, ids)} if ids else {}
+        touched_old = {ledger.units[r]["seg"] for s in segs.values() for e in s.entries
+                       if (r := unit_ref(e)) in ledger.units and ledger.units[r].get("seg") not in segs}
+        old_segs = {s.segment_id: s for s in reader.segments_by_ids(key, list(touched_old))} if touched_old else {}
+        persons = self._persons(key, reader, (*segs.values(), *old_segs.values()))
+        units = {sid: units_of(s, persons) for sid, s in segs.items()}
+        old_units = {u.ref: u for s in (*segs.values(), *old_segs.values()) for u in units_of(s, persons)
+                     if ledger.units.get(u.ref, {}).get("seg") == s.segment_id}
+        out, alive, recut = classify(ledger, changes, units, old_units)
+        rebuild: list[ExternalUnit] = []
+        if any(c.kind == WITHDRAWN for c in out):   # 撤出可能要重建命名空间：备好仍然有效的全部单元
+            gone = {c.ref for c in out if c.kind == WITHDRAWN}
+            keep = [r for r in ledger.units if r not in gone] + [r for r in alive if r not in ledger.units]
+            need = sorted({ledger.units[r]["seg"] for r in keep if r not in alive} - set(segs))
+            more = reader.segments_by_ids(key, need) if need else []
+            extra = self._persons(key, reader, more)
+            pool = {u.ref: u for s in more for u in units_of(s, {**persons, **extra})}
+            rebuild = [u for r in keep if (u := alive.get(r) or pool.get(r)) is not None]
+        # 账本的配料表就是命名空间的配料表（不按段算：密级变严后，移走的段已经换成了新的配料表）
+        label = reader.labels(key).get(label_id)
+        return BuildInput(key, unit, extra_labels=(label,) if label is not None else (), extra={
+            "namespace": namespace, "label_id": label_id, "ledger": ledger, "revision": last, "changes": out,
+            "recut": {r: alive[r].segment_id for r in recut}, "rebuild": rebuild, "record": record})
+
+    @staticmethod
+    def _persons(key: UserKey, reader: MemoryReader, segments: Sequence[Segment]) -> dict[str, PersonCard]:
+        codes = sorted({e.get("speaker") for s in segments for e in s.entries if e.get("speaker")})
+        return reader.persons(key, codes) if codes else {}
+
+    def generate(self, inp: BuildInput, gen: Generator, trace: str = "-") -> list[MemoryDraft]:
+        ex = inp.extra
+        ledger: Ledger = ex["ledger"]
+        namespace, changes = ex["namespace"], ex["changes"]
+        if ex["record"] is None and not changes:
+            return []                                   # 还没写过、也没有要写的
+        writes = [c for c in changes if c.kind in (ADDED, REWRITTEN)]
+        withdrawn = [c for c in changes if c.kind == WITHDRAWN]
+        ids = self.apply(namespace, writes, ledger) if writes else {}
+        for c in writes:
+            ledger.units[c.ref] = {"rev": c.new.rev, "ids": list(ids.get(c.ref) or ()), "seg": c.new.segment_id,
+                                   "at": timeutil.iso(c.new.at)}
+        for ref, seg in ex["recut"].items():
+            ledger.units[ref]["seg"] = seg
+        if withdrawn:
+            # 权限底线：撤出的内容必须从这个命名空间里真正消失。每个单元都记着外部记忆 ID、框架也能按 ID 删时按 ID 删；
+            # 否则（有单元没记到 ID，或者框架不支持）清空命名空间，用仍然有效的单元重写
+            gone = [i for c in withdrawn for i in c.old_ids]
+            for c in withdrawn:
+                ledger.units.pop(c.ref, None)
+            if not all(c.old_ids for c in withdrawn) or not self.delete_ids(namespace, gone):
+                self._rebuild(namespace, ex["rebuild"], ledger)
+        ledger.revision = max(ledger.revision, ex["revision"])
+        times = [timeutil.parse(v["at"]) for v in ledger.units.values() if v.get("at")]
+        start = min(times) if times else timeutil.now()
+        end = max(times) if times else start
+        return [MemoryDraft("", ledger.to_dict(), start, end, (), level="namespace")]
+
+    def _rebuild(self, namespace: str, units: Sequence[ExternalUnit], ledger: Ledger) -> None:
+        """撤出退回重建：清空命名空间，把仍然有效的单元重新写一遍。"""
+        self.drop(namespace)
+        ledger.units = {}
+        fresh = Ledger(namespace, ledger.revision)
+        ids = self.apply(namespace, [ExternalChange(ADDED, u.ref, new=u) for u in units], fresh) if units else {}
+        for u in units:
+            ledger.units[u.ref] = {"rev": u.rev, "ids": list(ids.get(u.ref) or ()), "seg": u.segment_id,
+                                   "at": timeutil.iso(u.at)}
+
+    # ---------------- 读取 ----------------
+    def recall(self, q: RecallQuery, scope: RecallScope, store: MemoryQuery) -> list[Candidate]:
+        """只在带问题时检索：逐个查调用方能读的命名空间（账本记录就是命名空间），命中结果挂在候选上。"""
+        if not q.query or not scope.label_ids:
+            return []
+        records = store.by_time(q.key, self.memory_type, scope.label_ids, None, None, [], SEARCH_SCAN,
+                                scope.exclude)
+        scored = []
+        for rec in records:
+            units = rec.data.get("units") or {}
+            hits = self.search(rec.data.get("namespace") or "", q.query, q.limit, time_range=(q.time_lo, q.time_hi))
+            if not hits:
+                continue
+            payload = [{"text": h.text, "score": h.score, "id": h.id, "data": h.data,
+                        "segments": list(dict.fromkeys(units[r]["seg"] for r in h.refs if r in units))} for h in hits]
+            scored.append((max(h.score for h in hits), rec.memory_id, json.dumps(payload, ensure_ascii=False)))
+        scored.sort(key=lambda x: -x[0])
+        return [Candidate(mid, i + 1, score, hint) for i, (score, mid, hint) in enumerate(scored)]
+
+    def units_of_labels(self, label_ids: Sequence[str]) -> list[str]:
+        return [UNIT_PREFIX + lid for lid in label_ids]
+
+    def materialize(self, record: MemoryRecord, hint: str) -> MemoryRecord:
+        hits = json.loads(hint) if hint else []
+        segs = list(dict.fromkeys(s for h in hits for s in h.get("segments") or []))
+        return replace(record, content_template="\n".join(h["text"] for h in hits),
+                       data={"namespace": record.data.get("namespace"), "hits": hits},
+                       sources=[(s, 1.0) for s in segs])
+
+    def rerank_text(self, record: MemoryRecord, render: Callable[[str], str], hint: str = "") -> str:
+        return "\n".join(h["text"] for h in (json.loads(hint) if hint else []))[:800]
+
+    def present(self, record: MemoryRecord, render: Callable[[str], str]) -> dict[str, Any]:
+        return {"hits": record.data.get("hits", [])}
+
+    def order(self, records: list[MemoryRecord]) -> list[MemoryRecord]:
+        return records
+
+    def chunks(self, record: MemoryRecord, render: Callable[[str], str]) -> list[str]:
+        return []                                       # 检索走外部框架，账本不进 Kristal 自己的向量索引
+
+    def change(self, record: MemoryRecord, typ: str) -> dict[str, Any] | None:
+        return None                                     # 账本更新不是“记忆变了”，不发 memory.* 变更
+
+    def on_user_deleted(self, key: UserKey, label_ids: Sequence[str]) -> None:
+        for lid in label_ids:
+            self.drop(self.namespace_of(key, lid))
