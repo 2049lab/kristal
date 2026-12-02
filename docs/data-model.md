@@ -134,7 +134,7 @@
 |---|---|---|---|
 | `title` | `string` | 否 | 标题 |
 | `context_info` | `object` | 否 | 这段对话的背景，字段不固定。如 Agent 会话的 `cwd`、`git_branch`，会议的 `location` |
-| `participants` | [Participant](#participant)`[]` | 否 | 说话人标签 → 身份的声明表（多人转写用）：每个文件声明一次，消息的 `sender.id` 引用这里的 `id`，`person_id` 写在这里就不用每句都写。传了时 `sender.id` 必须出现在表里；和消息上的 `sender.person_id` 冲突时以消息为准；再次写入时不带 `participants` 就沿用上一次的，带了就整个替换（[规则](concepts.md#83-人物从哪来只由外部建)）。agent 会话等不需要认人的对话不传 |
+| `participants` | [Participant](#participant)`[]` | 否 | 说话人标签 → 身份的声明表（多人转写用）：每个文件声明一次，消息的 `sender.id` 引用这里的 `id`，`person_id` 写在这里就不用每句都写。传了时 `sender.id` 必须出现在表里；和消息上的 `sender.person_id` 冲突时以消息为准；再次写入时不带 `participants` 就沿用上一次的，带了就整个替换（[规则](concepts.md#83-人物从哪来)）。agent 会话等不需要认人的对话不传 |
 | `messages` | [Message](#message)`[]` | 是 | 消息列表。同一 `external_id` 多次写入时按消息 `id` 合并：新消息追加，已有消息内容变了就覆盖 |
 
 按 subtype 选用的场景（[concepts 当前支持范围](concepts.md)）：`transcript.*` 是录音转写（每句话一条消息，按说话的停顿和时长切段）；`chat.*` 是人和人的即时聊天（一条消息一条，按聊天间隔和条数切段；聊天里的 AI 助手写 `role: assistant`）；`agent.session` 是用户和 AI 助手的一次会话（一次会话一段，太长时按条数切；`assistant` 的话归到这个 app 的 agent 人物，`system`、`tool` 消息不进入观察层）。消息格式三者相同。
@@ -172,7 +172,7 @@
 |---|---|---|---|
 | `id` | `string` | 是 | 这个人在**本条 Item 内**的标识，如 `s1`、`spk_2`。同一个人的多条消息保持一致，不同的人（包括同名的人）必须不同 |
 | `name` | `string` | 否 | 显示名，可以重名；未识别时可以是“说话人 1” |
-| `person_id` | `string` \| `null` | 否 | 调用方认为这是社交图谱里的哪个人物，作为 `imported` 归属。三种写法：**带值**是这次声明的身份；**显式 `null`** 表示认不出（之前声明过的身份撤回，改回“其他人”）；**不带**表示这次没有新判断，沿用这条素材线上这个 `id` 之前声明过的身份，从没声明过就没有归属、成段时写成“其他人”。同一条原文里同一个 `id` 只要有一句写了就行，不用每句都写；多句写得不一样时以最后一次为准。身份变了时服务回填同一条素材线里之前的句子（[规则](concepts.md#83-人物从哪来只由外部建)） |
+| `person_id` | `string` \| `null` | 否 | 调用方认为这是社交图谱里的哪个人物，作为 `imported` 归属。三种写法：**带值**是这次声明的身份；**显式 `null`** 表示认不出（之前声明过的身份撤回，改回“其他人”）；**不带**表示这次没有新判断，沿用这条素材线上这个 `id` 之前声明过的身份，从没声明过就没有归属、成段时写成“其他人”。同一条原文里同一个 `id` 只要有一句写了就行，不用每句都写；多句写得不一样时以最后一次为准。身份变了时服务回填同一条素材线里之前的句子（[规则](concepts.md#83-人物从哪来)） |
 
 Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant](#participant) 也包含这三个字段。
 
@@ -558,11 +558,11 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `memory_id` | `string` | 是 | ID，前缀 `mem_`。同一个位置的记忆重新生成后不变，如人生叙事的同一天 |
-| `memory_type` | `enum` | 是 | 记忆类型，当前只有 `life_timeline` 人生叙事 |
+| `memory_type` | `enum` | 是 | 记忆类型，内置 `life_timeline`（人生叙事）、`social_graph`（社交图谱记忆），以及部署启用的外部记忆类型 |
 | `version` | `integer` | 是 | 从 1 开始，内容每变一次加 1 |
 | `content` | `string` | 是 | 正文，人物已换成当前的名字 |
 | `content_template` | `string` | 是 | 带人物代号的正文，如 `{{p_1}} 和 {{p_3}} 定下了检索方案` |
-| `data` | `object` | 是 | 类型专属的结构化内容：`life_timeline` 见 [LifeTimelineData](#lifetimelinedata) |
+| `data` | `object` | 是 | 类型专属的结构化内容：`life_timeline` 见 [LifeTimelineData](#lifetimelinedata)，`social_graph` 见 [SocialGraphData](#socialgraphdata) |
 | `time_range` | `[time, time]` | 是 | 这条记忆覆盖的时间范围 |
 | `mentions` | [Mention](#mention)`[]` | 是 | 正文提到的人物；没有时为空数组 |
 | `identity_confirmed` | `boolean` | 是 | 正文涉及的人物身份是否都已确认。`false` 时 agent 应说“可能是”（[规则](concepts.md#84-认错的防护宁可不认也不认错)） |
@@ -637,6 +637,60 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | `links` | `object[]` | 条件 | `include` 有 `links` 时：`{ "kind", "direction", "event_id", "title", "reason", "since_day", "status", "until_day" }`，`status` 为 `active` 生效 / `ended` 曾经成立、`until_day` 起不再成立（误判撤销的不返回）；两个事件之间可以有几种关系；`kind` 为 `causes` 导致 / `enables` 促成 / `continues` 延续 / `part_of` 属于 / `conflicts` 牵制，`direction` 为 `out`（这个事件是起点）/ `in` |
 | `story` | `object` | 条件 | 事件叙事（够分量的事件才有） |
 | `chapters` | `object[]` | 条件 | 写到它的叙事章节 |
+
+### SocialGraphData
+
+`memory_type` 为 `social_graph` 时的 `data`：图谱中一个他人角色（`person:<person_id>`）的上层社交记忆卡片。规则见[概念 §6.4.2](concepts.md#642-社交图谱记忆-social_graph)，接口见[社交图谱记忆接口](api.md#95-社交图谱记忆)。文本中的人物代号在读取时均已换成当前名字。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `person_id` | `string` | 是 | 人物代号 `p_xxx`（与 [Person](#person) 的 `person_id` 一致） |
+| `name` | `string` | 否 | 当前显示名字 |
+| `aliases` | `string[]` | 是 | 别名、简称、称呼，可以为空 |
+| `relation_to_user` | `string` | 是 | 和用户的关系定位，如“直属上级”“多年好友”“母亲” |
+| `tie_strength` | `enum` | 是 | 关系亲疏层级：`core` 核心亲密 / `close` 密切 / `familiar` 熟识 / `distant` 疏远或功能性往来 |
+| `relation_status` | `string` | 是 | 当前关系状态短语，如“稳定信任”“近期因工作分歧紧张”“刚破冰缓和” |
+| `identity` | `string` | 是 | 客观身份、职业或背景概括 |
+| `traits` | `string` | 是 | 人物性格、说话做事特点与偏好；材料不足时为空串 |
+| `dynamics` | `string` | 是 | 与用户的相处模式、双方态度及关系演变脉络 |
+| `shared_experiences` | `object[]` | 是 | 和用户一起经历的事与关键互动，按时间排列，每项 `{ "day", "text", "milestone", "segment_ids" }` |
+| `related_persons` | `object[]` | 是 | 与图谱中其他非用户人物的关系边，每项 `{ "person_id", "name", "type", "description" }`，可以为空 |
+| `clue_count` | `integer` | 是 | 累计有效线索段数量 |
+| `first_day`、`last_day` | `string` | 是 | 线索覆盖的最早与最近本地日期 `YYYY-MM-DD` |
+
+`content` 是该角色与关系的综合自然语言正文，可直接供大模型或 Agent 作为上下文阅读。
+
+### SocialGraphView
+
+[`POST /v1/memories/social_graph:graph`](api.md#post-v1memoriessocial_graphgraph) 返回的完整有向属性图结构 `{ nodes, edges }`，以用户本人 `me` 为中心节点。
+
+**SocialNode**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `person_id` | `string` | 是 | 人物代号；用户本人带 `is_user: true` |
+| `is_user` | `boolean` | 是 | 是否为用户本人 |
+| `name` | `string` | 否 | 当前名字 |
+| `aliases` | `string[]` | 是 | 别名、称呼 |
+| `relation_to_user` | `string` | 否 | 与用户的关系（他人节点有） |
+| `source` | `enum` | 是 | `user` / `imported` / `memory` / `inferred` |
+| `tie_strength` | `enum` | 否 | 关系亲疏层级（该人物的社交记忆可读时返回） |
+| `relation_status` | `string` | 否 | 当前关系状态（该人物的社交记忆可读时返回） |
+| `summary` | `string` | 否 | 该人物社交记忆的正文概括（可读时返回；需要确认时进外层 `withheld`） |
+| `memory_id` | `string` | 否 | 对应的社交记忆 ID（可读时返回，可用于溯源） |
+| `updated_at` | `time` | 是 | 最近更新时间 |
+
+**SocialEdge**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `edge_id` | `string` | 是 | 关系边标识 |
+| `from_person_id` | `string` | 是 | 起点人物代号（与用户的关系以用户本人为起点） |
+| `to_person_id` | `string` | 是 | 终点人物代号 |
+| `type` | `string` | 是 | 关系类型，按 `from` 看 `to` 的角度写 |
+| `description` | `string` | 否 | 关系补充说明或状态（来自可读记忆或关系表） |
+| `tie_strength` | `enum` | 否 | `me → 他人` 且记忆可读时带亲疏层级 |
+| `source` | `enum` | 是 | `user` / `imported` / `memory` / `inferred` |
 
 ### LifeTimelineStatus
 
@@ -723,7 +777,7 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | `spoken_names` | `string[]` | 否 | 名字常被听成的写法、英文名，如 `["Gran", "葛兰"]`；没有时不返回。名字和别名的拼音服务自己会算，不用写在这里 |
 | `description` | `string` | 否 | 描述，如“A 项目的产品经理，戴眼镜” |
 | `relation_to_user` | `string` | 否 | 和用户的关系，如“同事”“妈妈”；更细的关系见 [Relation](#relation) |
-| `source` | `enum` | 是 | `user` 用户创建或确认过 / `imported` 调用方提供 / `inferred` 服务判断 |
+| `source` | `enum` | 是 | `user` 用户创建或确认过 / `imported` 调用方提供 / `memory` 社交图谱记忆提取 / `inferred` 服务判断 |
 | `confidence` | `number` | 条件 | `source` 为 `inferred` 时有：这个人物身份的置信度，0 到 1 |
 | `appearance` | `string` | 否 | 外貌：发型、脸型、身形、常有的表情（用户写的，或服务从样本写的）|
 | `voice_traits` | `string` | 否 | 声音特点：音色、口音、语速、说话习惯 |
@@ -781,9 +835,9 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 
 ### PersonProfile
 
-人物画像，也就是这个人的**人生快照**（最新一版）：基础部分回答“他是个什么样的人，正在变成什么样的人”；
-供料的记忆类型另外负责几节（人生叙事：人生经历、正在经历的事）。底层是信号（有信号的时刻），基础部分从全部信号里蒸馏出来。
-每人每天一版（同一天覆盖），历史版本用 [`GET /v1/person/{person_id}/snapshots`](api.md#get-v1personperson_idsnapshots)、
+用户本人（`me`）的深度心理画像，也就是他的**人生快照**（最新一版）：基础部分回答“他是个什么样的人，正在变成什么样的人”；
+供料的记忆类型另外负责几节（人生叙事：人生经历、正在经历的事）。身边其他角色的刻画与共同经历在 [SocialGraphData](#socialgraphdata)。底层是信号（有信号的时刻），基础部分从全部信号里蒸馏出来。
+每天一版（同一天覆盖），历史版本用 [`GET /v1/person/{person_id}/snapshots`](api.md#get-v1personperson_idsnapshots)、
 [`POST /v1/person/snapshots:list`](api.md#post-v1personsnapshotslist) 取。基础部分用户也可以自己写。规则见[概念与规则 §8.7](concepts.md#87-人物画像)。
 
 结构是「项 → 内容 + 元数据」的对象。**模型写的项只在材料足以判断时才有：还看不出来的项不返回**——不是空串，也不会写成“目前只看到……”“看不出来”这类说明，调用方拿到的每一项都是真实的画像内容。
@@ -799,25 +853,22 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 
 | 项 | 类型 | 谁有 | 说明 |
 |---|---|---|---|
-| `situation` | text | 所有人 | 处境：人生阶段、在哪、做什么、身边最重要的人、生活节奏 |
-| `disposition` | text | 所有人 | 性情：怎么说话、怎么对人对事、压力下怎样（只认反复出现的行为） |
-| `pursuits` | text | 所有人 | 在意与追求：目标、看重的东西、担忧，把他做的事串起来的那个想要 |
-| `core` | text | 所有人 | 人物内核：他在把自己活成什么样的人，什么是他丢了就不是他的 |
-| `self_story` | text | 所有人 | 他的说法：他怎么解释自己，这套说法让他不必面对什么 |
-| `tension` | text | 所有人 | 张力：内核里拧着的那一处，两头各是什么 |
-| `emotional_state` | text | 所有人 | 情绪与压力：最近这段时间的状态（会波动，和上一版比在加重还是缓和）；面对压力的底色写在 `disposition` |
-| `stress_index` | `object` | 所有人 | 压力指数：`{ "score": 0–100 的整数, "level": "轻松 / 平和 / 略有压力 / 压力较大 / 严重透支" }`，最近这段时间的压力，越大越接近 100；档位按分数换算：0–20 轻松、21–40 平和、41–60 略有压力、61–80 压力较大、81–100 严重透支（锚点含义见 `domain/graph/profile.STRESS_LEVELS`）|
-| `flaws` | text | 所有人 | 弱点与盲区：反复让他吃亏或伤到别人、他自己没意识到或不承认的模式（多是长处推过了头）；要有实际代价 |
+| `situation` | text | 本人 | 处境：人生阶段、在哪、做什么、身边最重要的人、生活节奏 |
+| `disposition` | text | 本人 | 性情：怎么说话、怎么对人对事、压力下怎样（只认反复出现的行为） |
+| `pursuits` | text | 本人 | 在意与追求：目标、看重的东西、担忧，把他做的事串起来的那个想要 |
+| `core` | text | 本人 | 人物内核：他在把自己活成什么样的人，什么是他丢了就不是他的 |
+| `self_story` | text | 本人 | 他的说法：他怎么解释自己，这套说法让他不必面对什么 |
+| `tension` | text | 本人 | 张力：内核里拧着的那一处，两头各是什么 |
+| `emotional_state` | text | 本人 | 情绪与压力：最近这段时间的状态（会波动，和上一版比在加重还是缓和）；面对压力的底色写在 `disposition` |
+| `stress_index` | `object` | 本人 | 压力指数：`{ "score": 0–100 的整数, "level": "轻松 / 平和 / 略有压力 / 压力较大 / 严重透支" }`，最近这段时间的压力，越大越接近 100；档位按分数换算：0–20 轻松、21–40 平和、41–60 略有压力、61–80 压力较大、81–100 严重透支（锚点含义见 `domain/graph/profile.STRESS_LEVELS`）|
+| `flaws` | text | 本人 | 弱点与盲区：反复让他吃亏或伤到别人、他自己没意识到或不承认的模式（多是长处推过了头）；要有实际代价 |
 | `relating` | text | 本人 | 关系模式：对工作伙伴、朋友、家人、伴侣分别怎么相处，靠近还是保持距离、冲突时怎样 |
-| `arc` | text | 所有人 | 弧光：人的变化（不是事情的先后）；还没看到变化时照实说 |
-| `with_user` | text | 除本人 | 和用户之间：在用户面前他把自己放在什么位置，有什么没说开 |
-| `mbti` | [MbtiType](#mbtitype) | 所有人 | MBTI 人格类型：按日常言行推测的四个偏好和类型，**推测，仅供参考，不是测评结果**；四个维度都判断得出来才有，有一个看不出来整项不返回 |
+| `arc` | text | 本人 | 弧光：人的变化（不是事情的先后）；还没看到变化时照实说 |
+| `mbti` | [MbtiType](#mbtitype) | 本人 | MBTI 人格类型：按日常言行推测的四个偏好和类型，**推测，仅供参考，不是测评结果**；四个维度都判断得出来才有，有一个看不出来整项不返回 |
 | `life_timeline_experience` | text | 本人 | 人生经历：按阶段写走过的路和关键转折（人生叙事负责，模型写） |
 | `life_timeline_ongoing` | `object[]` | 本人 | 正在经历的事：那天还没结束的事件，最多 5 件，每件 `{ "event_id", "title", "status", "since", "latest", "latest_day" }`（人生叙事负责，代码从事件线算） |
-| `life_timeline_shared` | text | 除本人 | 和用户一起经历的事（人生叙事负责，模型写） |
-| `life_timeline_ongoing` | `object[]` | 除本人 | 正在一起经历的事：他在配角名单里、还没结束的事件 |
-| `signs` | `Sign[]` | 所有人 | 上面几项的依据。只由服务写，不能用接口改；按日期从早到晚，最多 40 条 `【初值】` |
-| `_meta` | object | 所有人 | 这一版的来路：`{ "trigger": { "memory_type", "unit" }, "changed": [项] }` |
+| `signs` | `Sign[]` | 本人 | 上面几项的依据。只由服务写，不能用接口改；按日期从早到晚，最多 40 条 `【初值】` |
+| `_meta` | object | 本人 | 这一版的来路：`{ "trigger": { "memory_type", "unit" }, "changed": [项] }` |
 
 #### MbtiType
 

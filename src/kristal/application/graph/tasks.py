@@ -94,8 +94,6 @@ class RefreshProfile(TaskHandler):
         if self.ctx.person_profiles is None:
             return
         source, unit = a.get("source", ""), a.get("unit", "")
-        if "unit" not in a and a.get("mode") == "daily":  # 升级前投的旧任务（按人生叙事的某一天）：换成新的写法
-            source, unit = "life_timeline", f"day:{a['day']}"
         self.ctx.person_profiles.run(a["account_domain"], a["user_id"], a["person_id"], source, unit, task.trace)
 
 

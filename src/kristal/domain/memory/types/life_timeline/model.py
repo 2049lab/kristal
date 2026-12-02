@@ -13,32 +13,31 @@ from typing import Any, Callable, Literal, Sequence
 
 from pydantic import BaseModel, Field
 
-from ... import timeutil
-from ...graph.directory import ME, PersonCard, PersonCodec
-from ...graph.profile import BY_KEY
-from ...models import EventStatus, LifeLevel, LinkStatus, LooseReason, MemoryType
-from ...observation.catalog import note_of
-from ...observation.model import SegmentChange
-from ...errors import invalid_request
-from ...ports import Generator
-from ...writing_check import polish
-from ..base import (RRF, InterpretationMaterial, MemoryModel, MemoryQuery, MemoryReader, ProfileMaterial, ProfileRequest,
+from .... import timeutil
+from ....graph.directory import ME, PersonCard, PersonCodec
+from ....graph.profile import BY_KEY
+from ....models import EventStatus, LifeLevel, LinkStatus, LooseReason, MemoryType
+from ....observation.catalog import note_of
+from ....observation.model import SegmentChange
+from ....errors import invalid_request
+from ....ports import Generator
+from ....writing_check import polish
+from ...base import (RRF, InterpretationMaterial, MemoryModel, MemoryQuery, MemoryReader, ProfileMaterial, ProfileRequest,
                     ProfileSection, ProfileSubject,
                     RecallQuery, RecallRoute,
                     RecallScope)
-from ..model import BuildInput, Candidate, InputSegment, MemoryDraft, MemoryRecord, UserKey
-from .life_timeline_plan import PLAN
-from .life_timeline_event_prompts import (ASSIGN, CATEGORY_NAMES, EDIT_EVENT, EDIT_STORY, EVENT, LINK_NAMES,
+from ...model import BuildInput, Candidate, InputSegment, MemoryDraft, MemoryRecord, UserKey
+from .plan import PLAN
+from .event_prompts import (ASSIGN, CATEGORY_NAMES, EDIT_EVENT, EDIT_STORY, EVENT, LINK_NAMES,
                                           NATURE_NAMES, OUTCOME_NAMES, STATUS_NAMES, STORY, TIDY)
-from .life_timeline_events import (DORMANT_DAYS, EVENT_PREFIX, STORY_PREFIX, LifeChapterLink, event_of_unit, event_unit,
+from .events import (DORMANT_DAYS, EVENT_PREFIX, STORY_PREFIX, LifeChapterLink, event_of_unit, event_unit,
                                    events_view, from_ms, importance, story_unit)
-from .life_timeline_prompts import (DAY, EDIT, MONTH, REVISE, STYLE_DAY, STYLE_MONTH, STYLE_YEAR, YEAR, apply_review,
+from .prompts import (DAY, EDIT, MONTH, REVISE, STYLE_DAY, STYLE_MONTH, STYLE_YEAR, YEAR, apply_review,
                                     children_texts)
 
 PRIMARY_TEXT_BUDGET = 100000   # 当天所有段的原文合计上限（字符），超出的段只给标题和概括【初值】
 CONTEXT_SEGMENTS = 12           # 前一个有内容那天最多带几段摘要【初值】
-PROFILE_MIN_OWN_CHARS = 300     # 给画像供料：配角这一天自己说的话不到这么多字就不供（材料太少，写出来的往往是别人的事）【初值】
-PROFILE_RAW_CHARS = 80000       # 给画像供料：现场记录最多多少字；超了先留他说话多的段【初值】
+PROFILE_RAW_CHARS = 80000       # 给画像供料：现场记录最多多少字【初值】
 WEEKDAYS = "一二三四五六日"
 EVENT_PROFILE_DIMS = ("situation", "pursuits", "core", "self_story", "tension")  # 写事件卡片时对照的人生快照几项
 
@@ -285,8 +284,6 @@ class SemanticRoute(RecallRoute):
         return [Candidate(h.memory_id, i + 1, h.score, str(h.chunk)) for i, h in enumerate(order)]
 
 
-# 叙事里配角带哪些画像维度（本人带全部）：理解他的动机和变化用；外貌声音之类不在画像里
-OTHERS_PROFILE_DIMS = ("situation", "disposition", "pursuits", "core", "self_story", "tension", "arc", "with_user")
 ONGOING_MAX = 5          # 快照里“正在经历的事”最多几件【初值】
 MAJOR_IMPORTANCE = 0.7   # “重大事件清单”：重要程度不低于它的事件【初值】
 JUNCTURE_MIN_IMPORTANCE = 0.6   # 解读的候选岔口：重要程度不低于它的事件【初值】
@@ -297,14 +294,13 @@ INTERPRET_VIEWS_MAX = 60    # 给解读的看法最多几条（最近的）【�
 
 def _with_profiles(reader: MemoryReader, key: UserKey, codes: Sequence[str],
                    as_of: date | None) -> dict[str, PersonCard]:
-    """人物卡片 + as_of 当天或之前的画像快照（concepts §8.7）。没有快照的人只给身份。"""
+    """人物卡片 + 用户本人 as_of 当天或之前的画像快照（concepts §8.7）。"""
     codes = list(dict.fromkeys([*codes, ME]))
     cards = reader.persons(key, codes)
     if as_of is None or not cards:
         return cards
-    me = {c for c, card in cards.items() if card.is_user}
-    got = reader.profiles(key, [c for c in cards if c not in me], as_of, OTHERS_PROFILE_DIMS)
-    got.update(reader.profiles(key, sorted(me), as_of))
+    me = [c for c, card in cards.items() if card.is_user]
+    got = reader.profiles(key, me, as_of) if me else {}
     return {c: replace(card, profile=got[c]) if got.get(c) else card for c, card in cards.items()}
 
 
@@ -340,6 +336,7 @@ class LifeTimelineModel(MemoryModel):
     debounce_seconds = 60
     # 立意、落笔（日和月、年上卷共用）、修正；读取时的检索规划
     stages = (STYLE_DAY.stage, DAY.stage, REVISE.stage, PLAN.stage, ASSIGN.stage, EVENT.stage, STORY.stage, TIDY.stage)
+    wait_for_consumers = ("life_timeline.assign", "social_graph.extract")
     retrieval_task = "Given a question about someone's life, retrieve passages from their life story that answer it"
     assign_delay = 1800     # 段闭合后多久归事件（防抖：30 分钟里闭合的段一次归完）【初值】
     event_debounce = 300    # 事件被碰到后多久重写梗概【初值】
@@ -437,13 +434,13 @@ class LifeTimelineModel(MemoryModel):
 - 他在谈话里说起以前的事，要记成“说起某件事”，不要写成这一天发生的事。"""
 
     def profile_requests(self, unit: str, record: MemoryRecord) -> list[ProfileRequest]:
-        """日叙事写成（每次重写都算）：本人和出场的人。月、年叙事不触发：它们是日叙事的上卷，没有新的材料。事件不触发。"""
+        """日叙事写成（每次重写都算）：仅更新用户本人（me）的深度心理画像；身边其他角色由 social_graph 维护。"""
         if event_of_unit(unit):
             return []
         level, _ = split_unit(unit)
         if level is not LifeLevel.DAY:
             return []
-        return [ProfileRequest(tuple(dict.fromkeys([ME, *(c["person_id"] for c in record.data.get("cast", []))])), unit)]
+        return [ProfileRequest((ME,), unit)]
 
     def profile_input_version(self, key: UserKey, unit: str, reader: MemoryReader) -> str | None:
         """画像的材料都跟着这一天的日叙事走（叙事、它用到的段、涉及的事）：段变了叙事就重写，ID、生成依据的 revision、版本跟着变。"""
@@ -454,24 +451,19 @@ class LifeTimelineModel(MemoryModel):
 
     def profile_material(self, key: UserKey, unit: str, subject: ProfileSubject,
                          reader: MemoryReader) -> ProfileMaterial | None:
-        if event_of_unit(unit):
+        if not subject.is_user or event_of_unit(unit):
             return None
         level, period = split_unit(unit)
         if level is not LifeLevel.DAY:
             return None
         day = date.fromisoformat(period)
-        # 和日叙事取同一天的段（按各段自己的时区算的本地日期）：配角按人物索引在“这一天可能的全部时刻”里找，再精确筛
-        segs = reader.segments_on_day(key, day) if subject.is_user else \
-            [s for s in reader.person_segments(key, sorted(subject.codes), *timeutil.any_zone_window(day))
-             if s.local_day == day]
-        segs = sorted((s for s in segs if not s.superseded and self.consumes(s.kind, s.subtype, s.owner_app_id)),
+        segs = sorted((s for s in reader.segments_on_day(key, day)
+                       if not s.superseded and self.consumes(s.kind, s.subtype, s.owner_app_id)),
                       key=lambda s: (s.start_at, s.segment_id))
         if not segs:
             return None
-        own = {s.segment_id: own_chars(s.text, subject.tokens) for s in segs}
-        if not subject.is_user and sum(own.values()) < PROFILE_MIN_OWN_CHARS:
-            return None
-        if sum(len(s.text or "") for s in segs) > PROFILE_RAW_CHARS:   # 太长：先留他说话多的段，再按时间排回去
+        if sum(len(s.text or "") for s in segs) > PROFILE_RAW_CHARS:
+            own = {s.segment_id: own_chars(s.text, subject.tokens) for s in segs}
             keep, n = set(), 0
             for s in sorted(segs, key=lambda s: -own[s.segment_id]):
                 if keep and n + len(s.text or "") > PROFILE_RAW_CHARS:
@@ -494,24 +486,18 @@ class LifeTimelineModel(MemoryModel):
 
     def _experience_material(self, key: UserKey, day: date, subject: ProfileSubject,
                              reader: MemoryReader) -> list[tuple[str, str]]:
-        """写“人生经历”“和用户一起经历的事”用的素材（只取这一天为止的）：本人给这一生的章节目录（年、月叙事的标题和一句话，
-        让阶段的划分稳定）和重大事件清单（改写时不把大事丢掉）；配角给他出现过的事件。"""
+        """写本人“人生经历”用的素材（只取这一天为止的）：这一生的章节目录和重大事件清单。"""
+        if not subject.is_user:
+            return []
         out: list[tuple[str, str]] = []
-        if subject.is_user:
-            chapters = self._chapter_lines(key, day, reader)
-            if chapters:
-                out.append(("这一生的章节目录（年、月叙事，到这一天为止）", "\n".join(chapters)))
+        chapters = self._chapter_lines(key, day, reader)
+        if chapters:
+            out.append(("这一生的章节目录（年、月叙事，到这一天为止）", "\n".join(chapters)))
         events = self._events_until(key, day, reader)
-        if subject.is_user:
-            major = [(e, c) for e, c in events if importance(e.attention, c.get("impact")) >= MAJOR_IMPORTANCE]
-            if major:
-                out.append(("重大事件清单（改写人生经历时都要提到）", "\n".join(
-                    f"- {c.get('title') or e.title}（{_day_of(e.first_ms)} 起，最近 {_day_of(e.last_ms)}）" for e, c in major)))
-        else:
-            mine = [(e, c) for e, c in events if set(c.get("cast", [])) & subject.codes]
-            if mine:
-                out.append(("他出现过的事件", "\n".join(
-                    f"- {e.title}（{_day_of(e.first_ms)} 起）：{c.get('summary', '')}" for e, c in mine)))
+        major = [(e, c) for e, c in events if importance(e.attention, c.get("impact")) >= MAJOR_IMPORTANCE]
+        if major:
+            out.append(("重大事件清单（改写人生经历时都要提到）", "\n".join(
+                f"- {c.get('title') or e.title}（{_day_of(e.first_ms)} 起，最近 {_day_of(e.last_ms)}）" for e, c in major)))
         return out
 
     def _chapter_lines(self, key: UserKey, day: date, reader: MemoryReader) -> list[str]:
@@ -631,18 +617,14 @@ class LifeTimelineModel(MemoryModel):
         return [(e, cards[e.event_id]) for e in evs if e.event_id in cards]
 
     def profile_sections(self, subject: ProfileSubject) -> list[ProfileSection]:
-        """人生快照里人生叙事负责的两节：本人“人生经历”（模型写）+“正在经历的事”（代码从事件线算）；
-        配角“和用户一起经历的事”（模型写）+“正在经历的事”（代码算）。"""
-        if subject.is_user:
-            return [ProfileSection("experience", "人生经历", "model",
-                                   "按阶段写他的人生经历和重大转折或变化。越早的阶段写得越概括，越近的写得越具体。阶段按“这一生的章节目录”来分，"
-                                   "“重大事件清单”里的事都要提到。只写他自己的经历，而且要忠实材料, 例如他谈到的公司不等于他待过的公司，别人讲的履历也不是他的履历或经历，但是他基于此的反馈、共鸣是他的真实感受。"
-                                   "材料不足、无法推断不出来的早年经历不用写即可, 不要写“材料中提及”“不明”“更早的经历材料里没有”这样说明材料情况的话。"
-                                   "这一节以前写过的话，只改这次材料影响到的变更部分，别的按照上一版内容保持即可，但是注意修改也要保持叙事连贯通顺。只有改变了他人生走向的事，才算这一节的新认识"),
-                    ProfileSection("ongoing", "正在经历的事", "code", compute=self._ongoing)]
-        return [ProfileSection("shared", "和用户一起经历的事", "model",
-                               "写该角色和{{me}}之间发生过哪些事。按时间写，越近的写得越具体，只写材料里明说了的。"
-                               "这一节以前写过的话，只改这次材料影响到的部分。有了新的共同经历，才算这一节的新认识"),
+        """人生快照里人生叙事负责的两节（仅用户本人）：人生经历（模型写）+ 正在经历的事（代码从事件线算）。"""
+        if not subject.is_user:
+            return []
+        return [ProfileSection("experience", "人生经历", "model",
+                               "按阶段写他的人生经历和重大转折或变化。越早的阶段写得越概括，越近的写得越具体。阶段按“这一生的章节目录”来分，"
+                               "“重大事件清单”里的事都要提到。只写他自己的经历，而且要忠实材料, 例如他谈到的公司不等于他待过的公司，别人讲的履历也不是他的履历或经历，但是他基于此的反馈、共鸣是他的真实感受。"
+                               "材料不足、无法推断不出来的早年经历不用写即可, 不要写“材料中提及”“不明”“更早的经历材料里没有”这样说明材料情况的话。"
+                               "这一节以前写过的话，只改这次材料影响到的变更部分，别的按照上一版内容保持即可，但是注意修改也要保持叙事连贯通顺。只有改变了他人生走向的事，才算这一节的新认识"),
                 ProfileSection("ongoing", "正在经历的事", "code", compute=self._ongoing)]
 
     def _ongoing(self, key: UserKey, unit: str, subject: ProfileSubject, reader: MemoryReader, as_of: date) -> list:
@@ -687,14 +669,12 @@ class LifeTimelineModel(MemoryModel):
         return {c["person_id"]: c["call"] for c in record.data.get("cast", []) if c.get("call")}
 
     def ready(self, key: UserKey, unit: str, reader: MemoryReader) -> bool:
-        """日：这一天的素材线都闭合了才写（还在收的录音会继续产出这天的段，写了也是半截）；月、年、事件随时可以。"""
+        """日：这一天的素材线都闭合了、且声明的上游消费者（归事件、社交图谱提取）都处理完这天的段才写；月、年、事件随时可以。"""
         if event_of_unit(unit):
             return True
         level, period = split_unit(unit)
         if level is not LifeLevel.DAY:
             return True
-        # 只等还会给这一天产出段的素材线（尾部落在这一天），且只等这种记忆读的素材（sources）：
-        # 第二天的录音、不读的素材还在收，都不挡住它
         day = date.fromisoformat(period)
         return reader.open_threads(key, day, self.consumes) == 0 and self.events_assigned(key, day, reader)
 
@@ -706,19 +686,18 @@ class LifeTimelineModel(MemoryModel):
         if (n := reader.open_threads(key, day, self.consumes)):
             out.append(f"还开着的素材线 {n} 条")
         segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype, s.owner_app_id)]
-        cursor, _ = reader.assign_lag(key)
-        if segs and cursor < (top := max(s.revision for s in segs)):
-            out.append(f"还没归事件：归事件游标 {cursor}，这一天的段最大 revision {top}")
+        if segs:
+            top = max(s.revision for s in segs)
+            for consumer, cur in self.lagging_consumers(key, top, reader):
+                out.append(f"等待上游 {consumer}：游标 {cur}，这一天的段最大 revision {top}")
         return "；".join(out)
 
     def events_assigned(self, key: UserKey, day: date, reader: MemoryReader) -> bool:
-        """这一天的段都归过事件了吗（写日叙事要读“今天涉及的事”，internals/life-events.md）：归事件的游标不小于这天的段的 revision。
-        归事件只等 30 分钟，日叙事本来就要等素材线收完，实际很少因为它多等。"""
+        """这一天的段是否已被所有已启用的上游消费者（归事件、社交图谱提取）处理完。"""
         segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype, s.owner_app_id)]
         if not segs:
             return True
-        cursor, _ = reader.assign_lag(key)
-        return cursor >= max(s.revision for s in segs)
+        return not self.lagging_consumers(key, max(s.revision for s in segs), reader)
 
     def _gather_day(self, key: UserKey, unit: str, day: date, reader: MemoryReader) -> BuildInput:
         # 段落库时已按自己的时区算好挂在哪一天（Segment.local_day），直接按这一天取

@@ -3,9 +3,9 @@
 人生叙事内部的事件层怎么生产、怎么存、怎么被叙事和画像读。对外规则见 [concepts §6.4.1](../concepts.md#641-人生事件)，
 接口见 [api §9.4](../api.md#94-人生事件)，字段见 [LifeEvent](../data-model.md#lifeevent)，取舍见 。
 
-代码：`domain/memory/types/life_timeline_events.py`（实体和规则）、`life_timeline_event_prompts.py`（提示词）、
-`life_timeline.py`（`event:` / `story:` 单元、叙事读事件）；`application/memory/types/life_timeline/`（`assign.py` 归事件、
-`tidy.py` 整理、`events.py` 读接口、`read.py` 叙事读接口）；`infrastructure/storage/mysql/life_events.py`、`infrastructure/memory/life_events.py`。
+代码：`domain/memory/types/life_timeline/`（`events.py` 实体和规则、`event_prompts.py` 提示词、
+`model.py` 的 `event:` / `story:` 单元与叙事读事件）；`application/memory/types/life_timeline/`（`assign.py` 归事件、
+`tidy.py` 整理、`events.py` 读接口、`read.py` 叙事读接口）；`infrastructure/storage/mysql/types/life_timeline.py`、`infrastructure/memory/types/life_timeline.py`。
 
 ## 1. 链路
 

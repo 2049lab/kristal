@@ -191,14 +191,16 @@ def test_context_query_owner_and_rendering(env):
     queue.run_until_idle()
     pkg = ctx_query(svc, REC, time_range=WEEK)
     assert pkg["complete"] and pkg["recipe"] == "default" and pkg["withheld"] == []
-    [sec] = pkg["sections"]
+    assert [s["memory_type"] for s in pkg["sections"]] == ["life_timeline", "social_graph"]
+    sec, sg_sec = pkg["sections"]
     [m] = sec["memories"]
-    assert sec["memory_type"] == "life_timeline" and sec["complete"]
+    [sg_m] = sg_sec["memories"]
+    assert sec["memory_type"] == "life_timeline" and sec["complete"] and sg_sec["complete"]
     assert m["data"]["level"] == "day" and m["data"]["period"] == "2026-11-10" and "children" not in m["data"]
     assert m["sources"][0]["items"][0]["owner_app_name"] and m["sources_total"] == 1
     assert m["visibility"] == "app" and m["time_range"][0] == "2026-11-10T02:00:00+00:00"   # 服务写出的时间是 UTC
     audits = svc.ctx.audits.list("demo", "u_alice", None, 5)
-    assert audits[0]["action"] == "context.query" and audits[0]["resources"] == [m["memory_id"]]
+    assert audits[0]["action"] == "context.query" and audits[0]["resources"] == [m["memory_id"], sg_m["memory_id"]]
 
 
 def test_context_withheld_ticket_flow(env):
@@ -250,7 +252,10 @@ def test_context_recipe_levels_and_segments(env):
 def test_context_without_pipeline_returns_empty_sections():
     svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test")
     pkg = ctx_query(svc, REC)
-    assert pkg["complete"] and pkg["sections"] == [{"memory_type": "life_timeline", "complete": True, "memories": []}]
+    assert pkg["complete"] and pkg["sections"] == [
+        {"memory_type": "life_timeline", "complete": True, "memories": []},
+        {"memory_type": "social_graph", "complete": True, "memories": []},
+    ]
 
 
 def test_sweeper_resubmits_lost_signals(env):
@@ -286,18 +291,20 @@ def test_sweeper_resubmits_lost_signals(env):
     held = locker.acquire("sweep:0", 60)
     assert sw.sweep_shard(0) == {}  # 别的实例持有租约
     held.release()
-    # 落后的：T3 的游标和归事件的游标各算一个（归事件是人生叙事的后续任务，有自己的游标）
-    assert sw.sweep_shard(0) == {"stuck": 1, "lagging": 2, "dirty": 1}
-    assert {t.name for t, _ in queue.sent} == {"item.process", "memory.consume", "memory.build", "life_timeline.assign"}
-    # 补发固定走批量车道；T4 在耗时池里，所以是 heavy-bulk
+    # 落后的：两种内置记忆类型的 T3 游标 + 各自的后续任务游标（life_timeline.assign、social_graph.extract），共 4 个
+    assert sw.sweep_shard(0) == {"stuck": 1, "lagging": 4, "dirty": 1}
+    assert {t.name for t, _ in queue.sent} == {"item.process", "memory.consume", "memory.build",
+                                               "life_timeline.assign", "social_graph.extract"}
+    # 补发固定走批量车道；T4 和后续任务在耗时池里，所以是 heavy-bulk
     assert {t.name: t.queue for t, _ in queue.sent} == {"item.process": "bulk", "memory.consume": "bulk",
                                                         "memory.build": "heavy-bulk",
-                                                        "life_timeline.assign": "heavy-bulk"}
+                                                        "life_timeline.assign": "heavy-bulk",
+                                                        "social_graph.extract": "heavy-bulk"}
     assert Sweeper(p, Source(), MemoryLocker()).sweep_all()["stuck"] == 1
-    # 归事件本来就延迟投递：只有落后的段闭合超过“延迟 + 宽限”才补投；T3 的游标不设门槛
+    # 归事件和社交图谱提取本来就延迟投递：只有落后的段闭合超过“延迟 + 宽限”才补投；T3 的游标不设门槛
     import time as _t
     from kristal.domain import timeutil as _tu
-    assert Source.seen["life_timeline"] is None
+    assert Source.seen["life_timeline"] is None and Source.seen["social_graph"] is None
     cut = _tu.parse(Source.seen["life_timeline.assign"]).timestamp()
     delay = p.models.get("life_timeline").followups["life_timeline.assign"]
     assert abs((_t.time() - cut) - (delay + 600)) < 30
@@ -1487,7 +1494,8 @@ def test_t4_goes_to_heavy_pool_rest_stay_main(env):
     for t, _ in queue.sent:
         by_name.setdefault(t.name, set()).add(t.queue)
     assert by_name["memory.build"] and by_name["memory.build"] <= {"heavy-rt", "heavy-bulk"}, by_name
-    heavy = {"memory.build", "person.profile", "person.interpret", "life_timeline.assign", "life_timeline.tidy"}
+    heavy = {"memory.build", "person.profile", "person.interpret",
+             "life_timeline.assign", "life_timeline.tidy", "social_graph.extract", "social_graph.tidy"}
     assert by_name["person.profile"] == {"heavy-bulk"}, by_name   # 画像只走批量车道：不和实时的叙事抢
     assert by_name["person.interpret"] == {"heavy-bulk"}, by_name   # 画像的解读同样只走批量车道
     assert all(q <= {"rt", "bulk"} for n, q in by_name.items() if n not in heavy), by_name

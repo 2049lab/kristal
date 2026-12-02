@@ -16,12 +16,12 @@ from datetime import date
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from kristal.domain import timeutil
-from kristal.domain.errors import DomainError, conflict
+from kristal.domain.errors import conflict
 from kristal.domain.graph import profile as prof
 from kristal.domain.graph.bindings import ABSENT, SpeakerBinding, decide, declared_speakers
 from kristal.domain.graph.directory import ME, PersonCard
 from kristal.domain.graph.persons import (MODALITIES, AttributionRecord, PersonRecord, confirmed, stable_id)
-from kristal.domain.graph.phonetic import Mentions, spoken_hint
+from kristal.domain.graph.phonetic import Mentions
 from kristal.domain.graph.reassign import rewrite_items
 from kristal.domain.graph.repositories import BindingCache, PersonRepo, SegmentPerson
 from kristal.domain.models import ItemRecord, Kind
@@ -29,8 +29,6 @@ from kristal.infrastructure.telemetry.logs import step
 
 ME_CACHE_SECONDS = 300   # 本人建档的进程内缓存（可丢弃：丢了只是多查一次；注销时本进程立即失效）【初值】
 MAX_HOPS = 4
-KNOWN_FOR_IDENTITIES = 30   # 段内认人时给模型看的已认识的人最多几个（最近出现的在前）【初值】
-NAMED_CONFIDENCE = 0.85     # 服务按上下文起的名字直接当成确定的（高档），叙事里显示名字【初值】
 SPOKEN_NAMES_LIMIT = 20
 PHONETIC_MENTION_MIN = 3    # 按读音找“提到了谁”只对三个字以上的名字做：两个字的同音词太多（李想 / 理想）【初值】
 
@@ -79,6 +77,8 @@ class PersonService:
         self._regenerate = regenerate or (lambda d, u, items, trace: 0)
         self._segment_items = segment_items or (lambda d, u, ids: set())
         self._identity_changed = identity_changed or (lambda d, u, persons, trace: None)
+        self._merged_hooks: list[Callable[[str, str, str, str, str], None]] = []
+        self._deleted_hooks: list[Callable[[str, str, str, str], None]] = []
         self.binding_cache = binding_cache
         self._me_seen: dict[tuple[str, str], float] = {}
         self._me_lock = threading.Lock()
@@ -89,6 +89,18 @@ class PersonService:
     def on_identity_changed(self, fn: Callable[[str, str, Sequence[str], str], None]) -> None:
         """合并之后要做的事（画像重新蒸馏）：画像服务要模型，比人物服务晚组装，组装好再挂上。"""
         self._identity_changed = fn
+
+    def on_person_merged(self, fn: Callable[[str, str, str, str, str], None]) -> None:
+        """人物合并回调 fn(domain, user, src_id, dst_id, trace)：社交图谱记忆据此迁移线索并重算。"""
+        self._merged_hooks.append(fn)
+
+    def on_person_deleted(self, fn: Callable[[str, str, str, str], None]) -> None:
+        """人物删除回调 fn(domain, user, person_id, trace)：社交图谱记忆据此清理该人物的线索与记忆。"""
+        self._deleted_hooks.append(fn)
+
+    def notify_person_deleted(self, d: str, u: str, person_id: str, trace: str = "-") -> None:
+        for fn in self._deleted_hooks:
+            fn(d, u, person_id, trace)
 
     # ---------------- 本人 ----------------
     def ensure_me(self, d: str, u: str) -> PersonRecord:
@@ -189,78 +201,6 @@ class PersonService:
         lookup = self.person_lookup(d, u).prefetch({c for t in cores.values() for c in TOKEN.findall(t)})
         return [self.card(p, profile={"core": render(cores[p.person_id], lookup)} if cores[p.person_id] else {})
                 for p in people]
-
-    # ---------------- 段内认人（生产链路调） ----------------
-    def unresolved(self, d: str, u: str, codes: Iterable[str]) -> list[str]:
-        """这些代号里要认的人：服务自己建的、没确认过的（没有名字，或只有转写里的显示名）；
-        以及确认过但还没有名字的（用户、调用方给了代号没给名字）——后者只起名，不合并。"""
-        people = self.lookup(d, u, [c for c in codes if c and c != ME])
-        return [c for c, p in people.items()
-                if p is not None and not p.deleted and p.person_type == "human" and (not p.confirmed or not p.name)]
-
-    def known_people(self, d: str, u: str, present: Iterable[str],
-                     limit: int = KNOWN_FOR_IDENTITIES) -> list[PersonCard]:
-        """段内认人的候选：用户已经认识（确认过、有名字）、这一段里还没出现的人，最近出现的在前。
-        卡片带名字的读音和其他叫法：转写里的名字常是同音的错别字，交给模型按读音对。"""
-        here = {p.person_id for p in self.lookup(d, u, [c for c in present if c and c != ME]).values() if p}
-        people = [p for p in self.repo.list(d, u)
-                  if p.person_type == "human" and p.name and p.confirmed and p.person_id not in here]
-        people.sort(key=lambda p: -(p.last_seen_ms or 0))
-        from dataclasses import replace
-        return [replace(self.card(p), spoken=spoken_hint(p.name, [*p.aliases, *p.spoken_names]))
-                for p in people[:limit]]
-
-    def apply_identities(self, d: str, u: str, verdicts: Sequence[Any], present: Iterable[str],
-                         trace: str = "-") -> int:
-        """照模型按上下文给的判断办（verdict：code 身份没定的人、same_as 他就是已认识的谁、name 素材里的称呼）：
-        - same_as：把这个未知人物并进已认识的人；
-        - 只有称呼：和已认识的人按字、按读音对得上唯一一个，也并进去（“葛兰”就是“格兰”，转写只能听音）；
-          对不上就给他起这个名字，直接当成确定的；
-        - 只动服务自己建的、没确认过的人；用户指定过的名字不改，听到的新叫法只追加到 spoken_names；
-          确认过但没有名字的人（有代号没名字）只补名字。
-        present 是这一段里身份已定的人：不会再把别人并给他们（一个身份不给两个说话人）。返回办成了几个。"""
-        taken = {p.person_id for p in self.lookup(d, u, [c for c in present if c and c != ME]).values() if p}
-        done = 0
-        for v in verdicts:
-            src = self.lookup(d, u, [v.code]).get(v.code)
-            if src is None or src.deleted or src.person_type != "human" or (src.confirmed and src.name):
-                continue
-            if src.confirmed:   # 用户、调用方确认过的人只是还没有名字：只把名字补上，别的不动、也不并给别人
-                if v.name:
-                    src.name, src.updated_at = v.name, _now_iso()
-                    self.repo.save(src)
-                    self.emit(d, u, {"type": "person.updated", "person_id": src.person_id})
-                    taken.add(src.person_id)
-                    done += 1
-                    step("段内认人", f"确认过但没名字的 {src.person_id} 按上下文补上名字「{v.name}」", verdict=v, person=src)
-                continue
-            dst = self.lookup(d, u, [v.same_as]).get(v.same_as) if v.same_as else None
-            if dst is None and v.name:
-                pool = [p for p in self.repo.list(d, u) if p.person_type == "human" and p.name and p.confirmed]
-                hits = [p for p in pool if p.matches_name(v.name)] or [p for p in pool if p.sounds_like(v.name)]
-                dst = hits[0] if len(hits) == 1 else None
-            if dst is not None and (not dst.visible or dst.person_type != "human" or dst.person_id == src.person_id
-                                    or dst.person_id in taken):
-                dst = None
-            if dst is not None:
-                try:
-                    self.merge(d, u, src, dst, trace, by_service=True, heard=[n for n in (v.name, src.name) if n])
-                except DomainError:  # 正好有别的合并在进行：这次不办，下次生成这一段时再判断
-                    step("段内认人", f"{src.person_id} 认成 {dst.person_id}，但正好有别的合并在进行，这次不办", verdict=v)
-                    continue
-                taken.add(dst.person_id)
-                done += 1
-            elif v.name and (not src.name or src.matches_name(v.name) or src.sounds_like(v.name)):
-                src.name = src.name or v.name
-                src.confidence, src.updated_at = max(src.confidence or 0, NAMED_CONFIDENCE), _now_iso()
-                self.repo.save(src)
-                self.emit(d, u, {"type": "person.updated", "person_id": src.person_id})
-                taken.add(src.person_id)
-                done += 1
-                step("段内认人", f"{src.person_id} 按上下文起名「{src.name}」", verdict=v, person=src)
-            else:
-                step("段内认人", f"{v.code} 的判断不落地（已确认、对不上唯一的人或没有称呼）", verdict=v)
-        return done
 
     # ---------------- 输出 ----------------
     def person_outs(self, d: str, u: str, persons: Sequence[PersonRecord]) -> list[dict[str, Any]]:
@@ -725,6 +665,8 @@ class PersonService:
         if items:
             self._regenerate(d, u, items, trace)
         self._identity_changed(d, u, [keep.person_id], trace)
+        for fn in self._merged_hooks:
+            fn(d, u, gone.person_id, keep.person_id, trace)
         self.emit(d, u, {"type": "person.merged", "person_id": gone.person_id, "merged_into": keep.person_id})
         self.emit(d, u, {"type": "person.updated", "person_id": keep.person_id})
         step("合并人物", f"{gone.person_id} 并进 {keep.person_id}（{'服务按上下文认出' if by_service else '用户订正'}）：搬样本 {len(moved)} 个、"
@@ -760,6 +702,161 @@ class PersonService:
             self.repo.save_relation(moved)
         if drop:
             self.repo.delete_relations(d, u, drop)
+
+    # ---------------- 社交图谱记忆协同（只经服务，不暴露 repo） ----------------
+    def visible_humans(self, d: str, u: str) -> list[PersonRecord]:
+        return [p for p in self.repo.list(d, u) if p.visible and p.person_type == "human"]
+
+    def touch_seen(self, d: str, u: str, person_ids: Sequence[str], at_ms: int) -> None:
+        if person_ids:
+            self.repo.touch_seen(d, u, person_ids, at_ms)
+
+    def upsert_memory_person(self, d: str, u: str, *, person_id: str | None, name: str | None,
+                             relation_to_user: str | None, identity: str | None, aliases: Sequence[str] = (),
+                             heard_names: Sequence[str] = (), prefer_new_name: bool = False) -> PersonRecord:
+        """由 social_graph 记忆创建或补充人物基础骨架（source=memory）：绝不覆盖 source=user 已有的字段。"""
+        ts = _now_iso()
+        me = self.ensure_me(d, u)
+        if person_id:
+            cur = self.lookup(d, u, [person_id]).get(person_id)
+            if cur is not None and not cur.deleted and cur.person_type == "human":
+                changed = False
+                is_user_src = cur.source == "user"
+                if name and (not cur.name or (not is_user_src and prefer_new_name and cur.name != name)):
+                    if cur.name and cur.name != name and cur.name not in cur.spoken_names:
+                        cur.spoken_names = list(dict.fromkeys([*cur.spoken_names, cur.name]))[:SPOKEN_NAMES_LIMIT]
+                    cur.name = name
+                    changed = True
+                elif name and cur.name and name != cur.name and name not in cur.aliases and name not in cur.spoken_names:
+                    cur.spoken_names = list(dict.fromkeys([*cur.spoken_names, name]))[:SPOKEN_NAMES_LIMIT]
+                    changed = True
+                new_aliases = [a for a in aliases if a and a != cur.name and a not in cur.aliases]
+                if new_aliases:
+                    cur.aliases = list(dict.fromkeys([*cur.aliases, *new_aliases]))[:SPOKEN_NAMES_LIMIT]
+                    changed = True
+                new_heard = [h for h in heard_names if h and h != cur.name and h not in cur.aliases and h not in cur.spoken_names]
+                if new_heard:
+                    cur.spoken_names = list(dict.fromkeys([*cur.spoken_names, *new_heard]))[:SPOKEN_NAMES_LIMIT]
+                    changed = True
+                if relation_to_user and (not cur.relation_to_user or (not is_user_src and cur.source == "inferred")):
+                    cur.relation_to_user = relation_to_user[:64]
+                    changed = True
+                if identity and not cur.description:
+                    cur.description = identity[:500]
+                    changed = True
+                if cur.source == "inferred":
+                    cur.source, cur.confidence = "memory", None
+                    changed = True
+                if changed:
+                    cur.updated_at = ts
+                    self.repo.save(cur)
+                    self.emit(d, u, {"type": "person.updated", "person_id": cur.person_id})
+                if relation_to_user:
+                    self.put_memory_relation(d, u, me.person_id, cur.person_id, relation_to_user[:64], None)
+                return cur
+        pid = stable_id("p", d, u, "memory", (name or "").strip(), (relation_to_user or "").strip())
+        existing = self.repo.get_many(d, u, [pid]).get(pid)
+        if existing is not None:
+            if existing.deleted:
+                existing.deleted = False
+            existing.name = existing.name or name
+            existing.relation_to_user = existing.relation_to_user or (relation_to_user[:64] if relation_to_user else None)
+            existing.description = existing.description or (identity[:500] if identity else None)
+            existing.aliases = list(dict.fromkeys([*existing.aliases, *[a for a in aliases if a and a != existing.name]]))[:SPOKEN_NAMES_LIMIT]
+            existing.spoken_names = list(dict.fromkeys([*existing.spoken_names, *[h for h in heard_names if h and h != existing.name]]))[:SPOKEN_NAMES_LIMIT]
+            if existing.source != "user":
+                existing.source = "memory"
+            existing.updated_at = ts
+            self.repo.save(existing)
+            self.emit(d, u, {"type": "person.updated", "person_id": existing.person_id})
+            p = existing
+        else:
+            p = PersonRecord(
+                person_id=pid, account_domain=d, user_id=u, person_type="human", source="memory",
+                created_at=ts, updated_at=ts, name=name,
+                aliases=[a for a in dict.fromkeys(aliases) if a and a != name][:SPOKEN_NAMES_LIMIT],
+                spoken_names=[h for h in dict.fromkeys(heard_names) if h and h != name][:SPOKEN_NAMES_LIMIT],
+                description=identity[:500] if identity else None,
+                relation_to_user=relation_to_user[:64] if relation_to_user else None,
+            )
+            self.repo.insert(p)
+            self.emit(d, u, {"type": "person.created", "person_id": p.person_id})
+        if relation_to_user:
+            self.put_memory_relation(d, u, me.person_id, p.person_id, relation_to_user[:64], None)
+        return p
+
+    def put_memory_relation(self, d: str, u: str, from_id: str, to_id: str, rel_type: str,
+                            description: str | None) -> None:
+        """写入或更新一条 source=memory 的关系边；若用户已手动改过（source=user）或手动删除过（deleted=True），绝不覆盖。"""
+        from kristal.domain.graph.persons import RelationRecord
+        if not from_id or not to_id or from_id == to_id or not rel_type:
+            return
+        existing = self.repo.relations_of(d, u, [from_id], include_deleted=True)
+        for r in existing:
+            if r.from_person_id == from_id and r.to_person_id == to_id and r.type == rel_type:
+                if r.deleted or r.source in ("user", "imported"):
+                    return
+                if description and description != r.description:
+                    r.description = description
+                    self.repo.save_relation(r)
+                return
+        ts = _now_iso()
+        rid = stable_id("rel", d, u, from_id, to_id, rel_type)
+        self.repo.put_relation(RelationRecord(rid, d, u, from_id, to_id, rel_type[:64], "memory", ts, description))
+
+    def retract_orphan_memory_person(self, d: str, u: str, person_id: str) -> bool:
+        """当某个人物的社交线索归零时：若它是 source=memory 且没有任何说话人归属或锚点样本，自动软删除该人物及其 memory 关系边。"""
+        p = self.repo.get_many(d, u, [person_id]).get(person_id)
+        if p is None or p.deleted or p.merged_into or p.person_type != "human" or p.source != "memory":
+            return False
+        if any(a.role == "speaker" for a in self.repo.attributions_of_persons(d, u, [person_id])):
+            return False
+        if any(s.kind == "anchor" for s in self.repo.samples_of(d, u, [person_id])):
+            return False
+        p.deleted, p.updated_at = True, _now_iso()
+        self.repo.save(p)
+        drop_rels = [r.relation_id for r in self.repo.relations_of(d, u, [person_id])
+                     if r.source == "memory"]
+        if drop_rels:
+            self.repo.delete_relations(d, u, drop_rels)
+        self.emit(d, u, {"type": "person.deleted", "person_id": person_id})
+        return True
+
+    def peer_relations_of(self, d: str, u: str, person_id: str) -> list[dict[str, Any]]:
+        """某个人物与其他非用户可见人物之间的有效关系边。"""
+        me = self.ensure_me(d, u)
+        rels = self.repo.relations_of(d, u, [person_id])
+        other_ids = {r.to_person_id if r.from_person_id == person_id else r.from_person_id for r in rels} - {me.person_id, person_id}
+        if not other_ids:
+            return []
+        people = self.lookup(d, u, other_ids)
+        out = []
+        for r in rels:
+            other = r.to_person_id if r.from_person_id == person_id else r.from_person_id
+            if other in (me.person_id, person_id):
+                continue
+            target = people.get(other)
+            if target is None or not target.visible or target.person_type != "human":
+                continue
+            out.append({
+                "person_id": target.person_id,
+                "direction": "out" if r.from_person_id == person_id else "in",
+                "type": r.type,
+                "description": r.description or "",
+                "source": r.source,
+            })
+        return out
+
+    def relation_edges(self, d: str, u: str) -> list[tuple[str, str, str]]:
+        """全部可见人物之间的有效关系边 (from_person_id, to_person_id, type)。"""
+        visible = {p.person_id for p in self.repo.list(d, u) if p.visible}
+        return [(r.from_person_id, r.to_person_id, r.type) for r in self.repo.relations_of(d, u)
+                if r.from_person_id in visible and r.to_person_id in visible]
+
+    def all_relations(self, d: str, u: str) -> list:
+        visible = {p.person_id for p in self.repo.list(d, u) if p.visible}
+        return [r for r in self.repo.relations_of(d, u)
+                if r.from_person_id in visible and r.to_person_id in visible]
 
     # ---------------- 注销 ----------------
     def delete_user(self, d: str, u: str) -> list:

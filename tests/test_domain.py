@@ -51,7 +51,7 @@ def test_life_timeline_period_to_unit():
     import pytest
 
     from kristal.domain.errors import DomainError
-    from kristal.domain.memory.types.life_timeline import unit_of_period
+    from kristal.domain.memory.types.life_timeline.model import unit_of_period
     assert [unit_of_period(p) for p in ("2026", "2026-11", "2026-11-09")] == [
         "year:2026", "month:2026-11", "day:2026-11-09"]
     for bad in ("26", "2026-1", "2026-13", "2026-02-30", "2026/11", "2026-11-9", "", "day:2026"):

@@ -8,13 +8,13 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Sequence
 
-from kristal.domain.memory.types.life_timeline_events import (EventEntry, EventLink, LifeChapterLink, LifeEvent,
+from kristal.domain.memory.types.life_timeline.events import (EventEntry, EventLink, LifeChapterLink, LifeEvent,
                                                                  LooseTopic, TidyChanges)
 from kristal.domain.models import (EventCategory, EventLinkKind, EventNature, EventOutcome, EventStatus, LinkStatus,
                                       LooseReason)
 from kristal.infrastructure.clients.mysql import MySQL
 
-from .common import chunks, deadlock_retry, dumps, loads, placeholders
+from ..common import chunks, deadlock_retry, dumps, loads, placeholders
 
 _E_COLS = ("event_id, account_domain, user_id, title, nature, category, status, outcome, status_log, first_ms, last_ms, "
            "days, attention, merged_into, deleted, origin, version, created_ms, updated_ms")

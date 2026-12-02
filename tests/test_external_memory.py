@@ -116,10 +116,10 @@ def _texts(fake):
 
 def test_external_types_are_off_by_default_and_options_are_validated():
     names = default_registries(MockGenerator(), extra_models=[FakeExternalModel()])[1].types()
-    assert names == ["life_timeline"]                                    # 外部框架默认不启用
+    assert names == ["life_timeline", "social_graph"]                    # 外部框架默认不启用
     on = default_registries(MockGenerator(), memory_types={"fake_ext": {"enabled": True}},
                             extra_models=[FakeExternalModel()])[1]
-    assert on.types() == ["life_timeline", "fake_ext"]
+    assert on.types() == ["life_timeline", "social_graph", "fake_ext"]
     with pytest.raises(ValueError, match="options 不对"):
         default_registries(MockGenerator(), memory_types={"fake_ext": {"enabled": True, "options": {"x": 1}}},
                            extra_models=[FakeExternalModel()])

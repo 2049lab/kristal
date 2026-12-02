@@ -19,7 +19,7 @@ from kristal.domain import timeutil
 from kristal.domain.errors import invalid_request
 from kristal.domain.memory.model import MemoryRecord
 from kristal.domain.memory.registry import MemoryModelRegistry
-from kristal.domain.memory.types.life_timeline_events import (LifeEvent, event_of_unit, event_unit,
+from kristal.domain.memory.types.life_timeline.events import (LifeEvent, event_of_unit, event_unit,
                                                                  from_ms, importance, story_unit)
 from kristal.domain.models import LinkStatus, MemoryType
 from kristal.infrastructure.telemetry.logs import step

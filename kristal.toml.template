@@ -1,0 +1,199 @@
+# 复制为 kristal.toml 后按需填写；kristal.toml 不入库（已在 .gitignore 中忽略）。
+# 配置优先级：代码构造参数 > 环境变量 KRISTAL_*（含 .env）> kristal.toml > 代码默认值。
+# 密码和 API Key 建议通过环境变量或 .env 提供，不要把明文密钥写进版本库。
+# 注意：TOML 中所有顶层键值必须写在任何 [表头] 之前。
+
+# ==================== 1. 服务与认证 ====================
+host = "127.0.0.1"
+port = 8000
+web_workers = 1
+base_path = ""
+# strict（默认）：强制校验 AK/SK 的 HMAC 签名，管理接口必须配 admin_token；
+# relaxed：只校验 X-App-Key 存在，仅用于本地开发调试
+auth_mode = "strict"
+admin_token = ""
+public_base_url = "http://127.0.0.1:8000"
+
+# ==================== 2. 日志与可观测 ====================
+log_dir = "logs"
+log_level = "INFO"
+log_json = false
+langfuse_public_key = ""
+langfuse_secret_key = ""
+langfuse_host = ""
+langfuse_environment = ""
+
+# ==================== 3. 基础设施（留空则自动退回单机 SQLite / 本地目录 / 进程内队列） ====================
+# —— MySQL（配了 host 则启用 MySQL；留空默认用单机 SQLite）——
+mysql_host = ""
+mysql_port = 3306
+mysql_user = ""
+mysql_password = ""
+mysql_database = ""
+mysql_table_prefix = "kristal_"
+mysql_pool_size = 20
+mysql_max_overflow = 20
+db_auto_schema = true
+
+# —— Redis（配了 redis_url 即进入多实例集群模式，承担分布式锁/去重/票据 + Redis Streams 任务队列）——
+redis_url = ""
+redis_cluster = false
+redis_prefix = "kristal"
+
+# —— S3 兼容对象存储（AWS S3 / MinIO / 阿里云 OSS / 内部 ROS；留空默认存本地 data_dir/files）——
+s3_bucket = ""
+s3_endpoint = ""
+s3_public_endpoint = ""
+s3_region = "us-east-1"
+s3_addressing = "virtual"
+s3_prefix = ""
+s3_access_key = ""
+s3_secret_key = ""
+
+# —— Milvus 向量库（留空默认用数据库内置向量表）——
+milvus_uri = ""
+milvus_user = ""
+milvus_password = ""
+milvus_collection_prefix = "kristal_"
+
+# ==================== 4. 存储、生产流水线与 Worker 并发 ====================
+storage = "auto"      # auto / sqlite / mysql / memory
+pipeline = "auto"     # auto / local / redis / off
+data_dir = "~/.kristal"
+
+# 切段与防抖节奏（秒）
+pipeline_gap_seconds = 300
+pipeline_max_seconds = 900
+pipeline_silence_seconds = 600
+pipeline_debounce_seconds = 60
+# 留空时按 pipeline_debounce_seconds 自动推算；需要单独控制时取消注释：
+# pipeline_assign_delay_seconds = 1800
+# pipeline_event_debounce_seconds = 300
+# pipeline_story_debounce_seconds = 10800
+# pipeline_social_delay_seconds = 15
+pipeline_profile_delay_seconds = 600
+pipeline_interpret_delay_seconds = 1800
+pipeline_correction_debounce_seconds = 120
+pipeline_bulk_after_hours = 24
+
+# 写入背压（每用户每分钟条数）
+write_soft_per_minute = 200
+write_hard_per_minute = 5000
+
+# Worker 消费队列与并发线程数
+worker_enabled = true
+worker_lanes = ""     # 留空消费全部四条队列：rt,bulk,heavy-rt,heavy-bulk
+worker_concurrency_rt = 4
+worker_concurrency_bulk = 2
+worker_concurrency_heavy_rt = 16
+worker_concurrency_heavy_bulk = 4
+queue_claim_idle_seconds = 1800
+
+# ==================== 5. 可选能力开关（默认关闭） ====================
+# 多模态样本身份比对（/v1/person:identify，开启后需为 person.identify / person.describe 配多模态模型及本机 ffmpeg）
+recognition_enabled = false
+# 用户本人画像的第二层解读（成长变化、平行时空、人生来信，开启后激活 person.interpret.* 阶段）
+interpretation_enabled = false
+
+# ==================== 6. 大模型提供方开关 ====================
+# config：按下方 [models.*] 与 [stages] 路由；auto：有配置走配置、否则读 OPENAI_API_KEY；mock：离线确定性桩
+llm_provider = "config"
+
+
+# ==================== 7. 记忆类型路由配置 [memory_types.<类型名>] ====================
+# 内置的两种记忆类型（life_timeline、social_graph）默认启用，这里列出默认消费范围供参考或按需收窄/扩充：
+
+[memory_types.life_timeline]
+enabled = true
+sources = ["conversation/transcript.*", "media/recording.*"]
+
+[memory_types.social_graph]
+enabled = true
+sources = ["conversation/*", "media/recording.*"]
+
+# 外部记忆框架插件（默认关闭；安装 pip install "kristal[mem0]" 后可按需开启）：
+# [memory_types.mem0]
+# enabled = true
+# sources = ["conversation/chat.*", "conversation/agent.session"]
+# options = { top_k = 20, use_kristal_models = true }
+
+
+# ==================== 8. 模型连接池定义 [models.<别名>] ====================
+# 所有兼容 OpenAI Chat Completions 协议的网关均可接入；密钥只写环境变量名（api_key_env）。
+
+[models.fast]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "gpt-4o-mini"
+concurrency = 32
+timeout_seconds = 120
+max_retries = 3
+
+[models.writer]
+base = "fast"         # 继承 fast 的网关与鉴权配置，只覆盖模型名或推理参数
+model = "gpt-4o"
+concurrency = 16
+timeout_seconds = 300
+# 若网关支持额外请求头或推理档位参数，可按需开启：
+# extra_headers = { "x-custom-app-id" = "your-app" }
+# extra_body = { reasoning_effort = "high" }
+
+# 若开启了 recognition_enabled = true，可配一个支持音频/图片 URL 的多模态模型：
+# [models.multimodal]
+# base = "fast"
+# model = "gpt-4o"
+
+
+# ==================== 9. 全阶段模型路由 [stages] ====================
+# 未单独列出的阶段统一走 default；写给人读的叙事、角色社交记忆与本人心理画像建议走 writer 强模型。
+
+[stages]
+default = { model = "fast" }
+
+# —— 观察层：多源素材理解（T2）——
+"observation.understand.audio" = { model = "fast", max_tokens = 16000 }
+"observation.understand.transcript" = { model = "fast", max_tokens = 16000 }
+"observation.understand.chat" = { model = "fast", max_tokens = 16000 }
+"observation.understand.agent_session" = { model = "fast", max_tokens = 16000 }
+
+# —— 记忆类型一：人生叙事与人生事件（life_timeline）——
+"life_timeline.assign" = { model = "fast", max_tokens = 16000, timeout_seconds = 180 }
+"life_timeline.style" = { model = "writer", max_tokens = 32000 }
+"life_timeline.write" = { model = "writer", max_tokens = 32000 }
+"life_timeline.revise" = { model = "writer", max_tokens = 24000 }
+"life_timeline.event" = { model = "writer", max_tokens = 24000 }
+"life_timeline.story" = { model = "writer", max_tokens = 32000 }
+"life_timeline.tidy" = { model = "writer", max_tokens = 32000 }
+"life_timeline.plan" = { model = "fast", max_tokens = 1024, timeout_seconds = 6, max_retries = 0 }
+
+# —— 记忆类型二：社交图谱记忆（social_graph）——
+"social_graph.extract" = { model = "fast", max_tokens = 8192, timeout_seconds = 120 }
+"social_graph.write" = { model = "writer", max_tokens = 16000 }
+"social_graph.tidy" = { model = "writer", max_tokens = 8192 }
+"social_graph.plan" = { model = "fast", max_tokens = 1024, timeout_seconds = 6, max_retries = 0 }
+
+# —— 用户本人深度心理画像（仅针对 me）——
+"person.profile.user" = { model = "writer", max_tokens = 24000 }
+
+# —— 可选阶段 A：仅当 recognition_enabled = true（开启声纹/人脸多模态样本比对接口）时生效 ——
+# "person.identify" = { model = "multimodal", max_tokens = 2048 }
+# "person.describe" = { model = "multimodal", max_tokens = 1024 }
+
+# —— 可选阶段 B：仅当 interpretation_enabled = true（开启本人画像第二层解读：人生来信等）时生效 ——
+# "person.interpret.growth" = { model = "writer", max_tokens = 16000 }
+# "person.interpret.parallel" = { model = "writer", max_tokens = 16000 }
+# "person.interpret.letter" = { model = "writer", max_tokens = 16000 }
+
+
+# ==================== 10. 向量化与精排 ====================
+[embedding]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "text-embedding-3-small"
+dimensions = 1536
+
+# 可选：配置精排模型后，context:query 带问题召回的多记忆类型候选会统一按相关度精排打分
+# [rerank]
+# base_url = "https://api.jina.ai/v1"
+# api_key_env = "JINA_API_KEY"
+# model = "jina-reranker-v2-base-multilingual"

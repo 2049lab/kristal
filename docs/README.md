@@ -17,6 +17,7 @@
 | [llm.md](internals/llm.md) | model stages, configuration, retries |
 | [prompts.md](internals/prompts.md) | prompt principles and writing rules |
 | [life-timeline.md](internals/life-timeline.md), [life-events.md](internals/life-events.md) | the life timeline memory type and its events |
+| [social-graph.md](internals/social-graph.md) | the social graph memory type: clue ledger, entity resolution, graph synthesis |
 | [external-memory.md](internals/external-memory.md) | plugging open-source memory frameworks in as memory types |
 | [profile.md](internals/profile.md) | person profiles and interpretation |
 | [observability.md](internals/observability.md) | logs, trace IDs, LLM call tracing |

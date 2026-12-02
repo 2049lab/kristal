@@ -20,15 +20,15 @@ from kristal.api.capture.items import ItemsBatchRequest, SetVisibilityRequest
 from kristal.api.common import Caller
 from kristal.api.memory.types.life_timeline import LifeEventsGetRequest, LifeEventsListRequest, LifeTimelineGetRequest
 from kristal.application.container import build_services
-from kristal.domain.memory.types.life_timeline_event_prompts import ASSIGN
-from kristal.domain.memory.types.life_timeline_events import (CONSUMER, AssignResult, EventEntry, EventLink,
+from kristal.domain.memory.types.life_timeline.event_prompts import ASSIGN
+from kristal.domain.memory.types.life_timeline.events import (CONSUMER, AssignResult, EventEntry, EventLink,
                                                                  LifeEvent, LooseTopic, attention, can_transition,
                                                                  event_unit, link_key)
 from kristal.domain.models import (EventCategory, EventLinkKind, EventNature, EventOutcome, EventStatus, Lane,
                                       LooseReason)
 from kristal.domain.observation.kinds.common import GapDurationSegmentation
 from kristal.infrastructure.llm.mock import MockGenerator
-from kristal.infrastructure.memory.life_events import MemoryLifeEventRepo
+from kristal.infrastructure.memory.types.life_timeline import MemoryLifeEventRepo
 from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,7 +123,7 @@ def repo(request):
     if request.param == "memory":
         yield MemoryLifeEventRepo(), d, u
         return
-    from kristal.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
+    from kristal.infrastructure.storage.mysql.types.life_timeline import MySQLLifeEventRepo
     db = _mysql() if request.param == "mysql" else sqlite_db()
     r = MySQLLifeEventRepo(db)
     try:
@@ -401,7 +401,7 @@ def test_story_written_above_threshold_only(env):
 
 def _seed_two(p, title_b="同一件事", cat_b=EventCategory.WORK, attention_b=0.2):
     """两段、两个事件（绕开归事件直接写）：A 有两段记录，B 一段。"""
-    from kristal.domain.memory.types.life_timeline_events import refresh
+    from kristal.domain.memory.types.life_timeline.events import refresh
     segs = sorted(p.segments.between(D, U, START - timedelta(days=1), START + timedelta(days=1)), key=lambda s: s.start_at)
     now = int(START.timestamp() * 1000)
     a = _event("evt_a", D, U, now, now)
@@ -497,7 +497,7 @@ def test_tidy_demote_guard_and_dormant(env):
 
 def test_events_view_never_uses_the_future():
     """写 11-09 那一章：前情只到 11-08，11-10 的记录、11-10 才成立的关系、11-10 的状态变化都看不到；按关系排成链。"""
-    from kristal.domain.memory.types.life_timeline_events import events_view
+    from kristal.domain.memory.types.life_timeline.events import events_view
     e1 = _event("e1", "d", "u", 3, 1)
     e1.status_log = [{"day": "2026-11-08", "status": "active", "outcome": None},
                      {"day": "2026-11-10", "status": "ended", "outcome": "achieved"}]
@@ -633,7 +633,7 @@ def test_merge_moves_chapter_links(env):
     write(svc, recording("r-0", 0), recording("r-1", 20, thread="m2", texts=("另一段。",)))
     queue.run_until_idle()
     p = svc.ctx.pipeline
-    from kristal.domain.memory.types.life_timeline_events import LifeChapterLink
+    from kristal.domain.memory.types.life_timeline.events import LifeChapterLink
     day = p.memories.get(D, U, "life_timeline", "day:2026-11-10")
     p.life_events.delete_user(D, U)
     _seed_two(p)
@@ -661,7 +661,7 @@ def test_context_query_recalls_events(env):
 # ---------------------------------------------------------------- 标题：不写会变的细节；归事件、整理可以改名
 
 def test_title_rule_in_prompts_and_card_never_renames():
-    from kristal.domain.memory.types.life_timeline_event_prompts import EVENT, TIDY
+    from kristal.domain.memory.types.life_timeline.event_prompts import EVENT, TIDY
     for spec in (ASSIGN, TIDY):   # 事件标题的规则只写在 TITLE_RULE 一处，归事件、整理都带上（措辞以提示词为准，这里不断言）
         assert "【事件的标题起名规范】" in spec.system
     assert "renames" in ASSIGN.system and '"title"' not in EVENT.system.split("只输出一个 JSON 对象")[1]
@@ -750,7 +750,7 @@ def _lk(frm, to, kind, ev, day, origin="assign:x"):
 
 
 def test_link_lifecycle_rules():
-    from kristal.domain.memory.types.life_timeline_events import add_link, apply_link_op, drop_evidence
+    from kristal.domain.memory.types.life_timeline.events import add_link, apply_link_op, drop_evidence
     from kristal.domain.models import LinkStatus
     ex: dict = {}
     a = add_link(ex, _lk("e1", "e2", EventLinkKind.ENABLES, "s1", date(2026, 11, 9)), 10)
@@ -831,7 +831,7 @@ def test_tidy_changes_retracts_and_ends_links_and_reads_respect_them(env):
     got = svc.life_events.get(REC, LifeEventsGetRequest(event_ids=["evt_a"]))["events"][0]["links"]
     kinds = {(x["kind"], x["status"]) for x in got}
     assert ("causes", "retracted") not in kinds and ("conflicts", "ended") in kinds and ("part_of", "active") in kinds
-    from kristal.domain.memory.types.life_timeline_events import events_view
+    from kristal.domain.memory.types.life_timeline.events import events_view
     evs = p.life_events.get_many(D, U, ["evt_a", "evt_b"])
     xs = p.life_events.entries_of(D, U, ["evt_a", "evt_b"])
     ls = p.life_events.links_of(D, U, ["evt_a"])
@@ -910,5 +910,5 @@ def test_ongoing_is_computed_by_code_as_of_the_day(env):
     assert model._ongoing(key, "", subj, p.reader, date(2026, 11, 10)) == []  # 当天结束了
     sections = {s.key: s.by for s in model.profile_sections(subj)}
     assert sections == {"experience": "model", "ongoing": "code"}
-    assert {s.key for s in model.profile_sections(ProfileSubject("p_3", frozenset({"p_3"}), False))} == {"shared", "ongoing"}
+    assert model.profile_sections(ProfileSubject("p_3", frozenset({"p_3"}), False)) == []
 

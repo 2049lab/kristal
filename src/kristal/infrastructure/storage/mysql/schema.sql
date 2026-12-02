@@ -355,7 +355,7 @@ CREATE TABLE `kristal_persons` (
 	`profile` mediumtext COMMENT 'JSON：当前画像，维度 → {value, source, locked, updated_at}',
 	`profile_version` int(11) NOT NULL DEFAULT '0' COMMENT '画像的乐观锁版本，每次写画像 +1',
 	`profile_since` date DEFAULT NULL COMMENT '有比最新快照更早的证据还没吸收（补写旧日子、订正），等月度校准；为空表示没有',
-	`source` varchar(16) NOT NULL COMMENT '身份来源：user 用户创建或确认 / imported 调用方提供 / inferred 服务判断',
+	`source` varchar(16) NOT NULL COMMENT '身份来源：user 用户创建或确认 / imported 调用方提供 / memory 社交图谱记忆提取 / inferred 服务判断',
 	`confidence` decimal(4, 3) DEFAULT NULL COMMENT 'source 为 inferred 时的身份置信度 0–1',
 	`merged_into` varchar(40) DEFAULT NULL COMMENT '已合并进的人物（重定向，永远只有一跳）；为空表示没有被合并',
 	`deleted` tinyint(4) NOT NULL DEFAULT '0' COMMENT '1 = 已删除，引用渲染成“某人”',
@@ -423,7 +423,7 @@ CREATE TABLE `kristal_person_relations` (
 	`to_person_id` varchar(40) NOT NULL COMMENT '关系的另一方',
 	`type` varchar(64) NOT NULL COMMENT '关系，按 from 看 to 的角度写',
 	`description` text COMMENT '补充说明',
-	`source` varchar(16) NOT NULL COMMENT 'user / imported / inferred',
+	`source` varchar(16) NOT NULL COMMENT 'user / imported / memory / inferred',
 	`confidence` decimal(4, 3) DEFAULT NULL COMMENT 'source 为 inferred 时的置信度',
 	`deleted` tinyint(4) NOT NULL DEFAULT '0' COMMENT '1 = 已删除；删过的服务不再推断',
 	`created_at` varchar(40) NOT NULL COMMENT '创建时间，ISO 8601',
@@ -594,6 +594,41 @@ CREATE TABLE `kristal_life_event_state` (
 	`updated_ms` bigint(20) NOT NULL COMMENT '最近修改时间，毫秒',
 	PRIMARY KEY (`account_domain`, `user_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '每个用户的事件线状态：整理到哪了';
+
+-- ---------------- 社交图谱记忆（设计见 docs/internals/social-graph.md） ----------------
+-- 人物骨架和关系边在 kristal_persons / kristal_person_relations（source = memory）；
+-- 社交记忆卡片在 kristal_memories（memory_type = social_graph，unit = person:<person_id>）；
+-- 提取任务的游标在 kristal_consumer_cursors（consumer = social_graph.extract）。
+
+CREATE TABLE `kristal_social_clues` (
+	`segment_id` varchar(40) NOT NULL COMMENT '出处段 ID',
+	`person_id` varchar(40) NOT NULL COMMENT '归属的人物代号 p_xxx（合并人物时改挂到保留的人物）',
+	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
+	`user_id` varchar(128) NOT NULL COMMENT '用户',
+	`local_day` date NOT NULL COMMENT '这一段发生在用户当地的哪一天',
+	`start_ms` bigint(20) NOT NULL COMMENT '段的开始时间，毫秒：按时间排人物线索',
+	`mode` varchar(16) NOT NULL COMMENT '线索来源方式：direct 当面互动 / together 共同经历 / mentioned 对话提及',
+	`summary` text COMMENT '这一段里关于该人物或双方互动的完整事实提炼，人物用代号',
+	`detail` mediumtext COMMENT 'JSON：{attributes 身份/性格/喜好/外貌细节, relation_signal 关系状态与态度信号, quotes 原话摘录, co_persons 同场关联人物代号, peer_relations 与其他人的关系}',
+	`weight` decimal(4, 3) NOT NULL COMMENT '这条线索对认识该人物或这段关系的重要程度 0–1',
+	`milestone` tinyint(4) NOT NULL DEFAULT '0' COMMENT '1 = 关系或共同经历的关键节点（相识、重要合作、冲突、转折等）',
+	`label_id` varchar(40) NOT NULL COMMENT '出处段的权限配料表',
+	`from_person_id` varchar(40) DEFAULT NULL COMMENT '合并前属于哪个人物：合并追溯用',
+	`created_ms` bigint(20) NOT NULL COMMENT '写入时间，毫秒',
+	PRIMARY KEY (`segment_id`, `person_id`),
+	KEY `idx_person` (`person_id`, `start_ms`) COMMENT '一个人物的全部线索按时间排',
+	KEY `idx_user_day` (`account_domain`, `user_id`, `local_day`) COMMENT '按用户和日期查线索'
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '社交图谱记忆的线索台账：一段对一个人一条完整线索；段作废时按 segment_id 删除';
+
+CREATE TABLE `kristal_social_graph_state` (
+	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
+	`user_id` varchar(128) NOT NULL COMMENT '用户',
+	`extracted_rev` bigint(20) NOT NULL DEFAULT '0' COMMENT '已落库的最新提取 revision（与线索同事务更新，保证崩溃重跑幂等）',
+	`tidied_ms` bigint(20) NOT NULL DEFAULT '0' COMMENT '上次跨角色消歧整理完成的时间，毫秒',
+	`tidy_batch` varchar(40) DEFAULT NULL COMMENT '上次整理的批次 ID',
+	`updated_ms` bigint(20) NOT NULL COMMENT '最近修改时间，毫秒',
+	PRIMARY KEY (`account_domain`, `user_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '每个用户的社交图谱记忆状态：提取与整理进度';
 
 -- ---------------- 单机部署（没配 Redis、Milvus 时用；配了的部署这几张表是空的） ----------------
 CREATE TABLE `kristal_tokens` (

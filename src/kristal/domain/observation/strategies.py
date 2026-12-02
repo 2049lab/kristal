@@ -70,36 +70,6 @@ class SegmentUnderstander(ABC):
     def understand(self, seg: RenderedSegment, ctx: UnderstandContext) -> Understanding: ...
 
 
-@dataclass(frozen=True)
-class IdentityContext:
-    """段内认人时能参考的：素材说明、之前的进展、这一段出现的人、用户已经认识但这一段里还没对上号的人。"""
-
-    material: str
-    progress: str
-    persons: dict[str, PersonCard]
-    known: tuple[PersonCard, ...]
-    unresolved: tuple[str, ...]      # 这一段里身份还没定的人物代号（要判断的）
-    trace: str = "-"
-
-
-@dataclass(frozen=True)
-class IdentityVerdict:
-    """对一个身份没定的人的判断：他就是已认识的哪个人（same_as）、素材里怎么称呼他（name）。"""
-
-    code: str
-    same_as: str | None = None
-    name: str | None = None
-    evidence: str = ""
-
-
-class IdentityResolver(ABC):
-    """段内的人物识别：按这一段的上下文判断身份没定的人是谁、叫什么。只给判断，落到人物上由编排交给人物服务。
-    是可选的策略：不需要认人的素材（人机对话）不配。"""
-
-    @abstractmethod
-    def resolve(self, seg: RenderedSegment, ctx: IdentityContext) -> list[IdentityVerdict]: ...
-
-
 class ObservationBuilder(ABC):
     """Segment → Observation：维护素材线的分档摘要，并给生成下一段提供上下文。"""
 

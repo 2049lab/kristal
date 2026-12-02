@@ -11,8 +11,8 @@
 from __future__ import annotations
 
 from kristal.domain.memory.model import UserKey
-from kristal.domain.memory.types.life_timeline_event_prompts import ASSIGN
-from kristal.domain.memory.types.life_timeline_events import (CONSUMER, MAX_BATCH_SEGMENTS, MAX_CANDIDATES,
+from kristal.domain.memory.types.life_timeline.event_prompts import ASSIGN
+from kristal.domain.memory.types.life_timeline.events import (CONSUMER, MAX_BATCH_SEGMENTS, MAX_CANDIDATES,
                                                                  AssignResult, EventEntry, EventLink, add_link,
                                                                  apply_link_op, apply_status, assign_payload, drop_evidence,
                                                                  candidate_window, event_of_unit, event_unit, ms,

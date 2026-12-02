@@ -111,24 +111,24 @@ def test_prompt_parse_keeps_registered_dims_and_signs():
 def test_prompt_is_top_down_and_material_guide_is_plugged_in():
     """基础提示词只讲“怎么认识一个人”（分三步想、五种信号、三道检验、变化、怎么写），不提任何记忆类型的材料；
     供料的记忆类型写的“这种材料怎么读”接在后面。输出先底层后上层；上层不限字数，信号限 60 字。"""
-    s = spec_for(False).system   # 措辞以手调的提示词为准，这里只查结构：输出字段、顺序、材料说明接在哪
-    for must in ('"signs"', '"with_user"', '"situation"', '"disposition"', '"pursuits"', '"core"', '"arc"', "只输出一个 JSON 对象"):
-        assert must in s, must
     me = spec_for(True)
-    assert '"with_user"' not in me.system and me.stage == "person.profile.user" and spec_for(False).stage == "person.profile"
+    s = me.system
+    for must in ('"signs"', '"situation"', '"disposition"', '"pursuits"', '"core"', '"relating"', '"arc"', "只输出一个 JSON 对象"):
+        assert must in s, must
+    assert '"with_user"' not in s and me.stage == "person.profile.user"
     assert s.index('"signs"') < s.index('"core"'), "先底层后上层"
-    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
-    guided = spec_for(False, LifeTimelineModel.profile_guide).system
+    from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel
+    guided = spec_for(True, LifeTimelineModel.profile_guide).system
     assert "【这次的材料怎么读】" in guided and "现场记录" in guided and "说起" in guided
     assert guided.index("【这次的材料怎么读】") < guided.index("只输出一个 JSON 对象")
 
 
 def test_codec_table_encodes_codes_inside_profiles():
     """人物表里的画像提到别人时也是短代号，那个人一并进表（模型不会看到长代号）。"""
-    cards = {"p_a": PersonCard("p_a", "张三", profile={"with_user": "和 {{p_b}} 一起带 {{me}} 入职"})}
+    cards = {"p_a": PersonCard("p_a", "张三", profile={"core": "和 {{p_b}} 一起带 {{me}} 入职"})}
     codec = PersonCodec(["p_a"], directory=cards)
     table = codec.table()
-    assert "p_a" not in table and "p_b" not in table and "{{P2}}" in table and "人物和主角的关系" in table
+    assert "p_a" not in table and "p_b" not in table and "{{P2}}" in table and "人物内核" in table
 
 
 def test_sign_rules():
@@ -179,64 +179,65 @@ def talk(day, n=8):
     return tuple(x for i in range(n) for x in (f"{day} {LONG}", f"{day} 嗯，我明白。"))
 
 
-def test_day_narrative_writes_profiles_for_user_and_cast(env):
-    """录音 → 日叙事 → 本人（本人阶段）和配角（配角阶段）各更新一次；两层都写了；存的是长代号；快照按那一天存。"""
+def test_day_narrative_writes_profile_for_user_only(env):
+    """录音 → 日叙事 → 仅用户本人（me）更新深度心理画像，配角不再走 PersonProfiles；快照按那一天存。"""
     svc, clock, queue, gen = env
     write(svc, recording("r1", texts=talk("10 日")))
     queue.run_until_idle()
-    assert gen.calls.count("person.profile.user") == 1 and gen.calls.count("person.profile") == 1
+    assert gen.calls.count("person.profile.user") == 1 and gen.calls.count("person.profile") == 0
     me = me_id(svc)
     people = repo(svc).get_many("demo", "u_alice", [me, "p_3"])
-    p3 = people["p_3"].profile
-    assert "{{p_3}}" in p3["core"]["value"] and "11 月 10 日" in p3["core"]["value"] and p3["with_user"]["value"]
-    assert [(s["day"], s["kind"]) for s in p3["signs"]["value"]] == [("2026-11-10", "choice")]
-    assert "{{me}}" in people[me].profile["core"]["value"] and "with_user" not in people[me].profile
+    assert not people["p_3"].profile, "配角不生成 PersonProfiles，交给 social_graph 维护"
+    p_me = people[me].profile
+    assert "{{me}}" in p_me["core"]["value"] and "11 月 10 日" in p_me["core"]["value"] and "with_user" not in p_me
+    assert [(s["day"], s["kind"]) for s in p_me["signs"]["value"]] == [("2026-11-10", "choice")]
     snaps = repo(svc).snapshots_at("demo", "u_alice", [me, "p_3"], "2026-11-10")
-    assert snaps["p_3"].as_of == "2026-11-10" and snaps["p_3"].profile == p3
-    assert "{{P" not in str(p3)
+    assert snaps[me].as_of == "2026-11-10" and snaps[me].profile == p_me and "p_3" not in snaps
+    assert "{{P" not in str(p_me)
 
 
-def test_material_is_the_days_narrative_plus_full_record_of_his_segments(env):
-    """给模型的材料：这一天的叙事全文 + 他在场的段的完整现场记录（双方的话都在，不截断、不抽样）；全是短代号。"""
+def test_material_is_the_days_narrative_plus_full_record_of_user_segments(env):
+    """给模型的材料：这一天的叙事全文 + 全天段的完整现场记录；全是短代号。"""
     svc, clock, queue, gen = env
     write(svc, recording("r1", texts=talk("10 日")))
     queue.run_until_idle()
-    p3 = next(p for p in gen.of("person.profile") if not p["is_user"])
-    m = p3["material"]
+    me_call = next(p for p in gen.of("person.profile") if p["is_user"])
+    m = me_call["material"]
     names = [n for n, _ in m["sections"]]
-    # 事件只是额外的结构化材料：叙事和现场记录照旧给，事件和写“人生经历”的素材夹在中间（internals/life-events.md）
     assert names[0] == "叙事（别人写的转述）" and names[1] == "涉及的事（系统整理的事件线）"
     assert names[-1] == "现场记录（语音转写的原话）"
     assert m["title"].startswith("11 月 10 日") and "今天涉及的事" in dict(m["sections"])["涉及的事（系统整理的事件线）"]
     raw = dict(m["sections"])["现场记录（语音转写的原话）"]
-    assert raw.count(LONG) == 8 and "嗯，我明白。" in raw, "他的话一句不少，对方的话也在"
-    assert p3["signs"] == [] and "{{p_" not in str(p3) and p3["subject"] == "{{P1}}"
-    # 基础部分 + 人生叙事要模型写的节（配角是“和用户一起经历的事”）
-    assert {d["key"] for d in p3["dims"]} == {"situation", "disposition", "pursuits", "core", "self_story", "tension", "arc",
-                                              "with_user", "mbti", "emotional_state", "stress_index", "flaws", "life_timeline_shared"}
+    assert raw.count(LONG) == 8 and "嗯，我明白。" in raw
+    assert me_call["signs"] == [] and "{{p_" not in str(me_call) and me_call["subject"] == "{{me}}"
+    assert {d["key"] for d in me_call["dims"]} == {"situation", "disposition", "pursuits", "core", "self_story", "tension",
+                                                   "relating", "arc", "mbti", "emotional_state", "stress_index", "flaws",
+                                                   "life_timeline_experience"}
 
 
 def test_rerun_of_the_same_day_replaces_that_days_signs(env):
     """同一天的叙事重写（又来了一段录音）→ 画像再更新一次：这一天的信号整体替换，不会越积越多；隔天的信号追加。"""
     svc, clock, queue, gen = env
+    me = me_id(svc)
     write(svc, recording("a", 0, texts=talk("10 日")))
     queue.run_until_idle()
     write(svc, recording("b", 0, minute=30, texts=talk("10 日下午")))
     queue.run_until_idle()
-    signs = prof.signs_of(repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile)
-    assert [s["day"] for s in signs] == ["2026-11-10"] and gen.calls.count("person.profile") == 2
+    signs = prof.signs_of(repo(svc).get_many("demo", "u_alice", [me])[me].profile)
+    assert [s["day"] for s in signs] == ["2026-11-10"] and gen.calls.count("person.profile.user") == 2
     write(svc, recording("c", 1, texts=talk("11 日")))
     queue.run_until_idle()
-    signs = prof.signs_of(repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile)
+    signs = prof.signs_of(repo(svc).get_many("demo", "u_alice", [me])[me].profile)
     assert [s["day"] for s in signs] == ["2026-11-10", "2026-11-11"]
-    last = [p for p in gen.of("person.profile") if not p["is_user"]][-1]
-    assert [s["day"] for s in last["signs"]] == ["2026-11-10"] and any(x.get("previous") for x in last["dims"]), "以前的信号和旧的小传都给了模型"
+    last = [p for p in gen.of("person.profile") if p["is_user"]][-1]
+    assert [s["day"] for s in last["signs"]] == ["2026-11-10"] and any(x.get("previous") for x in last["dims"])
 
 
 def test_next_day_narrative_uses_previous_days_profile_and_backfill_uses_none(env):
-    """叙事按日期取画像：11 日的叙事用 10 日为止的画像；补传 5 日的录音，写 5 日的叙事时没有更早的画像（不用“未来”的）；
-    5 日的信号补进画像，快照更新在最新那一天上，不为 5 日单独存。"""
+    """叙事按日期取本人画像：11 日的叙事用 10 日为止的画像；补传 5 日的录音，写 5 日的叙事时没有更早的画像（不用“未来”的）；
+    5 日单独存那一天的历史快照，当前快照合并上 5 日信号。"""
     svc, clock, queue, gen = env
+    me = me_id(svc)
     write(svc, recording("d10", 0, texts=talk("10 日")))
     queue.run_until_idle()
     write(svc, recording("d11", 1, texts=talk("11 日")))
@@ -247,120 +248,82 @@ def test_next_day_narrative_uses_previous_days_profile_and_backfill_uses_none(en
     queue.run_until_idle()
     day05 = [p for n, p in gen.payloads if n == "life_timeline.style" and "2026-11-05" in p["period"]][-1]
     assert "mock 人物内核" not in day05["persons"], "写旧日子不能用上之后才知道的事"
-    after = repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"]
+    after = repo(svc).get_many("demo", "u_alice", [me])[me]
     assert [s["day"] for s in prof.signs_of(after.profile)] == ["2026-11-05", "2026-11-10", "2026-11-11"]
-    snaps = repo(svc).snapshots_of("demo", "u_alice", "p_3")
+    snaps = repo(svc).snapshots_of("demo", "u_alice", me)
     assert [s.as_of for s in snaps] == ["2026-11-05", "2026-11-10", "2026-11-11"], "补传的旧日子单独存那一天的快照"
     old = snaps[0].profile
     assert [s["day"] for s in prof.signs_of(old)] == ["2026-11-05"], "那一天的版本只用到那一天为止的信息"
     assert [s["day"] for s in prof.signs_of(snaps[-1].profile)] == ["2026-11-05", "2026-11-10", "2026-11-11"]
-    calls = [p for p in gen.of("person.profile") if not p["is_user"] and (p.get("timing") or {}).get("material_day") == "2026-11-05"]
+    calls = [p for p in gen.of("person.profile") if p["is_user"] and (p.get("timing") or {}).get("material_day") == "2026-11-05"]
     hist, cur = calls[-2:]
     assert hist["timing"] == {"material_day": "2026-11-05", "base_day": None} and not any(x.get("previous") for x in hist["dims"])
     assert cur["timing"] == {"material_day": "2026-11-05", "base_day": "2026-11-11", "late": True}
     from kristal.domain.graph.profile_prompts import spec_for as _spec
-    text = _spec(False).render(cur)
+    text = _spec(True).render(cur)
     assert "更早的 2026-11-05" in text and "不是最近发生的事" in text and "以上一版（2026-11-11）为准" in text
-    assert repo(svc).snapshots_at("demo", "u_alice", ["p_3"], "2026-11-11")["p_3"].profile == after.profile
+    assert repo(svc).snapshots_at("demo", "u_alice", [me], "2026-11-11")[me].profile == after.profile
 
 
-def test_people_who_barely_spoke_and_passersby_get_no_profile(env):
-    """说话太少的人不写（只说了一句“对的”的人，模型会把主角的事写到他头上）；没名字的人只出现一天不写，第二天又出现才写。"""
+def test_supporting_cast_and_passersby_get_no_profile(env):
+    """配角（即使说话很多、多天出现）和路人均不再生成 PersonProfiles 画像。"""
     svc, clock, queue, gen = env
-    write(svc, recording("q1", 0, texts=("对的。", "那就这么定。")))
-    queue.run_until_idle()
-    assert not repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile and gen.calls.count("person.profile") == 0
-    # 没名字、没确认过的人：服务自己不建人，这里是身份比对建出来、调用方按代号写进转写的
     from kristal.domain.graph.persons import PersonRecord
     ts = "2026-11-10T10:00:00+08:00"
     repo(svc).insert(PersonRecord("p_passerby", "demo", "u_alice", "human", "inferred", ts, ts, confidence=0.55))
     stranger = (("s9", {"person_id": "p_passerby"}),)
-    item = write(svc, recording("x1", 0, minute=40, speakers=stranger, texts=talk("10 日")))[0]["item_id"]
-    queue.run_until_idle()
-    pid = next(a.person_id for a in repo(svc).attributions_of_items("demo", "u_alice", [item])
-               if a.role == "speaker" and a.person_id != me_id(svc))
-    assert not repo(svc).get_many("demo", "u_alice", [pid])[pid].profile
+    write(svc, recording("x1", 0, speakers=stranger, texts=talk("10 日")))
     write(svc, recording("x2", 1, speakers=stranger, texts=talk("11 日")))
     queue.run_until_idle()
-    assert repo(svc).get_many("demo", "u_alice", [pid])[pid].profile
+    assert not repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile
+    assert not repo(svc).get_many("demo", "u_alice", ["p_passerby"])["p_passerby"].profile
+    assert gen.calls.count("person.profile") == 0
 
 
 def test_user_written_dimension_is_never_overwritten_even_mid_generation(env):
     """用户改过的项锁定：模型不再改（提示词里也不让写这一项）；生成期间用户改了另一项，以用户为准。"""
     svc, clock, queue, gen = env
-    svc.persons.patch(AS, "p_3", PersonPatchRequest(profile={"core": "用户写的内核"}))
+    me = me_id(svc)
+    svc.persons.patch(AS, "me", PersonPatchRequest(profile={"core": "用户写的内核"}))
 
     def user_edits(spec, payload):
-        if spec.name == "person.profile" and not user_edits.done:
+        if spec.name == "person.profile.user" and not user_edits.done:
             user_edits.done = True
-            svc.persons.patch(AS, "p_3", PersonPatchRequest(profile={"tension": "用户刚写的"}))
+            svc.persons.patch(AS, "me", PersonPatchRequest(profile={"tension": "用户刚写的"}))
     user_edits.done = False
     gen.before = user_edits
     write(svc, recording("r1", texts=talk("10 日")))
     queue.run_until_idle()
-    p3 = [p for p in gen.of("person.profile") if not p["is_user"]][0]
-    assert "core" not in {d["key"] for d in p3["dims"]} and p3["locked"]["人物内核"] == "用户写的内核"
-    prof3 = repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile
-    assert prof3["core"]["value"] == "用户写的内核" and prof3["core"]["locked"]
-    assert prof3["tension"]["value"] == "用户刚写的" and prof3["tension"]["locked"]
-    assert prof3["arc"]["source"] == "inferred" and prof3["signs"]["value"]
+    call = [p for p in gen.of("person.profile") if p["is_user"]][0]
+    assert "core" not in {d["key"] for d in call["dims"]} and call["locked"]["人物内核"] == "用户写的内核"
+    prof_me = repo(svc).get_many("demo", "u_alice", [me])[me].profile
+    assert prof_me["core"]["value"] == "用户写的内核" and prof_me["core"]["locked"]
+    assert prof_me["tension"]["value"] == "用户刚写的" and prof_me["tension"]["locked"]
+    assert prof_me["arc"]["source"] == "inferred" and prof_me["signs"]["value"]
 
 
-def test_correction_moves_the_days_signs_with_the_speaker(env):
-    """订正联动：10 日的话其实是李四说的。订正后那天的叙事重写，画像跟着改——张三那天没有材料了，那天的信号删掉、
-    只剩这一天的话就整页清空（用户写的项留着）；李四拿到那天的信号。不需要单独的校准，也不用从那天起逐天重放。"""
+def test_merge_into_me_combines_signs_and_redistills(env):
+    """合并进用户本人之后：两边的信号合在一起，本人用合并后的信号重新蒸馏一次（没有新材料）；两边用户写的项都保留。"""
     svc, clock, queue, gen = env
-    svc.persons.patch(AS, "p_3", PersonPatchRequest(profile={"tension": "用户写的"}))
-    item = write(svc, recording("d10", 0, texts=talk("10 日")))[0]["item_id"]
-    queue.run_until_idle()
-    assert prof.signs_of(repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile)
-    from kristal.api.graph.persons import AssignRequest
-    svc.persons.assign(AS, AssignRequest(item_id=item, cluster="s1", person_id="p_4"))
-    clock.advance(600)
-    queue.run_until_idle()
-    people = repo(svc).get_many("demo", "u_alice", ["p_3", "p_4"])
-    assert set(people["p_3"].profile) == {"tension"}, "张三：模型写的都清掉，用户写的留着"
-    assert not repo(svc).snapshots_of("demo", "u_alice", "p_3")
-    assert [s["day"] for s in prof.signs_of(people["p_4"].profile)] == ["2026-11-10"] and people["p_4"].profile["core"]
-
-
-def test_correction_on_one_day_keeps_other_days_and_redistills(env):
-    """张三两天都有信号，10 日的话被订正走：只删 10 日的信号，用 11 日的信号把上层重写一次（这次没有新材料）。"""
-    svc, clock, queue, gen = env
-    item = write(svc, recording("d10", 0, texts=talk("10 日")))[0]["item_id"]
-    queue.run_until_idle()
-    write(svc, recording("d11", 1, texts=talk("11 日")))
-    queue.run_until_idle()
-    n = gen.calls.count("person.profile")
-    from kristal.api.graph.persons import AssignRequest
-    svc.persons.assign(AS, AssignRequest(item_id=item, cluster="s1", person_id="p_4"))
-    clock.advance(600)
-    queue.run_until_idle()
-    p3 = repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile
-    assert [s["day"] for s in prof.signs_of(p3)] == ["2026-11-11"] and p3["core"]["value"]
-    calls = [p for p in gen.of("person.profile") if not p["is_user"]][n:]
-    redo = next(p for p in calls if p["material"] is None)
-    assert [s["day"] for s in redo["signs"]] == ["2026-11-11"], "张三：只用剩下的信号重新蒸馏"
-    assert gen.calls.count("person.profile") - n == 2, "一次订正两次调用：被改走的人、接收的人"
-
-
-def test_merge_combines_signs_and_redistills(env):
-    """合并之后：两人的信号合在一起，保留的人用合并后的信号重新蒸馏一次（没有新材料）；两边用户写的项都保留。"""
-    svc, clock, queue, gen = env
+    me = me_id(svc)
     write(svc, recording("d10", 0, texts=talk("10 日")))
     queue.run_until_idle()
-    write(svc, recording("d11", 1, speakers=(("s1", {"person_id": "p_4", "name": "李四"}),), texts=talk("11 日")))
+    from kristal.api.graph.persons import PersonCreateRequest
+    other = svc.persons.create(AS, PersonCreateRequest(name="分身", profile={"arc": "用户给分身写的"}))["person"]["person_id"]
+    # 给分身补一条历史信号模拟合并
+    p_other = repo(svc).get_many("demo", "u_alice", [other])[other]
+    repo(svc).update_profile("demo", "u_alice", other, prof.with_signs(
+        p_other.profile, [{"day": "2026-11-08", "kind": "choice", "what": "八日", "source": "goals", "unit": "m1"}],
+        "2026-11-10T00:00:00+08:00"), p_other.profile_version)
+    svc.persons.merge(AS, other, MergeRequest(into_person_id="me"))
     queue.run_until_idle()
-    svc.persons.patch(AS, "p_4", PersonPatchRequest(profile={"arc": "用户给李四写的"}))
-    svc.persons.merge(AS, "p_4", MergeRequest(into_person_id="p_3"))
-    queue.run_until_idle()
-    p3 = repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile
-    assert [s["day"] for s in prof.signs_of(p3)] == ["2026-11-10", "2026-11-11"]
-    assert p3["arc"]["value"] == "用户给李四写的" and p3["arc"]["locked"] and "共 2 条信号" in p3["core"]["value"]
+    prof_me = repo(svc).get_many("demo", "u_alice", [me])[me].profile
+    assert [s["day"] for s in prof.signs_of(prof_me)] == ["2026-11-08", "2026-11-10"]
+    assert prof_me["arc"]["locked"] and "共 2 条信号" in prof_me["core"]["value"]
 
 
 def test_another_memory_type_feeds_profiles_without_touching_the_profile_service(env):
-    """解耦：新增一种记忆类型，只要实现 profile_requests / profile_material / profile_guide 就能给画像供料，
+    """解耦：新增一种记忆类型，只要实现 profile_requests / profile_material / profile_guide 就能给本人画像供料，
     画像服务一行不改——它不认识任何记忆类型。两种记忆的信号各记在自己的（类型, 单元）名下，互不覆盖；
     这种记忆的单元没有材料了，只清它自己那一组。"""
     from kristal.domain.memory.base import MemoryModel, ProfileMaterial, ProfileRequest
@@ -381,13 +344,14 @@ def test_another_memory_type_feeds_profiles_without_touching_the_profile_service
         def present(self, record, render): return {}
 
         def profile_requests(self, unit, record):
-            return [ProfileRequest(("p_3",), unit)]
+            return [ProfileRequest(("me",), unit)]
 
         def profile_material(self, key, unit, subject, reader):
-            assert subject.person_id == "p_3" and not subject.is_user and "{{p_3}}" in subject.tokens
-            return None if self.gone else ProfileMaterial("2026-11-10", "11 月的目标", (("目标清单", "{{p_3}}想年底前带新人"),))
+            assert subject.is_user and "{{me}}" in subject.tokens
+            return None if self.gone else ProfileMaterial("2026-11-10", "11 月的目标", (("目标清单", "{{me}}想年底前带新人"),))
 
     svc, clock, queue, gen = env
+    me = me_id(svc)
     write(svc, recording("d10", 0, texts=talk("10 日")))
     queue.run_until_idle()
     goals = Goals()
@@ -395,42 +359,42 @@ def test_another_memory_type_feeds_profiles_without_touching_the_profile_service
     svc.ctx.pipeline.request_profiles("demo", "u_alice", "goals", goals.profile_requests("month:2026-11", None), "t")
     clock.advance(600)
     queue.run_until_idle()
-    call = [p for p in gen.of("person.profile") if not p["is_user"]][-1]
-    assert call["material"]["sections"] == [["目标清单", "{{P1}}想年底前带新人"]] and len(call["signs"]) == 1
-    system = [n for n, _ in gen.payloads if n == "person.profile"]
-    assert system and "目标清单" in spec_for(False, goals.profile_guide).system
-    signs = prof.signs_of(repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile)
+    call = [p for p in gen.of("person.profile") if p["is_user"]][-1]
+    assert call["material"]["sections"] == [["目标清单", "{{me}}想年底前带新人"]] and len(call["signs"]) == 1
+    assert "目标清单" in spec_for(True, goals.profile_guide).system
+    signs = prof.signs_of(repo(svc).get_many("demo", "u_alice", [me])[me].profile)
     assert sorted((x["source"], x["unit"]) for x in signs) == [("goals", "month:2026-11"), ("life_timeline", "day:2026-11-10")]
     goals.gone = True   # 这个单元里没有他的材料了：只清 goals 这一组，人生叙事记的那一条还在
     svc.ctx.pipeline.request_profiles("demo", "u_alice", "goals", [ProfileRequest((), "month:2026-11")], "t")
     clock.advance(600)
     queue.run_until_idle()
-    signs = prof.signs_of(repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile)
+    signs = prof.signs_of(repo(svc).get_many("demo", "u_alice", [me])[me].profile)
     assert [(x["source"], x["unit"]) for x in signs] == [("life_timeline", "day:2026-11-10")]
 
 
 def test_month_and_year_narratives_do_not_touch_profiles():
-    """月、年叙事不触发画像（没有校准这种调用了）；基类默认也不触发。"""
+    """月、年叙事不触发画像（没有校准这种调用了）；日叙事只触发本人 me；基类默认也不触发。"""
     from kristal.domain.memory.base import MemoryModel
     from kristal.domain.memory.model import MemoryRecord
-    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel
     assert MemoryModel.profile_requests(object(), "x", None) == []  # type: ignore[arg-type]
     rec = MemoryRecord.__new__(MemoryRecord)
     rec.data = {"cast": [{"person_id": "p_3"}]}
     m = LifeTimelineModel.__new__(LifeTimelineModel)
     assert m.profile_requests("month:2026-11", rec) == [] and m.profile_requests("year:2026", rec) == []
     day = m.profile_requests("day:2026-11-10", rec)
-    assert [(r.codes, r.unit) for r in day] == [(("me", "p_3"), "day:2026-11-10")]
+    assert [(r.codes, r.unit) for r in day] == [(("me",), "day:2026-11-10")]
 
 
 def test_profile_isolation(env):
     """别的用户的代号：画像任务什么都不做；bob 的录音只写 bob 的画像，alice 的人物和快照不变。"""
     svc, clock, queue, gen = env
+    me = me_id(svc)
     write(svc, recording("r1", texts=talk("10 日")))
     queue.run_until_idle()
     before = {p.person_id: p.profile for p in repo(svc).list("demo", "u_alice")}
-    snaps = len(repo(svc).snapshots_of("demo", "u_alice", "p_3"))
-    assert svc.ctx.person_profiles.run("demo", "u_bob", "p_3", "life_timeline", "day:2026-11-10") is False
+    snaps = len(repo(svc).snapshots_of("demo", "u_alice", me))
+    assert svc.ctx.person_profiles.run("demo", "u_bob", me, "life_timeline", "day:2026-11-10") is False
     from kristal.domain.models import BlobRecord
     svc.ctx.blobs.save(BlobRecord("blob_201", "demo", "u_bob", "recorder", "0" * 64, 10, "audio/mp4", "ready", None, ""))
     assert write(svc, recording("b1", speakers=(("s1", {"name": "周同事"}),), texts=talk("10 日"), user="u_bob"),
@@ -438,7 +402,7 @@ def test_profile_isolation(env):
     queue.run_until_idle()
     assert repo(svc).get_many("demo", "u_bob", ["p_101"])["p_101"].profile   # bob 本人（周小北）
     assert {p.person_id: p.profile for p in repo(svc).list("demo", "u_alice")} == before
-    assert len(repo(svc).snapshots_of("demo", "u_alice", "p_3")) == snaps
+    assert len(repo(svc).snapshots_of("demo", "u_alice", me)) == snaps
     bob_calls = [p for p in gen.of("person.profile") if "周小北" in p.get("persons", "")]
     assert bob_calls and all("张三" not in p["persons"] and "林小雨" not in p["persons"] for p in bob_calls)
 
@@ -446,6 +410,7 @@ def test_profile_isolation(env):
 def test_concurrent_profile_runs_for_one_person_lose_nothing(env):
     """同一人两天的画像同时执行（锁是任务层的；这里绕过锁直接并发调）：条件更新保证不报错，两天的信号最后都在。"""
     svc, clock, queue, gen = env
+    me = me_id(svc)
     write(svc, recording("d10", 0, texts=talk("10 日")), recording("d11", 1, texts=talk("11 日")))
     queue.run_until_idle()
     pp = svc.ctx.person_profiles
@@ -453,7 +418,7 @@ def test_concurrent_profile_runs_for_one_person_lose_nothing(env):
 
     def go(day):
         try:
-            pp.run("demo", "u_alice", "p_3", "life_timeline", f"day:{day.isoformat()}")
+            pp.run("demo", "u_alice", me, "life_timeline", f"day:{day.isoformat()}")
         except Exception as e:  # noqa: BLE001
             errors.append(e)
     ts = [threading.Thread(target=go, args=(date(2026, 11, 10 + i % 2),)) for i in range(8)]
@@ -462,7 +427,7 @@ def test_concurrent_profile_runs_for_one_person_lose_nothing(env):
     for t in ts:
         t.join()
     assert not errors
-    days = {s["day"] for s in prof.signs_of(repo(svc).get_many("demo", "u_alice", ["p_3"])["p_3"].profile)}
+    days = {s["day"] for s in prof.signs_of(repo(svc).get_many("demo", "u_alice", [me])[me].profile)}
     assert days == {"2026-11-10", "2026-11-11"}
 
 
@@ -492,37 +457,32 @@ def test_tidy_unifies_dates_and_code_spacing():
 
 
 def test_profile_lifecycle_through_the_person_api(env):
-    """从调用方看到的整个生命周期（读人物的接口）：第一天写出画像（上层 + 信号，对外是名字）→ 用户改内核（锁定）→
-    第二天模型重写别的项、内核不动 → 用户清空内核（解锁）→ 第三天模型重新写内核 → 删除后不再更新。"""
+    """从调用方看到的本人画像完整生命周期（读人物的接口）：第一天写出画像（上层 + 信号，对外是名字）→ 用户改内核（锁定）→
+    第二天模型重写别的项、内核不动 → 用户清空内核（解锁）→ 第三天模型重新写内核。"""
     svc, clock, queue, gen = env
     get = lambda pid: svc.persons.get(AS, pid)["person"]  # noqa: E731
     write(svc, recording("d10", 0, texts=talk("10 日")))
     queue.run_until_idle()
-    p = get("p_3")["profile"]
-    assert p["core"]["source"] == "inferred" and "张三" in p["core"]["value"] and "{{" not in p["core"]["value"], "对外是名字"
-    assert "{{p_3}}" in p["core"]["value_template"], "代号版另给，调用方能跟着改名、合并重新渲染"
+    p = get("me")["profile"]
+    assert p["core"]["source"] == "inferred" and "林小雨" in p["core"]["value"] and "{{" not in p["core"]["value"], "对外是名字"
+    assert "{{me}}" in p["core"]["value_template"], "代号版另给，调用方能跟着改名重新渲染"
     sign = p["signs"]["value"][0]
-    assert sign["day"] == "2026-11-10" and sign["kind"] == "choice" and "张三" in sign["what"] and "{{p_3}}" in sign["what_template"]
-    assert list(p) == ["situation", "disposition", "emotional_state", "stress_index", "pursuits", "core", "self_story", "flaws", "tension", "arc", "with_user",
-                       "life_timeline_shared", "signs", "_meta"], "基础部分在前，记忆类型的节其次，信号和来路在最后"
+    assert sign["day"] == "2026-11-10" and sign["kind"] == "choice" and "林小雨" in sign["what"] and "{{me}}" in sign["what_template"]
+    assert list(p) == ["situation", "disposition", "emotional_state", "stress_index", "pursuits", "core", "self_story",
+                       "flaws", "tension", "relating", "arc", "life_timeline_experience", "life_timeline_ongoing", "signs", "_meta"]
     assert (sign["source"], sign["unit"]) == ("life_timeline", "day:2026-11-10"), "信号带来路：哪种记忆的哪个单元"
-    svc.persons.patch(AS, "p_3", PersonPatchRequest(profile={"core": "带组做检索方案的上级"}))
+    svc.persons.patch(AS, "me", PersonPatchRequest(profile={"core": "做检索方案的工程师"}))
     write(svc, recording("d11", 1, texts=talk("11 日")))
     queue.run_until_idle()
-    p = get("p_3")["profile"]
-    assert p["core"] == {**p["core"], "value": "带组做检索方案的上级", "source": "user", "locked": True}
+    p = get("me")["profile"]
+    assert p["core"] == {**p["core"], "value": "做检索方案的工程师", "source": "user", "locked": True}
     assert "到 11 月 11 日" in p["arc"]["value"], "没锁的项照常重写"
-    svc.persons.patch(AS, "p_3", PersonPatchRequest(profile={"core": None}))
-    assert "core" not in get("p_3").get("profile", {})
+    svc.persons.patch(AS, "me", PersonPatchRequest(profile={"core": None}))
+    assert "core" not in get("me").get("profile", {})
     write(svc, recording("d12", 2, texts=talk("12 日")))
     queue.run_until_idle()
-    p = get("p_3")["profile"]
+    p = get("me")["profile"]
     assert p["core"]["source"] == "inferred" and "到 11 月 12 日" in p["core"]["value"], "解锁后交还给模型"
-    svc.persons.delete(AS, "p_3")
-    n = gen.calls.count("person.profile")
-    write(svc, recording("d13", 3, texts=talk("13 日")))
-    queue.run_until_idle()
-    assert gen.calls.count("person.profile") == n
 
 
 def test_parse_accepts_section_key_variants():
@@ -560,7 +520,7 @@ def test_empty_section_skipped_by_model_is_retried_once(env):
 
 def test_items_to_write_are_marked_must_or_optional_in_one_place():
     """“写不写”只在一处说：用户消息里逐项标“必写”（还空着）/“可选”（带上一版）；各节的写法说明里不再出现“不输出”。"""
-    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel
     p = {"subject": "{{P1}}", "persons": "", "signs": [], "material": None, "is_user": True,
          "dims": [{"key": "core", "label": "人物内核", "previous": "他在把自己活成……"},
                   {"key": "life_timeline_experience", "label": "人生经历", "previous": None}]}
@@ -584,14 +544,13 @@ def test_empty_value_clears_an_inferred_item_but_not_a_locked_one():
     assert new["situation"]["value"] == "在一家公司上班" and "situation" not in changed
 
 
-def test_mbti_for_everyone_and_needs_all_four_axes():
-    """MBTI（data-model MbtiType）：本人、配角都有（配角另加一句判断的是这个配角）；四个维度都判断得出来才写，有一个缺、字母不对、给空串都当“还看不出来”；
+def test_mbti_for_user_and_needs_all_four_axes():
+    """MBTI（data-model MbtiType）：本人画像有；四个维度都判断得出来才写，有一个缺、字母不对、给空串都当“还看不出来”；
     类型名、分组、特点、每个字母的含义由代码查表附上，模型只给 pick 和依据。"""
     from kristal.domain.graph import profile as prof
-    assert '"mbti"' in spec_for(True).system and '"mbti"' in spec_for(False).system
-    assert "_MBTI_OTHERS" and spec_for(False).system != spec_for(True).system   # 配角另有一段说明（措辞以手调的为准）
-    assert "{{me}}" in spec_for(True).system   # 本人画像的称呼规则（措辞以手调的为准）
-    assert "\n【输出】只输出一个 JSON 对象" in spec_for(True).system   # 插入的说明不能把“【输出】”和它那一行拆开
+    assert '"mbti"' in spec_for(True).system
+    assert "{{me}}" in spec_for(True).system
+    assert "\n【输出】只输出一个 JSON 对象" in spec_for(True).system
     full = {"EI": {"pick": "I", "why": "先想清楚再说"}, "SN": {"pick": "N", "why": "x"}, "TF": {"pick": "T", "why": "x"},
             "JP": {"pick": "J", "why": "x"}}
     v = prof.clean_mbti(full)

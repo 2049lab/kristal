@@ -19,10 +19,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ...ports import PromptSpec
-from ...writing import FIDELITY, OBSERVER, OBSERVER_BRIEF, PEOPLE, PROPORTION, READABLE, TASTE, TITLE
-from ...writing_check import edit_spec, scan
-from .life_timeline_styles import STYLE_BY_ID, STYLES, catalog
+from ....ports import PromptSpec
+from ....writing import FIDELITY, OBSERVER, OBSERVER_BRIEF, PEOPLE, PROPORTION, READABLE, TASTE, TITLE
+from ....writing_check import edit_spec, scan
+from .styles import STYLE_BY_ID, STYLES, catalog
 
 # ---------------------------------------------------------------- 公共块（每条原则只在一处出现）
 

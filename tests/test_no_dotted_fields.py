@@ -7,9 +7,10 @@ from kristal.domain.graph import identify_prompts as ip
 from kristal.domain.graph import profile as prof
 from kristal.domain.graph.profile_prompts import spec_for
 from kristal.domain.memory.base import ProfileSubject
-from kristal.domain.memory.types import life_timeline_event_prompts as ep
-from kristal.domain.memory.types import life_timeline_prompts as lp
-from kristal.domain.memory.types.life_timeline import LifeTimelineModel
+from kristal.domain.memory.types.life_timeline import event_prompts as ep
+from kristal.domain.memory.types.life_timeline import prompts as lp
+from kristal.domain.memory.types.social_graph import prompts as sp
+from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel
 from kristal.domain.observation.understanding import UNDERSTAND
 
 DOTTED = re.compile(r"(?<![A-Za-z0-9_/$\[])[a-z_]{2,}\.[a-z_]{2,}(?![A-Za-z0-9_(])")
@@ -17,10 +18,10 @@ DOTTED = re.compile(r"(?<![A-Za-z0-9_/$\[])[a-z_]{2,}\.[a-z_]{2,}(?![A-Za-z0-9_(
 
 def _systems():
     out = {"understand": UNDERSTAND.system, "revise": lp.REVISE_SYSTEM,
-           "profile_user": spec_for(True).system, "profile_other": spec_for(False).system}
+           "profile_user": spec_for(True).system, "social_write": sp.WRITE_SYSTEM}
     for level in ("day", "month", "year"):
         out[f"style_{level}"], out[f"write_{level}"] = lp._style_system(level), lp._write_system(level)
-    for mod, tag in ((ep, "event"), (ip, "identify")):
+    for mod, tag in ((ep, "event"), (ip, "identify"), (sp, "social")):
         for n in dir(mod):
             v = getattr(mod, n)
             if isinstance(getattr(v, "system", None), str):

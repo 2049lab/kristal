@@ -63,16 +63,44 @@ class PipelineRuntime:
     directory: PersonDirectory = field(default_factory=NoPersonDirectory)
     config: PipelineConfig = field(default_factory=PipelineConfig)
     life_events: Any = None  # 人生事件仓储（LifeEventRepo）；不维护事件线时也装上（读接口要用），只是不归事件
+    social_graph: Any = None  # 社交图谱记忆仓储（SocialGraphRepo）
 
     def __post_init__(self) -> None:
         self.reader = RepoMemoryReader(self)
         # 生产链路自己的四段 + 向量索引；别的子域（人物）的任务由组合根经 register_handlers 挂进来，运行时不认识它们
         from ..memory.types.life_timeline.assign import AssignEvents
         from ..memory.types.life_timeline.tidy import TidyEvents
+        from ..memory.types.social_graph.extract import ExtractSocialGraph
+        from ..memory.types.social_graph.tidy import TidySocialGraph
         for h in (ItemProcess(self), SegmentObservation(self), ConsumeRevisions(self), BuildUnit(self),
-                  IndexMemory(self), AssignEvents(self), TidyEvents(self)):
+                  IndexMemory(self), AssignEvents(self), TidyEvents(self),
+                  ExtractSocialGraph(self), TidySocialGraph(self)):
             self.dispatcher.register(h)
+        if self.social_graph is not None and getattr(self.ctx, "people", None) is not None:
+            self.ctx.people.on_person_merged(self._on_person_merged)
+            self.ctx.people.on_person_deleted(self._on_person_deleted)
         self.ctx.pipeline = self
+
+    def _on_person_merged(self, d: str, u: str, src_id: str, dst_id: str, trace: str) -> None:
+        if self.social_graph is None or self.models.get("social_graph") is None:
+            return
+        from kristal.domain.memory.types.social_graph.clues import person_unit
+        self.social_graph.merge_person(d, u, src_id, dst_id)
+        rev = self.segments.latest_revision(d, u)
+        units = {person_unit(src_id): rev, person_unit(dst_id): rev}
+        self.dirty.mark(d, u, "social_graph", units)
+        for unit in units:
+            self.submit_build(d, u, "social_graph", unit, Lane.BULK, trace, reason="regenerated")
+
+    def _on_person_deleted(self, d: str, u: str, person_id: str, trace: str) -> None:
+        if self.social_graph is None or self.models.get("social_graph") is None:
+            return
+        from kristal.domain.memory.types.social_graph.clues import person_unit
+        self.social_graph.delete_person(d, u, person_id)
+        rev = self.segments.latest_revision(d, u)
+        unit = person_unit(person_id)
+        self.dirty.mark(d, u, "social_graph", {unit: rev})
+        self.submit_build(d, u, "social_graph", unit, Lane.BULK, trace, reason="regenerated")
 
     def register_handlers(self, handlers) -> None:
         """组合根挂上别的子域的任务（同一个分发器、同一套去重、锁、失败计数）。"""
@@ -252,7 +280,7 @@ class PipelineRuntime:
         for model in self.models:   # 记忆类型在外部存的东西（外部记忆框架的命名空间）先清
             model.on_user_deleted(UserKey(d, u), label_ids)
         for repo in (self.memories, self.dirty, self.cursors, self.labels, self.segments, self.observations,
-                     self.life_events):
+                     self.life_events, self.social_graph):
             if repo is not None:
                 repo.delete_user(d, u)
         if self.ctx.recognition is not None:

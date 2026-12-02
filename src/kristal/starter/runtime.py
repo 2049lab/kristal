@@ -372,7 +372,8 @@ def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator:
                                   silence=s.pipeline_silence_seconds)
     profiles, models = default_registries(generator, seg, s.pipeline_debounce_seconds, s.pipeline_assign_delay_seconds,
                                           s.pipeline_event_debounce_seconds, s.pipeline_story_debounce_seconds,
-                                          memory_type_overrides(s), _external(plan, s, ctx, generator))
+                                          memory_type_overrides(s), _external(plan, s, ctx, generator),
+                                          social_delay=s.pipeline_social_delay_seconds)
     clock = SystemClock()
     if plan.pipeline == "redis":
         from kristal.infrastructure.tasks.redis import RedisTaskQueue
@@ -382,15 +383,17 @@ def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator:
         queue = LocalTaskQueue(clock, autostart=True, workers={"main": s.local_workers_main,
                                                                "heavy": s.local_workers_heavy})
     if plan.storage == "memory":
-        from kristal.infrastructure.memory.life_events import MemoryLifeEventRepo
+        from kristal.infrastructure.memory.types.life_timeline import MemoryLifeEventRepo
         from kristal.infrastructure.memory.pipeline import (MemoryCounter, MemoryCursorRepo, MemoryDedup,
                                                             MemoryDirtyRepo, MemoryLabelRepo, MemoryLocker,
                                                             MemoryMemoryRepo, MemoryObservationRepo, MemorySegmentRepo)
+        from kristal.infrastructure.memory.types.social_graph import MemorySocialGraphRepo
         obs = MemoryObservationRepo()
         segs = MemorySegmentRepo(obs, ctx.items)
         repos: Any = SimpleNamespace(observations=obs, segments=segs, labels=MemoryLabelRepo(),
                                      cursors=MemoryCursorRepo(), dirty=MemoryDirtyRepo(),
-                                     memories=MemoryMemoryRepo(segs, ctx.items), life_events=MemoryLifeEventRepo())
+                                     memories=MemoryMemoryRepo(segs, ctx.items), life_events=MemoryLifeEventRepo(),
+                                     social_graph=MemorySocialGraphRepo())
         dispatcher = Dispatcher(queue, MemoryDedup(), MemoryLocker(), MemoryCounter())
     else:
         repos = _sql_repos(db)
@@ -408,7 +411,8 @@ def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator:
                                         profile_delay_seconds=s.pipeline_profile_delay_seconds,
                                         interpret_delay_seconds=s.pipeline_interpret_delay_seconds,
                                         write_soft_per_minute=s.write_soft_per_minute,
-                                        write_hard_per_minute=s.write_hard_per_minute), repos.life_events)
+                                        write_hard_per_minute=s.write_hard_per_minute), repos.life_events,
+                         repos.social_graph)
     from kristal.application.graph.support import task_handlers
     rt.register_handlers(task_handlers(ctx))
     if isinstance(queue, LocalTaskQueue):
@@ -447,11 +451,12 @@ def build_runtime(s: Settings, infra: Infra, public_url: str) -> Runtime:
             if s.seed_mock_data and s.mock_data_dir is not None and not ctx.apps.list():
                 load_seed(ctx, s.mock_data_dir)
             v = _sql_repos(db)
-            ctx.derived = [v.memories, v.dirty, v.cursors, v.labels, v.segments, v.observations, v.life_events]
+            ctx.derived = [v.memories, v.dirty, v.cursors, v.labels, v.segments, v.observations, v.life_events,
+                           v.social_graph]
             # 不接生产链路的进程（KRISTAL_PIPELINE=off）读记忆用的视图：和 PipelineRuntime 的读侧同名（含 user_offset）
             ctx.derived_view = SimpleNamespace(memories=v.memories, segments=v.segments, labels=v.labels,
                                                dirty=v.dirty, observations=v.observations, cursors=v.cursors,
-                                               life_events=v.life_events,
+                                               life_events=v.life_events, social_graph=v.social_graph,
                                                user_offset=lambda d, u: v.segments.latest_offset(d, u, timeutil.now())
                                                or timeutil.DEFAULT_OFFSET)
         # 生成器 web 和 worker 都建：worker 生产，web 读取时规划；配置有错（代码声明的阶段没配模型、密钥为空）启动即失败

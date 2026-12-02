@@ -18,7 +18,7 @@ from kristal.domain.ports import VectorDoc, VectorHit
 from kristal.infrastructure.clients.milvus import Milvus
 
 _STR = {"chunk_id": 64, "user_key": 40, "account_domain": 64, "user_id": 128, "memory_id": 40, "level": 32,
-        "period": 16, "label_id": 40}
+        "period": 64, "label_id": 40}
 HNSW = {"M": 16, "efConstruction": 200}   # 【初值】
 SEARCH_EF = 64                            # 【初值】
 

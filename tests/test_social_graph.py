@@ -1,0 +1,355 @@
+"""社交图谱记忆 social_graph 全链路与契约测试（concepts §6.4.2、internals/social-graph.md）。"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import sqlite_db
+from kristal import Kristal
+from kristal.api.access.authorization import ApproveRequest, TicketGrant, TicketReadRequest
+from kristal.api.capture.items import ItemsBatchRequest
+from kristal.api.common import Caller
+from kristal.api.graph.persons import MergeRequest, PersonCreateRequest, PersonPatchRequest
+from kristal.api.memory.context import ContextQueryRequest
+from kristal.api.memory.types.social_graph import (
+    SocialGraphGetRequest,
+    SocialGraphListRequest,
+    SocialGraphViewRequest,
+)
+from kristal.application.container import build_services
+from kristal.domain.memory.types.social_graph.clues import (
+    SocialClue,
+    clean_call_name,
+    match_existing_person,
+    meets_three_elements,
+)
+from kristal.domain.models import ClueMode
+from kristal.domain.observation.kinds.common import GapDurationSegmentation
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.memory.types.social_graph import MemorySocialGraphRepo
+from kristal.infrastructure.storage.mysql.types.social_graph import MySQLSocialGraphRepo
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+from kristal.starter.config import Settings
+from kristal.starter.web.app import create_app
+
+ROOT = Path(__file__).resolve().parents[1]
+SGT = timezone(timedelta(hours=8))
+START = datetime(2026, 11, 20, 2, 0, tzinfo=timezone.utc)
+AS = Caller("assistant", "demo", "u_alice", None, "aksk")
+REC = Caller("recorder", "demo", "u_alice", None, "aksk")
+
+
+def chat_item(ext: str, text: str, day_offset: int = 0, minute: int = 0, visibility: str = "domain",
+              subtype: str = "agent.session") -> dict:
+    at = (START + timedelta(days=day_offset, minutes=minute)).astimezone(SGT).isoformat()
+    return {
+        "schema_version": "1.0",
+        "kind": "conversation",
+        "kind_version": "1",
+        "subtype": subtype,
+        "external_id": ext,
+        "thread_id": f"th-{ext}",
+        "occurred_at": at,
+        "visibility": visibility,
+        "payload": {
+            "messages": [
+                {"id": "m1", "role": "user", "at": at, "content": [{"type": "text", "text": text}]},
+                {"id": "m2", "role": "assistant", "at": at, "content": [{"type": "text", "text": "好的，我记下了。"}]},
+            ]
+        },
+    }
+
+
+@pytest.fixture()
+def env():
+    clock = ManualClock(START + timedelta(hours=1))
+    queue = LocalTaskQueue(clock)
+    gen = MockGenerator()
+    svc = build_services(
+        ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True,
+        clock=clock, queue=queue, generator=gen,
+        segmentation=GapDurationSegmentation(gap=60, max_duration=300, silence=60),
+        debounce_seconds=5, assign_delay=5, event_debounce=5, story_debounce=30, social_delay=2,
+    )
+    return svc, clock, queue, gen
+
+
+# ---------------- 1. 仓储契约（内存 vs SQLite SQL） ----------------
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_social_graph_repo_contract(kind):
+    repo = MemorySocialGraphRepo() if kind == "memory" else MySQLSocialGraphRepo(sqlite_db())
+    d, u = "demo", "u1"
+    assert repo.state(d, u).extracted_rev == 0
+    c1 = SocialClue("seg_1", "p_a", d, u, date(2026, 11, 20), 1000, ClueMode.MENTIONED,
+                    "{{p_a}}是{{me}}的老板", {"relation_signal": "紧张", "quotes": ["原话1"]}, 0.8, True, "lbl_1",
+                    created_ms=100)
+    c2 = SocialClue("seg_1", "p_b", d, u, date(2026, 11, 20), 1000, ClueMode.TOGETHER,
+                    "{{p_b}}和{{me}}一起吃饭", {"relation_signal": "融洽", "quotes": ["原话2"]}, 0.6, False, "lbl_1",
+                    created_ms=110)
+    c3 = SocialClue("seg_2", "p_b", d, u, date(2026, 11, 21), 2000, ClueMode.DIRECT,
+                    "{{p_b}}来参加生日", {"relation_signal": "亲密"}, 0.9, True, "lbl_2", created_ms=200)
+    repo.apply_extract(d, u, [], [c1, c2, c3], extracted_rev=5, now_ms=250)
+    assert repo.state(d, u).extracted_rev == 5
+    assert len(repo.clues_of(d, u, ["p_b"])) == 2
+    assert repo.count_clues_since(d, u, 105) == 2
+
+    # 合并人物 p_b -> p_a：seg_1 上的两条线索合并成一条，seg_2 改挂到 p_a
+    moved = repo.merge_person(d, u, "p_b", "p_a")
+    assert set(moved) == {"seg_1", "seg_2"}
+    assert repo.clues_of(d, u, ["p_b"]) == []
+    pa_clues = repo.clues_of(d, u, ["p_a"])
+    assert [x.segment_id for x in pa_clues] == ["seg_1", "seg_2"]
+    assert "原话1" in pa_clues[0].quotes and "原话2" in pa_clues[0].quotes
+
+    # 作废段 seg_1 删除
+    repo.apply_extract(d, u, ["seg_1"], [], extracted_rev=6, now_ms=300)
+    assert [x.segment_id for x in repo.clues_of_user(d, u)] == ["seg_2"]
+
+    repo.mark_tidied(d, u, "batch_1", 400)
+    st = repo.state(d, u)
+    assert st.extracted_rev == 6 and st.tidied_ms == 400 and st.tidy_batch == "batch_1"
+
+    assert repo.delete_person(d, u, "p_a") == 1
+    assert repo.clues_of_user(d, u) == []
+    repo.delete_user(d, u)
+    assert repo.state(d, u).extracted_rev == 0
+
+
+# ---------------- 2. 三要素准入与消歧纯规则 ----------------
+
+def test_three_elements_gate_and_disambiguation_rules():
+    assert clean_call_name("傻逼老板") is None
+    assert clean_call_name("那个朋友") is None
+    assert clean_call_name("说话人 2") is None
+    assert clean_call_name("小美") == "小美"
+    assert clean_call_name("妈妈") == "妈妈"
+
+    assert meets_three_elements("小美", "好朋友", "做插画师的朋友") is True
+    assert meets_three_elements("傻逼老板", "老板", "部门主管") is False
+    assert meets_three_elements("小美", "", "插画师") is False
+    assert meets_three_elements("小美", "路人", "打车遇到的司机") is False
+
+    from kristal.domain.graph.persons import PersonRecord
+    boss = PersonRecord("p_boss", "demo", "u1", "human", "memory", "t", "t",
+                        name="王凯", relation_to_user="直属老板", description="部门负责人")
+    friend = PersonRecord("p_xm", "demo", "u1", "human", "memory", "t", "t",
+                          name="小美", relation_to_user="好朋友", description="插画师")
+    # 同音字对齐（王楷 → 王凯）
+    assert match_existing_person("王楷", "老板", None, [boss, friend]) == boss
+    # 唯一关系槽位对齐（“傻逼老板” → 唯一的直属老板 p_boss）
+    assert match_existing_person("傻逼老板", "老板", "傻逼老板", [boss, friend]) == boss
+    # 互斥关系不误合（同音但一个是妈妈、一个是直属老板）
+    assert match_existing_person("王楷", "妈妈", None, [boss, friend]) is None
+
+
+# ---------------- 3. 端到端：防重消歧、关系演变、与人生叙事联动 ----------------
+
+def test_typos_and_boss_reference_resolve_to_single_person_and_user_source_wins(env):
+    """老板王凯 → 同音错字王楷 → 代称傻逼老板：归入同一个角色节点，不误建多个；用户手动改名后永不被覆盖。"""
+    svc, clock, queue, _ = env
+    svc.items.write_batch(AS, ItemsBatchRequest(items=[
+        chat_item("c1", "我直属老板王凯今天让我重写方案，真是服了。", day_offset=0, minute=0),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+
+    humans_1 = [p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "王凯"]
+    assert len(humans_1) == 1
+    boss_id = humans_1[0].person_id
+    assert humans_1[0].source == "memory"
+
+    # 第二次写成同音错字“王楷”，第三次直接骂“傻逼老板”
+    svc.items.write_batch(AS, ItemsBatchRequest(items=[
+        chat_item("c2", "我老板王楷又在群里催进度。", day_offset=0, minute=20, subtype="transcript.ambient"),
+        chat_item("c3", "那个傻逼老板居然让我周末加班。", day_offset=0, minute=40),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+
+    # 验证没有新建“王楷”或“傻逼老板”节点，全部归在 boss_id 名下
+    names = {p.name for p in svc.ctx.people.visible_humans("demo", "u_alice")}
+    assert "王楷" not in names and "傻逼老板" not in names
+    boss = svc.ctx.people.lookup("demo", "u_alice", [boss_id])[boss_id]
+    assert "王楷" in boss.spoken_names
+    clues = svc.ctx.pipeline.social_graph.clues_of("demo", "u_alice", [boss_id])
+    assert len(clues) == 3
+
+    # 用户手动把名字改成“王总”后（source=user），后续记忆更新不覆盖名字
+    svc.persons.patch(AS, boss_id, PersonPatchRequest(name="王总"))
+    svc.items.write_batch(AS, ItemsBatchRequest(items=[
+        chat_item("c4", "我老板王凯今天批准了预算。", day_offset=1, minute=10),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+    boss_after = svc.ctx.people.lookup("demo", "u_alice", [boss_id])[boss_id]
+    assert boss_after.name == "王总" and boss_after.source == "user"
+
+
+def test_xiaomei_evolution_and_joint_consumption_with_life_timeline(env):
+    """Day1 小美闹别扭 → Day3 过生日小美来参加缓和：社交记忆与人生叙事协同生成，context:query 同时返回两类记忆。"""
+    svc, clock, queue, _ = env
+    svc.items.write_batch(REC, ItemsBatchRequest(items=[
+        chat_item("d1", "我和我好朋友小美最近关系不好，上周因为一点小事吵架了。", day_offset=0, subtype="transcript.ambient"),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+
+    xm = next(p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "小美")
+    mem_d1 = svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[xm.person_id], include_clues=True))["memories"][0]
+    assert mem_d1["data"]["relation_to_user"] == "好朋友"
+    assert "紧张" in mem_d1["data"]["relation_status"]
+    assert len(mem_d1["data"]["clues"]) == 1
+
+    # Day3 过生日，小美来参加，关系缓和
+    clock.advance(2 * 86400)
+    svc.items.write_batch(REC, ItemsBatchRequest(items=[
+        chat_item("d3", "今天我过生日，好朋友小美也来了，我们彻底和好了。", day_offset=2, subtype="transcript.ambient"),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+
+    mem_d3 = svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[xm.person_id], include_clues=True))["memories"][0]
+    assert mem_d3["version"] > mem_d1["version"]
+    assert "缓和" in mem_d3["data"]["relation_status"]
+    assert len(mem_d3["data"]["shared_experiences"]) >= 2
+
+    # context:query 联合消费：同时拿到 life_timeline（日叙事）和 social_graph（小美的角色记忆）
+    pkg = svc.context.query(AS, ContextQueryRequest(query="我和小美的关系怎么样，生日那天发生了什么"))
+    by_type = {s["memory_type"]: s["memories"] for s in pkg["sections"]}
+    assert "life_timeline" in by_type and "social_graph" in by_type
+    assert any("小美" in m["content"] for m in by_type["social_graph"])
+    assert any("小美" in m["content"] for m in by_type["life_timeline"])
+
+
+# ---------------- 4. 覆写回退、权限 withheld、图结构与 SDK ----------------
+
+def test_item_overwrite_retracts_orphan_memory_person_and_deletes_memory(env):
+    """唯一提到某 memory 角色的原文被覆盖改写（不再提该人）→ 线索清空 → 该角色自动软删除、记忆删除。"""
+    svc, clock, queue, _ = env
+    svc.items.write_batch(AS, ItemsBatchRequest(items=[
+        chat_item("ow1", "我大学室友阿杰下周来上海出差。", day_offset=0),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+
+    ajie = next(p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "阿杰")
+    assert svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[ajie.person_id]))["memories"]
+
+    # 用同一个 external_id 覆盖这条会话的消息内容（改成完全无关的话）
+    overwritten = chat_item("ow1", "今天自己在家里看了一下午书。", day_offset=0)
+    overwritten["payload"]["messages"][0]["content"] = [{"type": "text", "text": "今天自己在家里看了一下午书。"}]
+    svc.items.write_batch(AS, ItemsBatchRequest(items=[overwritten]))
+    clock.advance(700)
+    queue.run_until_idle()
+
+    raw_person = svc.ctx.people.repo.get_many("demo", "u_alice", [ajie.person_id])[ajie.person_id]
+    assert raw_person.deleted is True
+    assert svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[ajie.person_id]))["memories"] == []
+
+
+def test_social_graph_permission_withheld_ticket_and_graph_view(env):
+    """私密密级（once）转写产出的角色记忆：未授权时对其他第一方 app 进 withheld，批准票据后完整返回；:graph 输出 {nodes, edges}。"""
+    svc, clock, queue, _ = env
+    svc.items.write_batch(REC, ItemsBatchRequest(items=[
+        chat_item("priv1", "我直属老板赵雷真是个傻逼，天天瞎指挥。", day_offset=0, visibility="once", subtype="transcript.ambient"),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+
+    # assistant（同域另一个第一方 app，read_scopes=*/*，但未获 transcript.ambient 的授权）读取 :graph：
+    # 节点基础骨架可见，私密记忆进 withheld
+    g1 = svc.social_graph.graph(AS, SocialGraphViewRequest())
+    assert g1["complete"] is False and len(g1["withheld"]) == 1
+    zhao_node = next(n for n in g1["nodes"] if n.get("name") == "赵雷")
+    assert "summary" not in zhao_node
+
+    # 用户批准票据（仅一次）后凭票据取回：完整 summary 与关系状态可见
+    tk = g1["withheld"][0]["ticket"]
+    svc.authorization.approve(AS, ApproveRequest(level="once", grants=[TicketGrant(ticket=tk, all=True)]))
+    released = svc.authorization.ticket_read(AS, tk, TicketReadRequest())
+    zhao_released = next(n for n in released["nodes"] if n.get("name") == "赵雷")
+    assert "赵雷" in zhao_released["summary"] and zhao_released["relation_status"]
+    assert any(e["to_person_id"] == zhao_released["person_id"] for e in released["edges"])
+
+
+def test_manual_merge_and_list_and_http_and_sdk_end_to_end(tmp_path, env):
+    """手动合并人物联动社交记忆迁移、:list 过滤，以及 SDK 库形态（SQLite）和 HTTP 路由端到端。"""
+    svc, clock, queue, _ = env
+    p_manual = svc.persons.create(AS, PersonCreateRequest(name="陈小美", relation_to_user="挚友"))["person"]["person_id"]
+    svc.items.write_batch(AS, ItemsBatchRequest(items=[
+        chat_item("mm1", "我好朋友小美今天约我周末去爬山。", day_offset=0),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+    xm_auto = next(p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "小美")
+    svc.persons.merge(AS, xm_auto.person_id, MergeRequest(into_person_id=p_manual))
+    clock.advance(700)
+    queue.run_until_idle()
+    listed = svc.social_graph.list(AS, SocialGraphListRequest(relation_query="陈小美"))
+    assert len(listed["memories"]) == 1 and listed["memories"][0]["data"]["person_id"] == p_manual
+
+    with Kristal(data_dir=tmp_path / "kdata", storage="sqlite", pipeline="local", llm_provider="mock") as k:
+        k.add([
+            {"role": "user", "content": "我好朋友陈默今天帮我搬了家。", "at": "2026-11-20T10:00:00+08:00"},
+            {"role": "assistant", "content": "有这样的好朋友真不错。"},
+        ], user_id="u_sdk", subtype="agent.session")
+        assert k.flush(full=True)
+        g = k.social_graph("u_sdk")
+        assert len(g["nodes"]) >= 2 and len(g["edges"]) >= 1
+        cm = next(n for n in g["nodes"] if n.get("name") == "陈默")
+        assert cm["memory_id"] and cm["relation_to_user"] == "好朋友"
+        traced = k.trace("u_sdk", cm["memory_id"])
+        assert len(traced["memories"]) == 1 and len(traced["items"]) == 1
+
+    # HTTP 控制器验证
+    app = create_app(Settings(_env_file=None, storage="memory", pipeline="local", llm_provider="mock",
+                              auth_mode="relaxed", mock_data_dir=ROOT / "tests" / "fixtures" / "mock_data"))
+    with TestClient(app) as client:
+        r = client.post("/v1/memories/social_graph:list",
+                        headers={"X-App-Key": "ak_mock_assistant", "X-User-Id": "u_alice"}, json={})
+        assert r.status_code == 200 and r.json()["code"] == 0
+        rg = client.post("/v1/memories/social_graph:graph",
+                         headers={"X-App-Key": "ak_mock_assistant", "X-User-Id": "u_alice"}, json={})
+        assert rg.status_code == 200 and rg.json()["data"]["nodes"][0]["is_user"] is True
+
+
+def test_app_routing_to_single_memory_type_does_not_stall_wait_for_consumers_and_same_rev_merge_rebuilds(env):
+    """多记忆类型边界：
+    1. 某 app 只路由给 life_timeline（不路由给 social_graph）时，social_graph.extract 游标同步跨过该段，日叙事无需苦等 3 小时；
+    2. 两个已有社交记忆的角色在无新段写入时手动合并，被合并方的旧记忆删除、保留方的记忆立即升级版本并融合全部线索。"""
+    from kristal.api.objects import AppProfile
+    svc, clock, queue, _ = env
+    svc.config.put_profile(REC, AppProfile(memory_types=["life_timeline"]))
+    svc.items.write_batch(REC, ItemsBatchRequest(items=[
+        chat_item("only-lt", "我和好朋友小美聊了很久。", day_offset=0, subtype="transcript.ambient"),
+    ]))
+    # 只推进 120 秒（过了静默期切段，远小于 3 小时等待上限）：日叙事应正常就绪写成，且 social_graph 未提取该段
+    clock.advance(120)
+    queue.run_until_idle()
+    assert svc.ctx.pipeline.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-20") is not None
+    assert not [p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "小美"]
+
+    # 恢复默认双记忆路由：写入两个不同称呼的角色，各自生成 v1 记忆后在不加新段的情况下手动合并
+    svc.config.put_profile(REC, AppProfile())
+    svc.items.write_batch(AS, ItemsBatchRequest(items=[
+        chat_item("m-a", "我同事周明今天帮我看了架构图。", day_offset=1, minute=0),
+        chat_item("m-b", "我同事老周下午把压测脚本调通了。", day_offset=1, minute=30),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+    zm = next(p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "周明")
+    lz = next(p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "老周")
+    v1 = svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[zm.person_id]))["memories"][0]["version"]
+    assert v1 == 1 and svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[lz.person_id]))["memories"]
+
+    svc.persons.merge(AS, lz.person_id, MergeRequest(into_person_id=zm.person_id))
+    queue.run_until_idle()
+    assert svc.ctx.pipeline.memories.get("demo", "u_alice", "social_graph", f"person:{lz.person_id}") is None
+    merged_mem = svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[zm.person_id], include_clues=True))["memories"][0]
+    assert merged_mem["version"] == 2 and merged_mem["data"]["clue_count"] == 2
+

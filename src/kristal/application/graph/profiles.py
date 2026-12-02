@@ -102,15 +102,13 @@ class PersonProfiles:
         found = self.people.lookup(d, u, [c for c in codes if c])
         out: dict[str, PersonRecord] = {}
         for p in found.values():
-            if p is not None and not p.deleted and p.person_type in ("user", "human"):
+            if p is not None and not p.deleted and p.person_type == "user":
                 out.setdefault(p.person_id, p)
         return list(out.values())
 
     def notable(self, d: str, u: str, p: PersonRecord) -> bool:
-        """值得写画像：本人；有名字的人；已经有画像的人；最近在 NOTABLE_DAYS 天以上出现过的人。路人不写。"""
-        if p.person_type == "user" or (p.name and p.confirmed) or p.profile:
-            return True
-        return len(self._days_seen(d, u, p)) >= NOTABLE_DAYS
+        """深度心理画像仅面向用户本人（me）；身边其他角色由社交图谱记忆负责。"""
+        return p.person_type == "user"
 
     def _offset(self, d: str, u: str) -> str:
         """用户现在的时区（concepts · 时间和时区）：“今天”“出现过几天”按用户当地的日期算。"""
@@ -130,8 +128,8 @@ class PersonProfiles:
         """执行一张画像任务；返回画像是否变了。source、unit 为空 = 只重新蒸馏。
         人已删除、没有材料也没有可改的信号时什么都不做。"""
         p = self.people.lookup(d, u, [person_id]).get(person_id)
-        if p is None or p.deleted:
-            step("1 读人物", f"人物 {person_id} 不存在或已删除，结束", person_id=person_id)
+        if p is None or p.deleted or p.person_type != "user":
+            step("1 读人物", f"人物 {person_id} 不存在、已删除或不是用户本人，结束", person_id=person_id)
             return False
         step("1 读人物", f"更新 {p.person_id} 的画像：" + (f"材料来自 {source} 的 {unit}" if source else "只用已有的信号重新蒸馏"),
              person=p, source=source, unit=unit)

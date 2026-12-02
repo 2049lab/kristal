@@ -29,6 +29,7 @@ from .memory.read import MemoryReadService
 from .memory.retrieval import Retrieval
 from .memory.types.life_timeline.events import LifeEventsAppService
 from .memory.types.life_timeline.read import LifeTimelineAppService
+from .memory.types.social_graph.read import SocialGraphAppService
 from .platform.admin import AdminAppService
 from .platform.config import ConfigAppService
 from .platform.observe import ObserveAppService
@@ -50,6 +51,7 @@ class Services:
     context: ContextAppService
     life_timeline: LifeTimelineAppService
     life_events: LifeEventsAppService
+    social_graph: SocialGraphAppService
 
 
 def memory_context(public_base_url: str) -> AppContext:
@@ -78,21 +80,25 @@ def assemble(ctx: AppContext, memory_models=None) -> Services:
     reader = MemoryReadService(ctx, models)
     context = ContextAppService(ctx, models, reader)
     life_timeline = LifeTimelineAppService(ctx, models, reader)
+    social_graph = SocialGraphAppService(ctx, models, reader)
     authorization = AuthorizationAppService(ctx)
     authorization.memories = reader
     return Services(ctx, TokenAppService(ctx), BlobAppService(ctx), ItemAppService(ctx), authorization, config,
                     ObserveAppService(ctx), AdminAppService(ctx, config), PersonAppService(ctx),
-                    IdentityAppService(ctx), context, life_timeline, LifeEventsAppService(ctx, models, reader))
+                    IdentityAppService(ctx), context, life_timeline, LifeEventsAppService(ctx, models, reader),
+                    social_graph)
 
 
 def default_registries(generator, segmentation=None, debounce_seconds: float | None = None,
                        assign_delay: float | None = None, event_debounce: float | None = None,
-                       story_debounce: float | None = None, memory_types=None, extra_models=()):
+                       story_debounce: float | None = None, memory_types=None, extra_models=(),
+                       social_delay: float | None = None):
     """注册清洗规则包和记忆类型：加一种 kind 或记忆，只在这里多注册一个。
     memory_types 是部署级配置（[memory_types.<名字>]：enabled、sources、options），按它启用和覆盖消费范围；
     extra_models 是额外可用的记忆类型（外部记忆框架的适配器、测试用的类型），同样按部署级配置启用。"""
     from kristal.domain.memory.registry import MemoryModelRegistry
-    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel
+    from kristal.domain.memory.types.social_graph.model import SocialGraphModel
     from kristal.domain.observation.kinds.audio import audio_profile
     from kristal.domain.observation.kinds.conversation import agent_session_profile, chat_profile, transcript_profile
     from kristal.domain.observation.profiles import ProfileRegistry
@@ -100,6 +106,7 @@ def default_registries(generator, segmentation=None, debounce_seconds: float | N
     return (ProfileRegistry([audio_profile(generator, segmentation), transcript_profile(generator, segmentation),
                              chat_profile(generator, silence), agent_session_profile(generator, silence)]),
             MemoryModelRegistry([LifeTimelineModel(debounce_seconds, assign_delay, event_debounce, story_debounce),
+                                 SocialGraphModel(debounce_seconds, social_delay),
                                  *extra_models]).configured(memory_types))
 
 
@@ -132,24 +139,28 @@ def sql_repos(db):
     """观察层、记忆层的数据库仓储，名字和 PipelineRuntime 的读侧一致。"""
     from types import SimpleNamespace
 
-    from kristal.infrastructure.storage.mysql.life_events import MySQLLifeEventRepo
+    from kristal.infrastructure.storage.mysql.types.life_timeline import MySQLLifeEventRepo
     from kristal.infrastructure.storage.mysql.pipeline import (MySQLCursorRepo, MySQLDirtyRepo, MySQLLabelRepo,
                                                                MySQLMemoryRepo, MySQLObservationRepo, MySQLSegmentRepo)
+    from kristal.infrastructure.storage.mysql.types.social_graph import MySQLSocialGraphRepo
     return SimpleNamespace(observations=MySQLObservationRepo(db), segments=MySQLSegmentRepo(db),
                            labels=MySQLLabelRepo(db), cursors=MySQLCursorRepo(db), dirty=MySQLDirtyRepo(db),
-                           memories=MySQLMemoryRepo(db), life_events=MySQLLifeEventRepo(db))
+                           memories=MySQLMemoryRepo(db), life_events=MySQLLifeEventRepo(db),
+                           social_graph=MySQLSocialGraphRepo(db))
 
 
 def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None, debounce_seconds=None,
                     directory=None, assign_delay: float | None = None, event_debounce: float | None = None,
-                    story_debounce: float | None = None, repos=None, memory_types=None, extra_models=()):
+                    story_debounce: float | None = None, repos=None, memory_types=None, extra_models=(),
+                    social_delay: float | None = None):
     """生产链路（单测、本地联调）：去重、锁、计数都在进程内；queue 是 LocalTaskQueue。
     repos 不给时观察层、记忆层的仓储也在进程内；给了（sql_repos）就用数据库的。"""
     from kristal.infrastructure.memory.pipeline import (MemoryCounter, MemoryCursorRepo, MemoryDedup,
                                                            MemoryDirtyRepo, MemoryLabelRepo, MemoryLocker,
                                                            MemoryMemoryRepo, MemoryObservationRepo, MemorySegmentRepo)
 
-    from kristal.infrastructure.memory.life_events import MemoryLifeEventRepo
+    from kristal.infrastructure.memory.types.life_timeline import MemoryLifeEventRepo
+    from kristal.infrastructure.memory.types.social_graph import MemorySocialGraphRepo
 
     from .pipeline.runtime import PipelineRuntime
     from .pipeline.tasks import Dispatcher
@@ -159,13 +170,15 @@ def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None,
         segments = MemorySegmentRepo(observations, ctx.items)
         repos = SimpleNamespace(observations=observations, segments=segments, labels=MemoryLabelRepo(),
                                 cursors=MemoryCursorRepo(), dirty=MemoryDirtyRepo(),
-                                memories=MemoryMemoryRepo(segments, ctx.items), life_events=MemoryLifeEventRepo())
+                                memories=MemoryMemoryRepo(segments, ctx.items), life_events=MemoryLifeEventRepo(),
+                                social_graph=MemorySocialGraphRepo())
     profiles, models = default_registries(generator, segmentation, debounce_seconds, assign_delay, event_debounce,
-                                          story_debounce, memory_types, extra_models)
+                                          story_debounce, memory_types, extra_models, social_delay=social_delay)
     dispatcher = Dispatcher(queue, MemoryDedup(), MemoryLocker(), MemoryCounter())
     rt = PipelineRuntime(ctx, repos.observations, repos.segments, repos.labels, repos.cursors, repos.dirty,
                          repos.memories, dispatcher, clock, profiles, models, generator,
-                         directory or ctx.people, life_events=repos.life_events)
+                         directory or ctx.people, life_events=repos.life_events,
+                         social_graph=getattr(repos, "social_graph", None))
     from .graph.support import task_handlers
     rt.register_handlers(task_handlers(ctx))
     queue.bind(dispatcher.handle)
@@ -190,7 +203,7 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
         ctx.retrieval.vectors = SqlVectorIndex(db)
         repos = sql_repos(db)
         ctx.derived = [repos.memories, repos.dirty, repos.cursors, repos.labels, repos.segments, repos.observations,
-                       repos.life_events]
+                       repos.life_events, repos.social_graph]
     if recognition:
         memory_recognition(ctx, generator)
     from .graph.support import attach_profiles

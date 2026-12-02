@@ -8,13 +8,12 @@ from typing import Any, Sequence
 
 from ... import timeutil
 from ...access.labels import strictness
-from ...graph.directory import ME, PersonCodec, real_name, token
+from ...graph.directory import ME, PersonCodec, token
 from ...models import ItemRecord
 from ...ports import Generator
-from ..identities import IDENTIFY, guard
 from ..model import FILE_BLOCKS, ObservationState, RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, \
     Understanding, Unit
-from ..strategies import IdentityContext, IdentityResolver, IdentityVerdict, ObservationBuilder, SegmentationPolicy, \
+from ..strategies import ObservationBuilder, SegmentationPolicy, \
     SegmentRenderer, SegmentUnderstander, ThreadResolver, UnderstandContext
 from ..understanding import UNDERSTAND
 
@@ -234,46 +233,6 @@ class LlmUnderstander(SegmentUnderstander):
                        for t in out.get("topics") or [])
         return Understanding(codec.decode(out["title"]), codec.decode(out["summary"]), tuple(out["tags"]),
                              codec.decode(out.get("scene") or ""), topics, out.get("mood") or "")
-
-
-class LlmIdentityResolver(IdentityResolver):
-    """经 Generator 端口让模型按上下文认人（提示词 observation/identities.py）：这一段里身份没定的人，
-    是用户已经认识的哪一个、素材里怎么称呼他。模型只看短代号；已认识的人带名字和读音（转写里的名字常是同音错字）。
-    stage 由清洗规则包声明（observation.identify.<profile>）。"""
-
-    def __init__(self, generator: Generator, stage: str):
-        self.generator = generator
-        self.spec = replace(IDENTIFY, stage=stage)
-        self.stages = (stage,)
-
-    def resolve(self, seg: RenderedSegment, ctx: IdentityContext) -> list[IdentityVerdict]:
-        todo = [c for c in ctx.unresolved if c in seg.persons]
-        if not todo:
-            return []
-        codec = PersonCodec(seg.persons, seg.person_hints, {**ctx.persons, **{k.code: k for k in ctx.known}})
-        text = codec.encode(seg.text)
-        present = [codec.cards[ME].line(token(ME))]
-        for code in seg.persons:
-            if code == ME or codec.short(code) == ME:
-                continue
-            tok = token(codec.short(code))
-            if code in todo:
-                hint = real_name(seg.person_hints.get(code))
-                present.append(f"- {tok}：身份未知" + (f"；转写里标的名字：{hint}" if hint else ""))
-            else:
-                present.append(codec.cards[code].line(tok))
-        payload = {
-            "material": ctx.material, "progress": codec.encode(ctx.progress), "text": text,
-            "present": "\n".join(present), "unresolved": [codec.short(c) for c in todo],
-            "hints": {codec.short(c): n for c in todo if (n := real_name(seg.person_hints.get(c)))},
-            "known": "\n".join(k.line(token(codec.short(k.code))) for k in ctx.known),
-            "known_names": [{"code": codec.short(k.code), "names": [k.name, *k.aliases, *k.spoken_names]}
-                            for k in ctx.known],
-        }
-        out = self.generator.run(self.spec, payload, trace=ctx.trace)
-        verdicts = [IdentityVerdict(codec.long(r["who"]) or "", codec.long(r["same_as"]) if r["same_as"] else None,
-                                    r["name"], r["evidence"]) for r in out["persons"]]
-        return guard(verdicts, todo, [k.code for k in ctx.known], [c for c in seg.persons if c not in todo])
 
 
 class TieredSummaryBuilder(ObservationBuilder):

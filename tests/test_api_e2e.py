@@ -442,7 +442,7 @@ def test_optional_capabilities_are_off_by_default(tmp_path, monkeypatch):
     ctx = c.app.state.services.ctx
     assert ctx.recognition is None and ctx.person_interpretations is None and ctx.person_profiles is not None
     off = declared_stages(False, False)
-    assert not off & set(PERSON_STAGES) and not off & set(INTERPRET_STAGES) and "person.profile" in off
+    assert not off & set(PERSON_STAGES) and not off & set(INTERPRET_STAGES) and "person.profile.user" in off
     assert set(PERSON_STAGES) | set(INTERPRET_STAGES) <= declared_stages()
     r = c.post("/v1/person:identify", headers=REC, json={"modality": "voice", "subjects": [
         {"key": "spk1", "samples": [{"ref": {"blob_id": "blob_101"}, "range_ms": [0, 4500]}]}]})

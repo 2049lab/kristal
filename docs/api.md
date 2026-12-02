@@ -39,6 +39,9 @@
 | | [`POST /v1/memories/life_timeline:status`](#post-v1memorieslife_timelinestatus) | 生产状态：写好了没有、还会不会更新 | 令牌或 AK/SK（`memories:read`） | 必带 |
 | | [`POST /v1/memories/life_timeline/events:list`](#post-v1memorieslife_timelineeventslist) | 列出人生事件 | 令牌或 AK/SK（`memories:read`） | 必带 |
 | | [`POST /v1/memories/life_timeline/events:get`](#post-v1memorieslife_timelineeventsget) | 取人生事件：记录时间线、关系、叙事 | 令牌或 AK/SK（`memories:read`） | 必带 |
+| 社交图谱记忆 | [`POST /v1/memories/social_graph:list`](#post-v1memoriessocial_graphlist) | 按亲疏与活跃度列出角色社交记忆 | 令牌或 AK/SK（`memories:read`） | 必带 |
+| | [`POST /v1/memories/social_graph:get`](#post-v1memoriessocial_graphget) | 按人物代号或记忆 ID 批量取角色社交记忆 | 令牌或 AK/SK（`memories:read`） | 必带 |
+| | [`POST /v1/memories/social_graph:graph`](#post-v1memoriessocial_graphgraph) | 取以用户为中心的完整属性图（节点与关系边） | 令牌或 AK/SK（`memories:read`） | 必带 |
 | 人物 | [`POST /v1/person`](#post-v1person) | 注册人物（名字、描述、照片、声音） | 令牌或 AK/SK（`persons:write`） | 必带 |
 | | [`GET /v1/person/list`](#get-v1personlist) | 人物列表 | 令牌或 AK/SK（`persons:read`） | 必带 |
 | | [`GET /v1/person/graph`](#get-v1persongraph) | 人物图谱 | 令牌或 AK/SK（`persons:read`） | 必带 |
@@ -282,7 +285,7 @@ sequenceDiagram
 
 ### 0.9 社交图谱与订正
 
-> 服务不自己建人、不自己判断说话人是谁（[规则](concepts.md#83-人物从哪来只由外部建)）：人物由调用方注册、身份比对或用户订正时建，说话人身份由调用方在写入时给出。
+> 服务不自己建人、不自己判断说话人是谁（[规则](concepts.md#83-人物从哪来)）：人物由调用方注册、身份比对或用户订正时建，说话人身份由调用方在写入时给出。
 
 ```mermaid
 sequenceDiagram
@@ -804,8 +807,8 @@ signature = hex(hmac_sha256(SK, canonical))
 | 改密级 | 再次写入时带了不同的 `visibility`，以新值为准（`event` 也一样），`version` 不变；只改了密级时 `status` 为 `updated`。和 `set-visibility` 一样写一条 `items.set_visibility` 审计 |
 | 异步处理 | 写入成功只代表原文已保存；判定密级、进入观察层、构建记忆都是异步的，进度看 Item 的 `processing` 或[拉取变更](#get-v1changes) |
 | 音频 | 当前进入观察层的条件：`media_type: audio` 且带 `transcript`；说话人身份写在 `participants[].person_id` 或分段的 `sender.person_id`。其他数据照常保存，`processing.segmenting` 为 `skipped`（[规则](concepts.md#61-分层)） |
-| 说话人 | 服务只认调用方给的身份：`role: user` 是用户本人，`sender.person_id`（音频是 `participants[].person_id`）是这个人物。**其余的话不归属、不建人物**，成段时说话人统一写成“其他人”；`sender.id`、`sender.name` 只保存、不用来认人。只区分“本人 / 别人”时，别人的话写 `role: participant`、不带 `sender` 即可（[规则](concepts.md#83-人物从哪来只由外部建)） |
-| 说话人身份变了 | 同一个 `thread_id` 里同一个 `sender.id` 永远是同一个人，以时间线上最新的文件（比 `occurred_at`，同一时间再比写入先后）里声明的 `person_id` 为准，更早的文件声明的不生效：和之前声明的不一样时，服务把这条素材线里之前这个标签的句子回填成新身份并回刷叙事；显式 `null` 改回“其他人”；不带 `person_id` 沿用之前的身份。不需要另调接口（[规则](concepts.md#83-人物从哪来只由外部建)） |
+| 说话人 | 服务只认调用方给的身份：`role: user` 是用户本人，`sender.person_id`（音频是 `participants[].person_id`）是这个人物。**其余的话不归属、不建人物**，成段时说话人统一写成“其他人”；`sender.id`、`sender.name` 只保存、不用来认人。只区分“本人 / 别人”时，别人的话写 `role: participant`、不带 `sender` 即可（[规则](concepts.md#83-人物从哪来)） |
+| 说话人身份变了 | 同一个 `thread_id` 里同一个 `sender.id` 永远是同一个人，以时间线上最新的文件（比 `occurred_at`，同一时间再比写入先后）里声明的 `person_id` 为准，更早的文件声明的不生效：和之前声明的不一样时，服务把这条素材线里之前这个标签的句子回填成新身份并回刷叙事；显式 `null` 改回“其他人”；不带 `person_id` 沿用之前的身份。不需要另调接口（[规则](concepts.md#83-人物从哪来)） |
 | 切段范围 | 只在同一个 `thread_id` 里按时间切段；不同 `thread_id` 的原文即使时间上首尾相接也各自成段。同一次连续录音拆成的多条原文要带同一个 `thread_id`（[规则](concepts.md#62-观察层item--segment--observation)） |
 
 ### `POST /v1/items/{item_id}:set-visibility`
@@ -1234,7 +1237,7 @@ TimeRange 的两端都是时刻：必须带时区（`Z` 或 `±HH:MM`），不�
 
 社交图谱里的人物和关系（[规则](concepts.md#8-社交图谱以用户为中心的人物)），所有接口以 `/v1/person` 开头。用户本人可以用 `me` 代替 `person_id`。
 
-**服务只自动建用户本人**（和人机对话里的 agent）：其他人物都由调用方注册、身份比对或用户订正时建，服务不会从转写里自己建人（[规则](concepts.md#83-人物从哪来只由外部建)）。
+**服务只自动建用户本人**（和人机对话里的 agent）：其他人物都由调用方注册、身份比对或用户订正时建，服务不会从转写里自己建人（[规则](concepts.md#83-人物从哪来)）。
 
 **用户本人不用注册**：每个 `(账号域, user_id)` 第一次出现时，服务自动创建他的 `user` 人物（只有代号）。产品在引导页用 `PATCH /v1/person/me` 补名字、`POST /v1/person/me/samples` 补照片和声音即可，同一账号域的多个 app 补全的是同一条记录。
 
@@ -2008,6 +2011,51 @@ ASR 把每个说话人对上人物后，写转写时在 `sender.person_id` 里�
 关系的另一端读取方读不到时，这条关系不出现。
 
 **错误**：`event_ids` 为空或超过 20 个、取值不对、`cursor` 无效返回 400 `invalid_request`。
+
+### 9.5 社交图谱记忆
+
+社交图谱记忆（`social_graph`，[概念 §6.4.2](concepts.md#642-社交图谱记忆-social_graph)）的专属消费接口：对外屏蔽底层角色表、关系表与线索台账细节，按每个人物节点的上层记忆卡片（[SocialGraphData](data-model.md#socialgraphdata)）或完整有向属性图（[SocialGraphView](data-model.md#socialgraphview)）返回。权限遵循[配料表规则](concepts.md#65-记忆的权限配料表)：需要确认的记忆进 `withheld`，批准后凭票据取回。只读；用户手动订正人物属性、合并或删除人物走 [§8 人物](#8-人物) 接口，社交图谱记忆自动跟随更新。
+
+### `POST /v1/memories/social_graph:list`
+
+按活跃时间或亲疏层级分页列出用户的社交图谱人物记忆。**认证**：令牌或 AK/SK（`memories:read`），带用户。审计 `memories.social_graph.list`。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `tie_strengths` | `enum[]` | 否 | 过滤亲疏层级：`core` / `close` / `familiar` / `distant`，默认全部 |
+| `relation_query` | `string` | 否 | 按关系或名字模糊过滤（支持拼音模糊匹配，如搜“张三”“老板”） |
+| `time_range` | [TimeRange](#post-v1datadelete) | 否 | 人物线索时间范围和它有交集的 |
+| `order` | `enum` | 否 | `recent_desc`（默认，最近有互动的在前）/ `closeness_desc`（按亲疏与线索分量从高到低） |
+| `limit`、`cursor` | | 否 | 默认 20、最大 100 |
+| `include_segments` | `boolean` | 否 | 附上记忆引用的出处段，默认 `false` |
+| `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
+
+**响应**：`memories`（[Memory](data-model.md#memory)，`data` 为 [SocialGraphData](data-model.md#socialgraphdata)）、`segments`（`include_segments` 时）、`next_cursor`、`complete`、`withheld`。
+
+### `POST /v1/memories/social_graph:get`
+
+按人物代号或记忆 ID 批量读取角色社交记忆。**认证**同上。审计 `memories.social_graph.get`。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `person_ids` | `string[]` | 条件 | 人物代号，1–50 个（与 `memory_ids` 至少传一个）；被合并的人物自动解析到保留的人物 |
+| `memory_ids` | `string[]` | 条件 | 记忆 ID，1–50 个 |
+| `include_clues` | `boolean` | 否 | 是否在 `data.clues` 附上读取方有权访问的线索时间线明细，默认 `false` |
+| `include_segments` | `boolean` | 否 | 附上引用的出处段，默认 `false` |
+| `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
+
+**响应**：`memories`（[Memory](data-model.md#memory)）、`segments`（`include_segments` 时）、`complete`、`withheld`。
+
+### `POST /v1/memories/social_graph:graph`
+
+返回以用户本人 `me` 为中心的完整社交关系属性图 `{ nodes, edges }`（[SocialGraphView](data-model.md#socialgraphview)），供可视化星云图或 Agent 全局关系感知使用。**认证**同上。审计 `memories.social_graph.graph`。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `tie_strengths` | `enum[]` | 否 | 只保留指定亲疏层级的他人节点（及其关联边），默认全部 |
+| `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
+
+**响应**：`nodes`（`SocialNode[]`，首项固定为用户本人 `me`）、`edges`（`SocialEdge[]`，包含 `me → 他人` 及 `他人 ↔ 他人` 的有效关系边）、`complete`、`withheld`（记忆需要确认时，节点仅保留基础身份骨架，记忆概括与关系状态进 `withheld`，批准票据后完整返回）。
 
 ---
 

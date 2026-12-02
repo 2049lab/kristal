@@ -16,7 +16,7 @@ from kristal.domain.memory.base import RRF
 from kristal.domain.memory.model import Candidate, MemoryRecord, UserKey
 from kristal.domain.memory.recipes import resolve, validate_recipes
 from kristal.domain.memory.registry import MemoryModelRegistry
-from kristal.domain.memory.types.life_timeline import LifeTimelineModel, heat
+from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel, heat
 from kristal.domain.models import App, ItemRecord, PermissionRecord
 from kristal.domain.observation.kinds.audio import AudioUnits, audio_profile
 from kristal.domain.observation.kinds.common import GapDurationSegmentation, TieredSummaryBuilder, \
@@ -457,7 +457,7 @@ def test_life_timeline_day_lays_out_parallel_lines():
     """同一个 app 在手机和电脑上同时录音（两条素材线）+ 一条运动记录：先列素材线目录（是什么、来自哪里、怎么读），
     时间线里每段标明属于哪条线、和哪些段同时；同一条线前后相接的段不算同时。"""
     from dataclasses import replace as dc_replace
-    from kristal.domain.memory.types.life_timeline_prompts import STYLE_DAY
+    from kristal.domain.memory.types.life_timeline.prompts import STYLE_DAY
     seen = {}
 
     class Gen(MockGenerator):
@@ -485,7 +485,7 @@ def test_life_timeline_day_lays_out_parallel_lines():
 
 
 def test_life_timeline_prompt_parse_rejects_bad_output():
-    from kristal.domain.memory.types.life_timeline_prompts import DAY
+    from kristal.domain.memory.types.life_timeline.prompts import DAY
     payload = {"segments": [{"ref": "c1"}]}
     with pytest.raises(ValueError):
         DAY.parse({"title": "", "narrative": "x"}, payload)
@@ -592,7 +592,7 @@ def test_render_third_person_and_aliases():
 
 def test_narrative_style_is_left_to_the_prompt():
     """文风（名词清单、单章序章的长短和引语、主角写法）只由提示词约束，解析时不硬性打回（第 4 版）。"""
-    from kristal.domain.memory.types.life_timeline_prompts import DAY, YEAR
+    from kristal.domain.memory.types.life_timeline.prompts import DAY, YEAR
     seg = {"ref": "c1", "time": "10:00", "material": "m", "title": "t", "summary": "s"}
     assert DAY.parse({"title": "t", "narrative": "罗梭把接口一页页过：鉴权、换票、文件上传、记忆写入。", "weights": {}},
                      {"segments": [seg]})["narrative"]
@@ -601,8 +601,8 @@ def test_narrative_style_is_left_to_the_prompt():
 
 def test_style_choice_is_validated_and_clamped():
     """立意：写法只能选清单里的；主旨、话题、故事线、段落计划不能缺；定制化要求规整到上限。要素不再必填。"""
-    from kristal.domain.memory.types.life_timeline_prompts import STYLE_DAY
-    from kristal.domain.memory.types.life_timeline_styles import STYLE_BY_ID, STYLES
+    from kristal.domain.memory.types.life_timeline.prompts import STYLE_DAY
+    from kristal.domain.memory.types.life_timeline.styles import STYLE_BY_ID, STYLES
     payload = {"segments": [{"ref": "c1"}, {"ref": "c2"}]}
     assert "talk" in STYLE_BY_ID
     ok = {"template": "talk",
@@ -623,7 +623,7 @@ def test_style_choice_is_validated_and_clamped():
 
 
 def test_review_pass_edit_rewrite():
-    from kristal.domain.memory.types.life_timeline_prompts import REVISE, apply_review
+    from kristal.domain.memory.types.life_timeline.prompts import REVISE, apply_review
     text = "{{me}}开了会。会上定了先上线。他很高兴。"
     p = {"draft": {"title": "t", "narrative": text}}
     edit = REVISE.parse({"decision": "edit", "scores": {"重心": 4, "语言": 2},
@@ -648,7 +648,7 @@ def test_codec_maps_short_names():
 
 def test_rollup_keeps_people_from_child_cast():
     """月、年的人物表要有下级配角速写里的人：否则模型照着写的代号会被当成输入里没有的人，变成“某人”。"""
-    from kristal.domain.memory.types.life_timeline_prompts import MONTH
+    from kristal.domain.memory.types.life_timeline.prompts import MONTH
 
     class Gen:
         def __init__(self):
@@ -685,8 +685,8 @@ def test_heat_is_comparable_between_days_months_years():
 # ---------------- 人生叙事的检索规划与切块 ----------------
 
 def test_life_timeline_plan_parse_and_periods():
-    from kristal.domain.memory.types.life_timeline import paragraphs, units_of_periods
-    from kristal.domain.memory.types.life_timeline_plan import parse_plan
+    from kristal.domain.memory.types.life_timeline.model import paragraphs, units_of_periods
+    from kristal.domain.memory.types.life_timeline.plan import parse_plan
     payload = {"today": "2026-11-12 星期四"}
     out = parse_plan({"periods": ["2026-11", "2026-11-08", "2026-12-01", "2026-13", "bad", "2026-11"],
                       "keywords": ["老朋友", "", "海边", "老朋友"], "levels": ["day", "week"]}, payload)
@@ -722,7 +722,7 @@ def test_life_timeline_chunk_numbers_stable_across_renderers():
     from datetime import datetime, timezone
     from kristal.domain.access.labels import Label
     from kristal.domain.memory.model import MemoryRecord
-    from kristal.domain.memory.types.life_timeline import paragraphs
+    from kristal.domain.memory.types.life_timeline.model import paragraphs
     t = datetime(2026, 11, 10, tzinfo=timezone.utc)
     body = "\n".join(["{{p_1}} 说话了。" * 4, "海边那天，{{p_1}} 和 {{me}} 聊起面包店。" * 3, "{{p_1}}" * 300])
     rec = MemoryRecord("mem_1", "d", "u", "life_timeline", "day:2026-11-10", "day", body,

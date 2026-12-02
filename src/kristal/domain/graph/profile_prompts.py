@@ -179,28 +179,25 @@ def _mock(p: dict[str, Any]) -> dict[str, Any]:
 
 
 @lru_cache(maxsize=64)
-def spec_for(is_user: bool, guide: str = "", sections: tuple[tuple[str, str], ...] = ()) -> PromptSpec:
-    """is_user：本人没有“和用户之间”，用强模型的阶段。guide：供料的记忆类型写的“这种材料怎么读”，没有材料时为空。
+def spec_for(is_user: bool = True, guide: str = "", sections: tuple[tuple[str, str], ...] = ()) -> PromptSpec:
+    """用户本人（me）的深度心理画像提示词。guide：供料的记忆类型写的“这种材料怎么读”，没有材料时为空。
     sections：供料的记忆类型声明、由模型写的节 ((键, 写法), ...)，接在基础部分的字段后面。"""
-    dims = dims_for("user" if is_user else "human")
+    dims = dims_for("user")
     fields = "\n ".join([(_MBTI_FIELD if d.type == MBTI else f'"{d.key}": 50,  // {d.guide}' if d.type == SCORE
                            else f'"{d.key}": "{d.guide}",') for d in dims]
                         + [f'"{k}": "{g}",' for k, g in sections])
     system = SYSTEM.replace("<<FIELDS>>", fields).replace(
         "<<GUIDE>>", f"\n【这次的材料怎么读】\n{guide.strip()}\n" if guide.strip() else "")
-    # 输出格式那一行（“【输出】只输出一个 JSON 对象…”）前面：本人画像加称呼规则；MBTI 说明本人、配角都有，
-    # 配角画像另加一句“判断的是这个配角”（MBTI 规则是按本人写的，措辞不动）
     i = system.rfind("\n", 0, system.rfind("只输出一个 JSON 对象")) + 1
-    mbti = (_MBTI_RULES + ("" if is_user else _MBTI_OTHERS) + "\n\n") if any(d.type == MBTI for d in dims) else ""
-    system = system[:i] + (_ME_RULE + "\n\n" if is_user else "") + mbti + system[i:]
-    return PromptSpec(name="person.profile" + (".user" if is_user else ""),
-                      stage="person.profile.user" if is_user else "person.profile", system=system,
+    mbti = (_MBTI_RULES + "\n\n") if any(d.type == MBTI for d in dims) else ""
+    system = system[:i] + _ME_RULE + "\n\n" + mbti + system[i:]
+    return PromptSpec(name="person.profile.user", stage="person.profile.user", system=system,
                       render=_render, parse=_parse, mock=_mock, temperature=0.5,
                       max_tokens=16000)
 
 
 # 本人画像里怎么称呼本人：上面的写法说明里用“他”指这一页的主人，模型会跟着在输出里写“他”；读取时 {{me}} 换成“你”或名字，
-# “他”不换，读出来就是“你……他……”。配角的画像代号显示成名字，“他”指的是同一个人，不受影响
+# “他”不换，读出来就是“你……他……”
 _ME_RULE = """[对主人公的称呼: {{me}}]
 这个是用户本人的人物快照和画像, 为了保证画像中指代称呼的一致性, 凡是设计到用户指代的部分, 均用{{me}}这个固定template来表示({{me}}会在后续根据情况被统一渲染为第一人称、第二人称或用户本名, 因此这里保持统一的template输出即可)
 e.g. {{me}}善于直面难题、没有架子, 同时{{me}}对目标有偏执的追求并愿意付诸行动 ✓; {{me}}善于直面难题、没有架子, 同时[他]对目标有偏执的追求并愿意付诸行动 ✖️
@@ -219,16 +216,7 @@ mbti人格类型判断规范:
 5. 评估依据中用{{me}}代指用户
 十六种类型(mtbi名称 → 标志性指代, 分组：特点):
 """ + "\n".join(f"- {t} {n}（{mbti_group(t)}）：{d}" for t, (n, d) in MBTI_TYPES.items())
-_MBTI_OTHERS = """
-这里是对用户身边人物的mtbi人格类型判定: 用户身边的角色(配角)的mtbi人格类型需要从用户的生活素材中:
-1. 根据他和用户共同的经历, 他的言行、参与的事件与在其中的表现逐个维度的对他的人格画像进行判断, 判断依据是从过往的真实事件中蒸馏透析得到的他的内核, 不能流于表面
-2. 人格归属和识别不能流于表面, 例如E/I 指的是精力从哪来、注意力朝外还是朝内，并不等于说话多少, 工作时说话多的不一定是 E，安静的也不一定是 I
-3. 每个维度要在不同的日子、不同的场合看到一致的表现才算得出判断。四个维度必须都判断得出来，有一个判断不了，mbti 就给空串; 禁止一叶障目, 当角色的行为在一段时间内都呈现出相当的人格同质化时, 根据这段时间内的重要素材、证据来判断其人格
-4. 上一版已经判断过的维度，只有出现明确的反面证据或有足够的依据和自信再改，防止mtbi人格反复横跳。
-5. 当素材或信息量不足以进行mtbi人格判定时, 输出空串即可
-6. 评估依据中用角色名或他的代号(如 {{P1}})来指代角色
-"""
 _MBTI_FIELD = ('"mbti": {"EI": {"pick": "E 或 I", "why": "依据"}, "SN": {"pick": "S 或 N", "why": "依据"}, '
                '"TF": {"pick": "T 或 F", "why": "依据"}, "JP": {"pick": "J 或 P", "why": "依据"}},  // 四个维度都判断得出来才写，否则给 ""')
 
-STAGES = ("person.profile", "person.profile.user")
+STAGES = ("person.profile.user",)

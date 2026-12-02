@@ -13,10 +13,10 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Sequence
 
-from ... import timeutil
-from ...graph.directory import PersonCodec
-from ...models import EventCategory, EventLinkKind, EventNature, EventOutcome, EventStatus, LinkStatus, LooseReason
-from ...observation.model import Segment
+from .... import timeutil
+from ....graph.directory import PersonCodec
+from ....models import EventCategory, EventLinkKind, EventNature, EventOutcome, EventStatus, LinkStatus, LooseReason
+from ....observation.model import Segment
 
 CONSUMER = "life_timeline.assign"      # 归事件消费 revision 日志的游标名（mem_consumer_cursors.consumer）
 EVENT_PREFIX, STORY_PREFIX = "event:", "story:"

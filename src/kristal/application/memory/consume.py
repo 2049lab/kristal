@@ -39,8 +39,9 @@ class ConsumeRevisions(TaskHandler):
         if not changes:
             step("1 读变化", f"{mt} 的游标 {cursor} 之后没有新的段变化，结束", memory_type=mt, cursor=cursor)
             return
-        # 只看这种记忆读的素材（model.sources）；不读的段变化直接跳过，游标照样推进
+        # 只看这种记忆读的素材（model.sources）；作废事件（REMOVE）也交给后续任务做清理，其余不读的变化直接跳过
         relevant = [c for c in changes if model.consumes(c.kind, c.subtype, c.owner_app_id)]
+        has_remove = any(c.op == c.REMOVE for c in changes)
         units: dict[str, int] = {}
         newest: dict[str, datetime] = {}  # 每个单元里最新的段变化：决定它的 T4 走哪条车道
         for c in relevant:
@@ -64,8 +65,13 @@ class ConsumeRevisions(TaskHandler):
             step("3 投递生成", f"单元 {unit} 投递 T4（{lane} 车道，防抖 {model.debounce(unit):.0f} 秒）", unit=unit, lane=lane,
                  delay_seconds=model.debounce(unit), revision=units[unit])
             rt.submit_build(d, u, mt, unit, lane, task.trace, delay=model.debounce(unit))
-        if relevant:  # 记忆类型声明的后续任务（人生叙事：归事件），延迟投递、按用户去重
+        if relevant or has_remove:  # 记忆类型声明的后续任务（归事件、提取社交线索），延迟投递、按用户去重
             for name, delay in model.followups.items():
                 rt.submit_followup(name, d, u, task.lane, task.trace, delay)
+        else:
+            # 本批变化全都不属于该记忆类型的消费范围且无段作废：原子 CAS 同步推进追齐的后续游标；若后续任务正在后台跑则补投一次空扫追平
+            for name, delay in model.followups.items():
+                if not rt.cursors.advance(d, u, name, cursor, new):
+                    rt.submit_followup(name, d, u, task.lane, task.trace, delay)
         if len(changes) >= BATCH:
             rt.submit_consume(d, u, task.lane, task.trace, memory_types=[mt])

@@ -18,11 +18,10 @@ from kristal.domain.graph.reassign import apply_attributions
 from kristal.domain.graph.repositories import SegmentPerson
 from kristal.domain.models import ItemRecord, Stage, StageStatus
 from kristal.domain.observation.kinds.common import describe_material
-from kristal.domain.observation.model import RenderedSegment, Segment, SegmentDraft, TailState, Unit, UnitRef
+from kristal.domain.observation.model import Segment, SegmentDraft, TailState, Unit, UnitRef
 from kristal.domain.observation.repositories import CommitBatch, ItemProgress
-from kristal.domain.observation.profiles import ObservationProfile
-from kristal.domain.observation.strategies import IdentityContext, UnderstandContext
-from kristal.domain.ports import RateLimited, Task
+from kristal.domain.observation.strategies import UnderstandContext
+from kristal.domain.ports import Task
 from kristal.infrastructure.telemetry.logs import step
 
 from .tasks import TaskHandler, TaskName
@@ -147,8 +146,6 @@ class SegmentObservation(TaskHandler):
             progress = profile.builder.context_for(state, r.label.visibility)
             step("6 渲染", f"第 {n}/{len(drafts)} 段渲染完成：{timeutil.iso(r.start)} ~ {timeutil.iso(r.end)}，"
                  f"{len(r.entries)} 条，{len(r.text)} 字", draft=dr, rendered=r, material=material, progress=progress)
-            if profile.identities is not None:   # 先认人、再理解：理解这一段时人物表里已经是认出来的人
-                self._identify(profile, r, material, progress, d, u, task.trace)
             und = profile.understander.understand(r, UnderstandContext(
                 material, progress, rt.persons(d, u, r.persons), task.trace))
             key = dr.key(oid)
@@ -210,27 +207,6 @@ class SegmentObservation(TaskHandler):
             wait = profile.segmentation.wake_after(plan.tail, TailState(obs.last_arrival_at), now)
             step("8 下游", f"尾部还有 {len(plan.tail)} 个单元：{wait:.0f} 秒后再来看能不能闭合", wait_seconds=wait)
             rt.submit_segment(d, u, oid, task.lane, task.trace, delay=wait)
-
-    def _identify(self, profile: ObservationProfile, r: RenderedSegment, material: str, progress: str, d: str, u: str,
-                  trace: str) -> None:
-        """段内认人（清洗规则包配了才做）：这一段里身份没定的人交给规则包的策略按上下文判断，
-        人物服务照办（起名，或并进已认识的人）。没有身份没定的人就不调模型。
-        认人是锦上添花：模型失败、落库出错都不影响这一段照常生成（被限速除外，整张任务晚点重来）。"""
-        people = self.rt.ctx.people
-        try:
-            todo = people.unresolved(d, u, r.persons)
-            if not todo:
-                return
-            verdicts = profile.identities.resolve(r, IdentityContext(
-                material, progress, self.rt.persons(d, u, r.persons), tuple(people.known_people(d, u, r.persons)),
-                tuple(todo), trace))
-            done = people.apply_identities(d, u, verdicts, [c for c in r.persons if c not in todo], trace)
-            step("6 段内认人", f"{len(todo)} 个身份没定的人，模型给出 {len(verdicts)} 个判断，落地 {done}", unresolved=todo,
-                 verdicts=verdicts, applied=done)
-        except RateLimited:
-            raise
-        except Exception as e:  # noqa: BLE001
-            step("6 段内认人", "认人失败，这一段照常生成", _level="WARNING", _exc=True, error=f"{type(e).__name__}: {e}")
 
     def on_poison(self, task: Task, error: BaseException) -> None:
         """反复失败的素材线：这条线上还在进行中的原文标记失败，对外可见（processing.segmenting = failed）。"""

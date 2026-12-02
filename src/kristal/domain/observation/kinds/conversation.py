@@ -83,8 +83,7 @@ class MessageUnits(UnitExtractor):
 
 
 def transcript_profile(generator: Generator, segmentation: GapDurationSegmentation | None = None) -> ObservationProfile:
-    """转写线的清洗规则包：除了展开方式，其余和语音线相同（同一套切段初值）。
-    不配段内认人（identities）：服务不自己判断说话人是谁；策略实现还在 common.LlmIdentityResolver。"""
+    """转写线的清洗规则包：除了展开方式，其余和语音线相同（同一套切段初值）。"""
     return ObservationProfile(
         name="transcript", selector="conversation/transcript.*", threads=ItemThread(), units=MessageUnits(),
         segmentation=segmentation or GapDurationSegmentation(), renderer=TimelineRenderer(merge_speaker=True),

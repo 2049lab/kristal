@@ -323,7 +323,7 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     pkg = c.call("POST", "/v1/context:query", token=ctoken, body={"time_range": week})
     data = j(pkg)
     r.check(f, "按记忆类型分组，没有内容也返回空组", pkg.status_code == 200 and data["recipe"] == "default"
-            and [x["memory_type"] for x in data["sections"]] == ["life_timeline"], str(data)[:200])
+            and [x["memory_type"] for x in data["sections"]] == ["life_timeline", "social_graph"], str(data)[:200])
     r.check(f, "不认识的组合规则 400", c.call("POST", "/v1/context:query", token=ctoken,
                                          body={"recipe": "nope"}).status_code == 400)
     r.check(f, "time_range 倒置 400", c.call("POST", "/v1/context:query", token=ctoken, body={
@@ -370,6 +370,21 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
             "memory_ids": [mems[0]["memory_id"]]}))["memories"]] == [mems[0]["memory_id"]])
         r.check(f, ":status 已生成的是 ready", j(lt("status", {"periods": [mems[0]["data"]["period"]]}))
                 ["units"][0]["state"] == "ready")
+
+    f = "社交图谱记忆接口"
+    sg = lambda m, body: c.call("POST", f"/v1/memories/social_graph:{m}", token=ctoken, body=body)  # noqa: E731
+    sg_page = sg("list", {"limit": 5})
+    r.check(f, ":list 200、带 next_cursor 和 withheld", sg_page.status_code == 200
+            and {"memories", "next_cursor", "complete", "withheld"} <= set(j(sg_page)), str(j(sg_page))[:200])
+    r.check(f, ":list 坏游标 400", sg("list", {"cursor": "bad"}).status_code == 400)
+    r.check(f, ":get 缺参数 400", sg("get", {}).status_code == 400)
+    sg_got = sg("get", {"person_ids": ["p_3"], "include_clues": True})
+    r.check(f, ":get 按人物代号取 200", sg_got.status_code == 200 and isinstance(j(sg_got)["memories"], list))
+    sg_graph = sg("graph", {})
+    r.check(f, ":graph 返回以本人为中心的属性图 {nodes, edges}", sg_graph.status_code == 200
+            and j(sg_graph)["nodes"][0]["is_user"] is True and isinstance(j(sg_graph)["edges"], list),
+            str(j(sg_graph))[:200])
+
     f = "身份比对接口"
     ident = c.call("POST", "/v1/person:identify", token=ctoken, body={"modality": "voice", "subjects": [
         {"key": "spk1", "samples": [{"ref": {"blob_id": bl["blob_id"]}, "range_ms": [0, 4500]}]}]})

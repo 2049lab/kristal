@@ -10,7 +10,7 @@ import re
 from datetime import date
 from typing import Any
 
-from ...ports import PromptSpec
+from ....ports import PromptSpec
 
 MAX_PERIODS = 20     # 【初值】
 MAX_KEYWORDS = 5     # 【初值】

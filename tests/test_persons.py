@@ -88,7 +88,7 @@ def test_appearance_voice_and_profile_dimensions(svc):
     me = p.patch(AS, "me", PersonPatchRequest(profile={"core": "工作第三年，在上海租房"}))
     assert me["profile"]["core"]["value"] == "工作第三年，在上海租房"
     with pytest.raises(DomainError):
-        p.patch(AS, "me", PersonPatchRequest(profile={"with_user": "x"}))  # “和用户之间”不适用于本人
+        p.patch(AS, pid, PersonPatchRequest(profile={"relating": "x"}))  # “关系模式”只适用于本人
     # 清空外貌
     assert "appearance" not in p.patch(AS, pid, PersonPatchRequest(appearance=None))
 
@@ -1029,87 +1029,6 @@ def _called(name: str, ext: str = "call-1", s3=None):
     """用户点了名，s3 接的话；s3 默认没有身份。"""
     return recording(ext, segs=[(0, 4500, "s2", f"{name}，帮我看下这个。"), (5000, 9500, "s3", "好，发我一下。")],
                      participants=[{"id": "s2", "role": "user"}, {"id": "s3", **({"person_id": s3} if s3 else {})}])
-
-
-def _with_identities(s, gen):
-    from dataclasses import replace
-    from kristal.domain.observation.kinds.common import LlmIdentityResolver
-    reg = s.ctx.pipeline.profiles
-    reg._profiles["audio"] = replace(reg.get("audio"),
-                                     identities=LlmIdentityResolver(gen, "observation.identify.audio"))
-
-
-def _speaker(s, item_id: str, start_ms: int):
-    attrs = s.ctx.people.repo.attributions_of_items("demo", "u_alice", [item_id])
-    a = next(a for a in attrs if a.role == "speaker" and a.locator["time_ms"][0] == start_ms)
-    return a, s.ctx.people.lookup("demo", "u_alice", [a.person_id])[a.person_id]
-
-
-def test_unknown_speaker_gets_named_from_context(env):
-    """“格兰，帮我看下这个”之后接话的未知说话人：起名格兰，直接当成确定的（叙事里显示名字），来源仍是服务推断。"""
-    s, clock, queue, gen = env
-    _with_identities(s, gen)
-    iid = s.items.write_batch(REC, ItemsBatchRequest(items=[_called("格兰", s3=stranger(s))]))["results"][0]["item_id"]
-    queue.run_until_idle()
-    _, p = _speaker(s, iid, 5000)
-    assert (p.name, p.source, p.confirmed) == ("格兰", "inferred", True)
-    idf = [x for n, x in gen.payloads if n == "observation.identify"]
-    assert len(idf) == 1 and "身份未知" in idf[0]["present"] and "p_" not in idf[0]["text"]
-    und = [x for n, x in gen.payloads if n == "observation.understand"][-1]
-    assert "名字/称呼：格兰" in und["persons"], "先认人再理解：理解这一段时人物表里已经有名字"
-    # 人都认识的段不调认人的模型
-    s.items.write_batch(REC, ItemsBatchRequest(items=[recording("known-1", at=START + timedelta(hours=3), participants=[
-        {"id": "s1", "person_id": "p_3"}, {"id": "s2", "role": "user"}, {"id": "s3", "person_id": "p_4"}])]))
-    queue.run_until_idle()
-    assert len([1 for n, _ in gen.payloads if n == "observation.identify"]) == 1
-
-
-def test_unknown_speaker_merges_into_known_person_by_pronunciation(env):
-    """转写把“格兰”写成了“葛兰”：读音对得上用户已认识的格兰，未知说话人并进他。用户起的名字、别名不动；
-    归属不标成用户订正（之后带着声音比对结果重写转写仍然以它为准）。"""
-    s, clock, queue, gen = env
-    _with_identities(s, gen)
-    gelan = s.persons.create(AS, PersonCreateRequest(name="格兰", aliases=["老格"]))["person"]["person_id"]
-    iid = s.items.write_batch(REC, ItemsBatchRequest(items=[_called("葛兰", s3=stranger(s))]))["results"][0]["item_id"]
-    queue.run_until_idle()
-    a, p = _speaker(s, iid, 5000)
-    assert p.person_id == gelan and a.person_id != gelan and a.source == "imported"
-    assert (p.name, p.aliases, p.spoken_names) == ("格兰", ["老格"], [])
-    known = [x for n, x in gen.payloads if n == "observation.identify"][0]["known"]
-    assert "格兰" in known and "读音 gelan" in known and "也写作 老格" in known
-    seg = next(x for x in _segs(s) if a.person_id in x.persons)
-    assert s.ctx.people.cards("demo", "u_alice", seg.persons)[a.person_id].name == "格兰"
-
-
-def test_identity_guards_and_user_names_are_kept(svc):
-    """模型的判断照办，只挡物理上不成立的；用户指定的名字不改，听到的新叫法只追加。"""
-    from kristal.domain.observation.identities import guard
-    from kristal.domain.observation.strategies import IdentityVerdict as V
-    todo, known, present = ["a", "b", "c"], ["k1", "k2"], ["p_here"]
-    out = guard([V("a", "k1", "格兰"), V("a", "k2", "别的"), V("x", "k1", "外人"), V("b", "p_here", None),
-                 V("c", "zzz", "说话人3")], todo, known, present)
-    assert out == [V("a", "k1", "格兰")], "一人一个结论；不在待判断里的、判给在场的人、泛称都不认"
-    assert guard([V("a", "k1", None), V("b", "k1", None)], todo, known, present) == [], "一个身份不给两个说话人"
-    assert guard([V("a", None, "格兰"), V("b", None, "葛兰")], todo, known, present) == [], "同一个名字（读音相同）也一样"
-    assert len(guard([V("a", None, "格兰"), V("b", None, "王五")], todo, known, present)) == 2
-    people = svc.ctx.people
-    unknown = stranger(svc, "p_stranger_1")
-    # 判成已认识的张三（用户建的），听到的称呼是“老张”：并进去，名字不动，新叫法追加到 spoken_names
-    assert people.apply_identities("demo", "u_alice", [V(unknown, "p_3", "老张")], []) == 1
-    zhang = people.repo.get_many("demo", "u_alice", ["p_3"])["p_3"]
-    assert zhang.name == "张三" and "老张" in zhang.spoken_names and "老张" not in zhang.aliases
-    assert people.lookup("demo", "u_alice", [unknown])[unknown].person_id == "p_3"
-    # 确认过但没有名字的人（用户只给了描述）：只补名字，不合并、来源不变；有了名字之后不再改
-    anon = svc.persons.create(AS, PersonCreateRequest(description="楼下面馆的老板"))["person"]["person_id"]
-    assert people.unresolved("demo", "u_alice", [anon, "p_3"]) == [anon]
-    assert people.apply_identities("demo", "u_alice", [V(anon, "p_4", "老周")], []) == 1
-    got = people.repo.get_many("demo", "u_alice", [anon])[anon]
-    assert (got.name, got.source, got.merged_into) == ("老周", "user", None)
-    assert people.apply_identities("demo", "u_alice", [V(anon, None, "老李")], []) == 0
-    # 已经确认过的人、本人、在场的人：都不动
-    assert people.apply_identities("demo", "u_alice", [V("p_3", "p_4", "李四"), V("p_1", None, "别名")], []) == 0
-    other = stranger(svc, "p_stranger_2")
-    assert people.apply_identities("demo", "u_alice", [V(other, "p_3", None)], ["p_3"]) == 0, "张三已经在这一段里"
 
 
 def test_speakers_without_identity_are_others_and_nobody_is_created(env):
