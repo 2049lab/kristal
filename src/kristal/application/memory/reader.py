@@ -64,16 +64,27 @@ class RepoMemoryReader:
     def life_events(self) -> Any:
         return self.rt.life_events
 
+    def social_graph(self) -> Any:
+        return self.rt.social_graph
+
+    def peer_relations(self, key: UserKey, person_id: str) -> list[dict[str, Any]]:
+        return self.rt.ctx.people.peer_relations_of(key.account_domain, key.user_id, person_id)
+
     def labels(self, key: UserKey) -> dict:
         return self.rt.labels.all_of(key.account_domain, key.user_id)
 
     def segment_changes(self, key: UserKey, after_revision: int, limit: int) -> list:
         return self.rt.segments.log_after(key.account_domain, key.user_id, after_revision, limit)
 
-    def assign_lag(self, key: UserKey) -> tuple[int, int]:
-        from kristal.domain.memory.types.life_timeline_events import CONSUMER
-        d, u = key.account_domain, key.user_id
-        return self.rt.cursors.get(d, u, CONSUMER), self.rt.segments.latest_revision(d, u)
+    def consumer_cursor(self, key: UserKey, consumer: str) -> int:
+        return self.rt.cursors.get(key.account_domain, key.user_id, consumer)
+
+    def active_consumers(self) -> frozenset[str]:
+        names: set[str] = set()
+        for m in self.rt.models:
+            names.add(m.memory_type)
+            names.update(m.followups.keys())
+        return frozenset(names)
 
     def open_threads(self, key: UserKey, day: date, consumes=None) -> int:
         return open_on_day(self.rt.observations.open_of_user(key.account_domain, key.user_id), day, consumes)

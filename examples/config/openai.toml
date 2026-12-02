@@ -17,8 +17,11 @@ model = "gpt-4o"
 default = { model = "main" }
 "life_timeline.write" = { model = "writer" }
 "life_timeline.revise" = { model = "writer" }
+"social_graph.write" = { model = "writer" }
+"person.profile.user" = { model = "writer" }
 # 读取时的规划要快速失败：超时短、不重试
 "life_timeline.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
+"social_graph.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
 
 [embedding]
 base_url = "https://api.openai.com/v1"
@@ -26,7 +29,12 @@ api_key_env = "OPENAI_API_KEY"
 model = "text-embedding-3-small"
 dimensions = 1536
 
-# 记忆类型的路由（docs/concepts.md §6.3）：不写时全部启用、按各类型的默认消费范围。
+# 记忆类型的路由（docs/concepts.md §6.3）：不写时内置的 life_timeline 与 social_graph 默认均启用。
+# 完整的全量基建 + 全阶段配置模板见仓库根目录 kristal.toml.template。
 # [memory_types.life_timeline]
 # enabled = true
-# sources = ["conversation/transcript.*", "media/recording.*", "conversation/chat.*"]
+# sources = ["conversation/transcript.*", "media/recording.*"]
+#
+# [memory_types.social_graph]
+# enabled = true
+# sources = ["conversation/*", "media/recording.*"]

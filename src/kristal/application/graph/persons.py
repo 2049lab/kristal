@@ -326,6 +326,7 @@ class PersonAppService:
         self.repo.delete_samples(domain, user, [s.sample_id for s in samples])
         self.repo.delete_relations(domain, user, [r.relation_id for r in rels])
         self.repo.delete_interpretations(domain, user, p.person_id)   # 解读是对这个人说的话，人删了就不留
+        self.people.notify_person_deleted(domain, user, p.person_id, tracing.trace_id())
         step("删除人物", f"{p.person_id} 标记删除，删掉样本 {len(samples)} 个、关系 {len(rels)} 条（事实和归属保留，读取时显示“某人”）",
              person=p, samples=samples, relations=rels)
         self._emit(domain, user, {"type": "person.deleted", "person_id": p.person_id})

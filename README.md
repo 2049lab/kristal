@@ -104,7 +104,8 @@ attachments. Other kinds are stored and traceable but not yet turned into memori
 `k.add(messages, user_id=..., subtype="chat.im")`.
 
 **Memory types.** A memory type turns segments into memories. Kristal ships `life_timeline` (narratives of the user's
-days, months and years) and can plug in open-source memory frameworks as memory types; storage and retrieval are theirs,
+days, months and years) and `social_graph` (user-centered interpersonal relationship graph and character memories), and
+can plug in open-source memory frameworks as memory types; storage and retrieval are theirs,
 while authorization, tracing, audit and erasure stay Kristal's
 ([docs/internals/external-memory.md](docs/internals/external-memory.md)). The first adapter is mem0:
 
@@ -141,8 +142,9 @@ Kristal uses whatever infrastructure you configure and falls back to defaults fo
 ## Configuration
 
 Settings resolve in this order: constructor arguments → `KRISTAL_*` environment variables (and `.env`) →
-`kristal.toml` (current directory or `KRISTAL_CONFIG`) → defaults. See [.env.template](.env.template) for all
-settings. Model routing (`[models.*]`, `[stages]`, `[embedding]`, `[rerank]`) lives in `kristal.toml`.
+`kristal.toml` (current directory or `KRISTAL_CONFIG`) → defaults. See [kristal.toml.template](kristal.toml.template)
+and [.env.template](.env.template) for all settings and stage-level model routing (`[models.*]`, `[stages]`,
+`[embedding]`, `[rerank]`).
 
 ## License
 

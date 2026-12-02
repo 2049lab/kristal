@@ -23,7 +23,7 @@ from kristal.domain.graph.interpretation.registry import PIECES, STAGES
 from kristal.domain.graph.repositories import ProfileSnapshot
 from kristal.domain.memory.base import InterpretationMaterial, ProfileSubject
 from kristal.domain.memory.model import UserKey
-from kristal.domain.memory.types.life_timeline_events import LifeEvent, LooseTopic
+from kristal.domain.memory.types.life_timeline.events import LifeEvent, LooseTopic
 from kristal.domain.models import EventCategory, EventNature, EventStatus, LooseReason
 from kristal.domain.ports import GenerationError
 
@@ -291,7 +291,7 @@ def test_unchanged_material_writes_nothing_and_failures_retry_only_the_failed_pi
 # ---------------------------------------------------------------- 人生叙事的供料
 
 def test_life_timeline_supplies_views_only_for_the_user():
-    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel
     m = object.__new__(LifeTimelineModel)
     topics = [LooseTopic("s1", 0, "demo", "u_alice", date(2026, 11, 3), "钱要慢慢攒，不能赌", "me", LooseReason.OPINION, created_ms=1),
               LooseTopic("s2", 0, "demo", "u_alice", date(2026, 11, 4), "他觉得创业太累", "others", LooseReason.OPINION, created_ms=2),
@@ -307,7 +307,7 @@ def test_life_timeline_supplies_views_only_for_the_user():
 
 
 def test_life_timeline_juncture_cards_need_a_turn_or_an_outcome():
-    from kristal.domain.memory.types.life_timeline import LifeTimelineModel
+    from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel
     m = object.__new__(LifeTimelineModel)
     ms = int(datetime(2026, 9, 1, tzinfo=timezone.utc).timestamp() * 1000)
     quit_job = LifeEvent("e1", "demo", "u_alice", "辞职去做交易", EventNature.PURSUIT, EventCategory.WORK, EventStatus.ENDED,

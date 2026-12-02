@@ -18,7 +18,7 @@ from .controllers.access import authorization, tokens
 from .controllers.capture import blobs, items
 from .controllers.graph import identity, persons
 from .controllers.memory import context
-from .controllers.memory.types import life_timeline
+from .controllers.memory.types import life_timeline, social_graph
 from .controllers.platform import admin, config, observe
 
 
@@ -37,7 +37,9 @@ TAGS = [{"name": n, "description": d} for n, d in [
     ("令牌", "后端用 AK/SK 换短期令牌给客户端"), ("文件", "申请上传 → PUT 到对象存储 → 通知完成；或登记已有对象"),
     ("写入", "批量写入、改密级、重新处理、用 external_id 换 item_id"), ("溯源", "按记忆的出处读原文"),
     ("删除", "进入观察层的原文（证据）不能删"), ("上下文包", "通用入口：按组合规则跨记忆类型组装上下文"),
-    ("人生叙事", "人生叙事的专属接口：按时间和层级列出、逐级下钻、生产状态"), ("授权", "票据、数据目录、权限设置"),
+    ("人生叙事", "人生叙事的专属接口：按时间和层级列出、逐级下钻、生产状态"),
+    ("社交图谱记忆", "社交图谱记忆的专属接口：按亲疏与活跃度列出角色记忆、按人物或 ID 读取、属性图视图"),
+    ("授权", "票据、数据目录、权限设置"),
     ("配置", "app 列表、Profile、类型、origin"), ("人物", "社交图谱：人物、样本、关系、订正归属；用户本人用 me"),
     ("观测", "变更流、审计"), ("管理", "平台用：X-Admin-Token"), ("文件存储", "没配 S3 时文件内容的上传、下载地址"),
     ("运维", "健康检查")]]
@@ -79,8 +81,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.router.on_shutdown.append(langfuse.shutdown)
     middleware.install(app, base)
     # identity 要在 persons 之前：它的固定路径会被 /v1/person/{person_id} 吃掉
-    for module in (tokens, blobs, items, context, life_timeline, identity, persons, authorization, config, observe,
-                   admin):
+    for module in (tokens, blobs, items, context, life_timeline, social_graph, identity, persons, authorization, config,
+                   observe, admin):
         app.include_router(module.router, prefix=base)
     app.include_router(blobs.oss, prefix=base)
 

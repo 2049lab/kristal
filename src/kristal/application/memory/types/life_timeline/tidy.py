@@ -9,8 +9,8 @@ from __future__ import annotations
 import time
 
 from kristal.domain.graph.directory import PersonCodec
-from kristal.domain.memory.types.life_timeline_event_prompts import TIDY
-from kristal.domain.memory.types.life_timeline_events import (
+from kristal.domain.memory.types.life_timeline.event_prompts import TIDY
+from kristal.domain.memory.types.life_timeline.events import (
     TIDY_MAX_EVENTS, TIDY_MAX_LOOSE, EventEntry, EventLink, LifeEvent, LooseTopic, TidyChanges, add_link, apply_link_op,
     apply_status, dormant_due,
     event_unit, from_ms, importance, link_key, may_demote, merge_entries, ms, refresh, relink, rule_demote)

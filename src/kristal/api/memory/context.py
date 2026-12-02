@@ -11,7 +11,7 @@ from pydantic import Field, field_validator
 
 from ..common import Access, Caller, Model, Out, TimeRange
 
-MemoryTypeName = Literal["life_timeline"]
+MemoryTypeName = Literal["life_timeline", "social_graph"]
 
 
 class ConversationTurn(Model):
@@ -21,7 +21,7 @@ class ConversationTurn(Model):
 
 class ContextQueryRequest(Model):
     recipe: str | None = None
-    memory_types: list[MemoryTypeName] | None = None
+    memory_types: list[str] | None = None
     time_range: TimeRange | None = None
     query: str | None = Field(None, max_length=2000)
     conversation: list[ConversationTurn] | None = Field(None, max_length=20,
@@ -52,7 +52,7 @@ class MemorySource(Out):
 
 class MemoryOut(Out):
     memory_id: str
-    memory_type: MemoryTypeName
+    memory_type: str
     version: int
     content: str
     content_template: str
@@ -69,7 +69,7 @@ class MemoryOut(Out):
 
 
 class ContextSection(Out):
-    memory_type: MemoryTypeName
+    memory_type: str
     memories: list[MemoryOut]
     complete: bool
 

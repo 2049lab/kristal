@@ -41,7 +41,6 @@ class ProfileDimension:
     label: str           # 中文名（给模型、文档看）
     guide: str           # 写什么
     user_only: bool = False      # 只有用户本人有
-    others_only: bool = False    # 用户本人没有（如“和用户之间”）
     max_items: int = 6           # list 维度最多几条
     max_chars: int = 4000        # 存储的硬上限：上层是给人读的，不限字数，这里只防失控的输出
 
@@ -65,8 +64,6 @@ PROFILE_DIMENSIONS: tuple[ProfileDimension, ...] = (
     ProfileDimension("tension", TEXT, "张力", "写他的矛盾和冲突, 他内心深处的冲突和挣扎。写他想要什么但又害怕什么。他的目标、野心, 他期望自己成为一个什么样的人 走在什么样的道路上, 现实和愿望之间的矛盾与冲突。不用说明证据或依据来源 只说结果和结论, 按照画像书写手法, 基于材料的事实进行理解和蒸馏, 不要基于零碎的事件和细节进行强行声明 要进行理解、推测和升华"),
     ProfileDimension("relating", TEXT, "关系模式", "写他在人际交往和生活中是什么样的人。例如参照依恋理论: 他在人际交往中习惯靠近还是保持距离, 需要的时候会不会开口求助, 发生冲突时是针尖对麦芒还是回避, 关系僵化时是冷战还是主动缓和... 按照画像书写手法, 基于材料的事实进行理解和蒸馏, 禁止浮于表面, 不要基于零碎的事件和细节进行强行声明 要进行理解、推测和升华, 素材不足无法判断时输出空串即可", user_only=True),
     ProfileDimension("arc", TEXT, "人物弧光", "写他的变化、闪光点和人物弧光, 如果没有保持空串即可。不用说明证据或依据来源 只说结果和结论, 按照画像书写手法, 基于材料的事实进行理解和蒸馏, 不要基于零碎的事件和细节进行强行声明 要进行理解、推测和升华"),
-    ProfileDimension("with_user", TEXT, "人物和主角的关系", "写他在和{{me}}的这段关系里是什么位置, 他如何看待{{me}}, 如何理解和{{me}}的关系, 如何和{{me}}相处, 有什么共同的目标、愿景; 有什么冲突、矛盾...",
-                     others_only=True),
     ProfileDimension("mbti", MBTI, "MBTI 人格类型", "根据用户的人生经历和人生事件、言行推测得到的他的人格类型(见[MBTI 人格类型])", max_chars=600),
 )
 BY_KEY: dict[str, ProfileDimension] = {d.key: d for d in PROFILE_DIMENSIONS}
@@ -83,12 +80,12 @@ def section_key(memory_type: str, key: str) -> str:
 def is_section(key: str) -> bool:
     """不是基础项、不是信号和 _meta 的，就是记忆类型的节。"""
     return key not in BY_KEY and key not in ("signs", META)
-SOURCES = ("user", "imported", "inferred")
+SOURCES = ("user", "imported", "memory", "inferred")
 
 
 def dims_for(person_type: str) -> list[ProfileDimension]:
     is_user = person_type == "user"
-    return [d for d in PROFILE_DIMENSIONS if not (d.user_only and not is_user) and not (d.others_only and is_user)]
+    return [d for d in PROFILE_DIMENSIONS if not (d.user_only and not is_user)]
 
 
 _SENTENCE_END = re.compile(r"[。！？；](?:[”’」』）)])?")

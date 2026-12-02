@@ -349,33 +349,35 @@ def _declared():
 
 
 def test_declared_stages_are_known():
-    from kristal.domain.memory.types.life_timeline_prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
+    from kristal.domain.memory.types.life_timeline.prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
     from kristal.application.container import default_registries
     from kristal.infrastructure.llm.mock import MockGenerator
     # 段内认人的两个阶段（observation.identify.*）不再声明：规则包不配这个策略了
     assert _declared() == {"observation.understand.audio", "observation.understand.transcript",
                            "observation.understand.chat", "observation.understand.agent_session", "life_timeline.style",
                            "life_timeline.write", "life_timeline.revise", "life_timeline.plan", "life_timeline.assign",
-                           "life_timeline.event", "life_timeline.story", "life_timeline.tidy"}
+                           "life_timeline.event", "life_timeline.story", "life_timeline.tidy",
+                           "social_graph.extract", "social_graph.write", "social_graph.tidy", "social_graph.plan"}
     models = default_registries(MockGenerator())[1]
     assert {s.stage for s in (STYLE_DAY, STYLE_YEAR, DAY, MONTH, REVISE)} <= models.stages()  # 用到的阶段都声明了
 
 
-@pytest.mark.parametrize("name", ["openai", "deepseek", "gemini", "qwen", "ollama"])
+@pytest.mark.parametrize("name", ["openai", "deepseek", "gemini", "qwen", "ollama", "template"])
 def test_example_configs_cover_every_declared_stage(name, monkeypatch):
-    """examples/config/ 的每份示例都能加载，覆盖代码声明的全部阶段（default 兜底），向量配置也合法。"""
+    """kristal.toml.template 与 examples/config/ 的每份示例都能加载，覆盖代码声明的全部阶段，向量与记忆类型配置也合法。"""
     from kristal.starter.config import Settings
-    from kristal.starter.runtime import Plan, build_generator, build_retrieval
+    from kristal.starter.runtime import Plan, build_generator, build_retrieval, memory_type_overrides
     from kristal.infrastructure.clients.connections import Infra
-    path = ROOT / "examples" / "config" / f"{name}.toml"
+    path = ROOT / "kristal.toml.template" if name == "template" else ROOT / "examples" / "config" / f"{name}.toml"
     monkeypatch.setenv("KRISTAL_CONFIG", str(path))
     monkeypatch.delenv("KRISTAL_LLM_PROVIDER")   # conftest 设的 mock 会盖过文件
     for k in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY", "JINA_API_KEY", "GEMINI_API_KEY", "DASHSCOPE_API_KEY", "OLLAMA_API_KEY"):
         monkeypatch.setenv(k, "k")
     s = Settings(_env_file=None)
     assert s.llm_provider == "config"  # 主配置文件的顶层键就是 Settings 的字段
-    g = build_generator(s, _declared() | {"person.profile"})
-    assert g.stage("person.profile") is not None and g.stage("life_timeline.write") is not None
+    memory_type_overrides(s)
+    g = build_generator(s, _declared() | {"person.profile.user"})
+    assert g.stage("person.profile.user") is not None and g.stage("social_graph.write") is not None
     r = build_retrieval(Plan("memory", "off", "memory"), s, Infra(), g)
     assert r.embedder is not None and r.embedder.dim > 0
 

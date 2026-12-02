@@ -24,7 +24,7 @@ KristalError = DomainError
 # 库调用时的默认节奏：调用方通常一次交给一整段对话，不必等长录音那样的静默期【初值】
 LIBRARY_DEFAULTS = dict(pipeline_silence_seconds=2, pipeline_debounce_seconds=1, pipeline_assign_delay_seconds=2,
                         pipeline_event_debounce_seconds=2, pipeline_story_debounce_seconds=30,
-                        pipeline_profile_delay_seconds=2, mock_data_dir=None)
+                        pipeline_social_delay_seconds=1, pipeline_profile_delay_seconds=2, mock_data_dir=None)
 
 
 def _req(cls, **values: Any):
@@ -41,13 +41,14 @@ def _req(cls, **values: Any):
 
 
 _AGENT_ROLES = ("assistant", "system", "tool")
-_ESSENTIAL = {"item.process", "observation.segment", "memory.consume", "memory.index", "life_timeline.assign"}
+_ESSENTIAL = {"item.process", "observation.segment", "memory.consume", "memory.index",
+              "life_timeline.assign", "social_graph.extract"}
 
 
 def _essential(task) -> bool:
-    """flush 默认等的任务：到写进去的内容能被读到为止（当天的叙事写好、外部记忆框架同步完）。"""
-    if task.name == "memory.build":   # 日叙事（day:）、外部记忆框架的命名空间同步（ns:）
-        return str(task.args.get("unit", "")).startswith(("day:", "ns:"))
+    """flush 默认等的任务：到写进去的内容能被读到为止（当天的叙事写好、社交图谱记忆写好、外部记忆框架同步完）。"""
+    if task.name == "memory.build":
+        return str(task.args.get("unit", "")).startswith(("day:", "ns:", "person:"))
     return task.name in _ESSENTIAL
 
 
@@ -196,13 +197,33 @@ class Kristal:
                    include_segments=include_segments or None)
         return self.services.life_timeline.list(self._caller(user_id, _app), req)
 
+    def social_graph(self, user_id: str, *, tie_strengths: list[str] | None = None,
+                     _app: str | None = None) -> dict[str, Any]:
+        """社交图谱记忆的属性图视图 {nodes, edges}（docs/api.md §9.5）。"""
+        from kristal.api.memory.types.social_graph import SocialGraphViewRequest
+        req = _req(SocialGraphViewRequest, tie_strengths=tie_strengths)
+        return self.services.social_graph.graph(self._caller(user_id, _app), req)
+
+    def social_memories(self, user_id: str, *, tie_strengths: list[str] | None = None,
+                        relation_query: str | None = None, limit: int | None = None, cursor: str | None = None,
+                        include_segments: bool = False, _app: str | None = None) -> dict[str, Any]:
+        """社交图谱角色记忆列表（docs/api.md §9.5）。"""
+        from kristal.api.memory.types.social_graph import SocialGraphListRequest
+        req = _req(SocialGraphListRequest, tie_strengths=tie_strengths, relation_query=relation_query, limit=limit,
+                   cursor=cursor, include_segments=include_segments or None)
+        return self.services.social_graph.list(self._caller(user_id, _app), req)
+
     def trace(self, user_id: str, memory_id: str, _app: str | None = None) -> dict[str, Any]:
-        """溯源：一条记忆 → 它的段 → 段的原文。"""
+        """溯源：任意记忆类型的 memory_id → 它的段 → 段的原文。"""
         from kristal.api.capture.items import ItemsGetRequest
         from kristal.api.memory.types.life_timeline import LifeTimelineGetRequest
+        from kristal.api.memory.types.social_graph import SocialGraphGetRequest
         caller = self._caller(user_id, _app)
         got = self.services.life_timeline.get(caller, _req(LifeTimelineGetRequest, memory_ids=[memory_id],
-                                                                include_segments=True))
+                                                           include_segments=True))
+        if not got.get("memories") and not got.get("withheld"):
+            got = self.services.social_graph.get(caller, _req(SocialGraphGetRequest, memory_ids=[memory_id],
+                                                              include_segments=True))
         ids = sorted({i["item_id"] for m in got.get("memories", []) for s in m.get("sources", [])
                       for i in s.get("items", [])})
         items = self.services.items.get_many(caller, ItemsGetRequest(item_ids=ids))["items"] if ids else []
@@ -262,6 +283,12 @@ class _AppView:
 
     def memories(self, *a: Any, **kw: Any) -> dict[str, Any]:
         return self._k.memories(*a, _app=self.app_id, **kw)
+
+    def social_graph(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.social_graph(*a, _app=self.app_id, **kw)
+
+    def social_memories(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.social_memories(*a, _app=self.app_id, **kw)
 
     def trace(self, *a: Any, **kw: Any) -> dict[str, Any]:
         return self._k.trace(*a, _app=self.app_id, **kw)

@@ -137,6 +137,7 @@ class Settings(BaseSettings):
     pipeline_assign_delay_seconds: float | None = None
     pipeline_event_debounce_seconds: float | None = None
     pipeline_story_debounce_seconds: float | None = None
+    pipeline_social_delay_seconds: float | None = None
     pipeline_bulk_after_hours: float = 24    # 车道分界：最新内容的发生时间距今超过它走批量车道，否则走实时车道【初值】
     pipeline_profile_delay_seconds: float = 600      # 日叙事写完多久再补写画像（同一天多次重写只写一次）【初值】
     pipeline_interpret_delay_seconds: float = 1800   # 画像写成多久再写解读（期间画像的多次更新只解读一次）【初值】

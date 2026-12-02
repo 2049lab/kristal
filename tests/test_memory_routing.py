@@ -40,8 +40,9 @@ def test_deployment_level_overrides_sources_and_can_disable():
     assert not m.consumes("conversation", "transcript.meeting")
     with pytest.raises(ValueError, match="不认识"):
         _models({"nope": {"enabled": True}})
+    assert _models({"life_timeline": {"enabled": False}}).types() == ["social_graph"]
     with pytest.raises(ValueError, match="至少启用一种"):
-        _models({"life_timeline": {"enabled": False}})
+        _models({"life_timeline": {"enabled": False}, "social_graph": {"enabled": False}})
 
 
 def test_settings_read_memory_types_from_toml_and_reject_bad_ones(tmp_path):

@@ -55,6 +55,24 @@ class MemoryType(StrEnum):
     """记忆类型（concepts §6.3）。加一种记忆 = 加一个成员 + 注册一个 MemoryModel。"""
 
     LIFE_TIMELINE = "life_timeline"
+    SOCIAL_GRAPH = "social_graph"
+
+
+class TieStrength(StrEnum):
+    """社交图谱记忆的关系亲疏层级（data-model SocialGraphData）。"""
+
+    CORE = "core"
+    CLOSE = "close"
+    FAMILIAR = "familiar"
+    DISTANT = "distant"
+
+
+class ClueMode(StrEnum):
+    """社交图谱线索的来源方式（internals/social-graph.md）。"""
+
+    DIRECT = "direct"
+    TOGETHER = "together"
+    MENTIONED = "mentioned"
 
 
 class LifeLevel(StrEnum):

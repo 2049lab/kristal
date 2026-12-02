@@ -7,7 +7,7 @@ import threading
 from datetime import date
 from typing import Any, Sequence
 
-from kristal.domain.memory.types.life_timeline_events import (EventEntry, EventLink, LifeChapterLink, LifeEvent,
+from kristal.domain.memory.types.life_timeline.events import (EventEntry, EventLink, LifeChapterLink, LifeEvent,
                                                                  LooseTopic, TidyChanges)
 
 

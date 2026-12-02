@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 PERSON_TYPES = ("user", "human", "agent")
-SOURCES = ("user", "imported", "inferred")
+SOURCES = ("user", "imported", "memory", "inferred")
 MODALITIES = ("voice", "face", "body")
 ROLES = ("speaker", "mentioned", "present")
 SAMPLE_KINDS = ("anchor", "observed")
@@ -29,8 +29,8 @@ ANONYMOUS = "某人"
 
 
 def confirmed(source: str, confidence: float | None) -> bool:
-    """来源是用户或调用方提供，或推断置信度够高，才算身份已确认、可以显示名字。"""
-    return source in ("user", "imported") or (confidence or 0) >= HIGH_CONFIDENCE
+    """来源是用户、调用方或社交图谱记忆提取，或推断置信度够高，才算身份已确认、可以显示名字。"""
+    return source in ("user", "imported", "memory") or (confidence or 0) >= HIGH_CONFIDENCE
 
 
 def stable_id(prefix: str, *parts: str) -> str:

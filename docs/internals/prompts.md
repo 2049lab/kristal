@@ -1,8 +1,8 @@
 # 提示词：方法论和写法
 
 管服务里全部模型提示词的共同原则、每份提示词背后的方法论、怎么写才没有 AI 味。代码：
-`domain/observation/understanding.py`（段的理解）、`domain/memory/types/life_timeline_event_prompts.py`（归事件、事件梗概、事件叙事、整理）、
-`domain/memory/types/life_timeline_prompts.py` + `life_timeline_styles.py`（日、月、年叙事的立意、落笔、修正）、
+`domain/observation/understanding.py`（段的理解）、`domain/memory/types/life_timeline/event_prompts.py`（归事件、事件梗概、事件叙事、整理）、
+`domain/memory/types/life_timeline/prompts.py` + `styles.py`（日、月、年叙事的立意、落笔、修正）、`domain/memory/types/social_graph/prompts.py`（社交图谱提取、记忆卡生成、整理、规划）、
 `domain/graph/profile_prompts.py`（人生快照）、`domain/writing.py`（共用的写作规则）、`life_timeline_plan.py`（读取时的检索规划）。
 
 **改提示词的规矩**：措辞改动要附评测结果（[AGENTS.md §4.1](../../AGENTS.md)）；格式和协议的修正（输出结构、字段名、枚举、代号的花括号）可以直接改，改完核对块引用和“第几条”是否还对得上、JSON 输出示例是否合法、字段名和枚举是否和解析代码一致。写给人读的环节（叙事落笔和修正、事件梗概和事件叙事、画像）建议用写作更好的模型（[llm.md §2.3](llm.md#23-示例配置)）。

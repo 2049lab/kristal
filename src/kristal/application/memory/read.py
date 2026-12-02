@@ -121,6 +121,9 @@ class RepoMemoryQuery:
         """规划用的人物表：有名字的人和本人，带人物内核。"""
         return self.ctx.people.roster(key.account_domain, key.user_id)
 
+    def person_edges(self, key: UserKey) -> list[tuple[str, str, str]]:
+        return self.ctx.people.relation_edges(key.account_domain, key.user_id)
+
     def plan(self, spec, payload: dict[str, Any], trace: str) -> dict[str, Any] | None:
         r = self.retrieval
         if r is None or r.generator is None:

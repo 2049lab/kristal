@@ -1,0 +1,296 @@
+"""社交线索提取任务 `social_graph.extract`（internals/social-graph.md）：消费 revision 日志，识别人物、消歧对齐并记入线索台账。
+
+由 T3 消费完日志后延迟投递（MemoryModel.followups，按用户去重）；同一用户串行（锁 sg-extract:{域}:{用户}，整理共用此锁）；进耗时池。
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime
+
+from kristal.domain import timeutil
+from kristal.domain.graph.directory import ME, PersonCodec, token
+from kristal.domain.graph.persons import PersonRecord, to_template
+from kristal.domain.graph.phonetic import spoken_hint
+from kristal.domain.memory.types.social_graph.clues import (
+    CONSUMER,
+    MAX_BATCH_SEGMENTS,
+    SocialClue,
+    clean_call_name,
+    match_existing_person,
+    meets_three_elements,
+    person_unit,
+    tidy_due,
+)
+from kristal.domain.memory.types.social_graph.prompts import EXTRACT
+from kristal.domain.models import ClueMode, Lane, MemoryType, Pool
+from kristal.domain.observation.model import Segment, SegmentChange
+from kristal.domain.ports import Task
+from kristal.infrastructure.telemetry.logs import step
+
+from ....pipeline.tasks import TaskHandler, TaskName
+
+LOG_BATCH = 500
+MAX_ROSTER_FOR_EXTRACT = 60
+SEG_TEXT_LIMIT = 4000
+MT = MemoryType.SOCIAL_GRAPH
+
+
+def _ms(dt: datetime) -> int:
+    return int(dt.timestamp() * 1000)
+
+
+def _is_typed_source(segs: list[Segment]) -> bool:
+    """文字对话（chat / agent.session）里的人名拼写通常比语音转写更准确。"""
+    return any(s.kind == "conversation" and not s.subtype.startswith("transcript.") for s in segs)
+
+
+class ExtractSocialGraph(TaskHandler):
+    name = TaskName.SOCIAL_EXTRACT
+    pool = Pool.HEAVY
+
+    def __init__(self, rt):
+        self.rt = rt
+
+    def lock_key(self, task: Task) -> str | None:
+        a = task.args
+        return f"sg-extract:{a['account_domain']}:{a['user_id']}"
+
+    def run(self, task: Task) -> None:
+        rt = self.rt
+        d, u = task.args["account_domain"], task.args["user_id"]
+        model, repo = rt.models.get(MT), rt.social_graph
+        if model is None or repo is None:
+            step("1 读变化", "社交图谱记忆未启用或无仓储，结束", registered=model is not None, repo=repo is not None)
+            return
+        cursor = rt.cursors.get(d, u, CONSUMER)
+        changes = rt.segments.log_after(d, u, cursor, LOG_BATCH)
+        if not changes:
+            step("1 读变化", f"游标 {cursor} 之后没有新的段变化，结束", cursor=cursor)
+            return
+        state = repo.state(d, u)
+        taken: list[SegmentChange] = []
+        adds = 0
+        for c in changes:
+            if c.op == SegmentChange.ADD and model.consumes(c.kind, c.subtype, c.owner_app_id):
+                if c.revision > state.extracted_rev and adds >= MAX_BATCH_SEGMENTS:
+                    break
+                if c.revision > state.extracted_rev:
+                    adds += 1
+            taken.append(c)
+        more = len(taken) < len(changes) or len(changes) >= LOG_BATCH
+        new_rev = taken[-1].revision
+
+        fresh_changes = [c for c in taken if c.revision > state.extracted_rev]
+        removed = list(dict.fromkeys(c.segment_id for c in fresh_changes if c.op == SegmentChange.REMOVE))
+        add_ids = list(dict.fromkeys(c.segment_id for c in fresh_changes
+                                     if c.op == SegmentChange.ADD and model.consumes(c.kind, c.subtype, c.owner_app_id)))
+        segs = sorted((s for s in rt.segments.get_many(d, u, add_ids) if not s.superseded),
+                      key=lambda s: (s.start_at, s.segment_id)) if add_ids else []
+
+        now_ms = _ms(rt.clock.now())
+        removed_clues = repo.clues_of_segments(d, u, removed) if removed else []
+        affected_pids: set[str] = {c.person_id for c in removed_clues}
+
+        upserts: list[SocialClue] = []
+        created_count = 0
+        if segs:
+            upserts, touched_by_add, created_count = self._extract(d, u, segs, now_ms, task.trace)
+            affected_pids |= touched_by_add
+
+        if fresh_changes:
+            repo.apply_extract(d, u, removed, upserts, new_rev, now_ms)
+
+        # 段作废后若某个 source=memory 的角色已无任何有效线索，自动软删除该角色
+        retracted: list[str] = []
+        if removed_clues:
+            for pid in sorted({c.person_id for c in removed_clues}):
+                if not repo.clues_of(d, u, [pid]):
+                    if rt.ctx.people.retract_orphan_memory_person(d, u, pid):
+                        retracted.append(pid)
+
+        rt.cursors.advance(d, u, CONSUMER, cursor, new_rev)
+
+        units = {person_unit(pid): new_rev for pid in affected_pids}
+        if units:
+            rt.dirty.mark(d, u, MT, units)
+            for unit in units:
+                rt.submit_build(d, u, MT, unit, task.lane, task.trace, delay=model.debounce(unit))
+
+        step("4 完成", f"游标 {cursor} → {new_rev}：新段 {len(segs)} 段提取线索 {len(upserts)} 条（新建角色 {created_count} 个），"
+             f"作废 {len(removed)} 段（撤回孤立角色 {retracted}），标脏 {len(units)} 个人物单元",
+             cursor_to=new_rev, upserts=len(upserts), created=created_count, retracted=retracted,
+             dirty_units=sorted(units), more=more)
+
+        if more:
+            rt.submit_followup(self.name, d, u, task.lane, task.trace, 0)
+            return
+        cur_state = repo.state(d, u)
+        if tidy_due(cur_state.tidied_ms, now_ms, repo.count_clues_since(d, u, cur_state.tidied_ms)):
+            rt.submit_followup(TaskName.SOCIAL_TIDY, d, u, Lane.BULK, task.trace)
+
+    def _extract(self, d: str, u: str, segs: list[Segment], now_ms: int,
+                 trace: str) -> tuple[list[SocialClue], set[str], int]:
+        people = self.rt.ctx.people
+        humans = sorted(people.visible_humans(d, u), key=lambda p: -(p.last_seen_ms or 0))[:MAX_ROSTER_FOR_EXTRACT]
+        me = people.ensure_me(d, u)
+        seg_codes = [c for s in segs for c in s.persons if c and c != ME]
+        all_codes = list(dict.fromkeys([ME, *[p.person_id for p in humans], *seg_codes]))
+        cards = people.cards(d, u, all_codes)
+        # 给已知人物附上拼音提示，方便模型做同音错字对齐
+        by_id = {p.person_id: p for p in humans}
+        for cid, card in list(cards.items()):
+            p = by_id.get(cid)
+            if p and p.name:
+                cards[cid] = replace(card, spoken=spoken_hint(p.name, [*p.aliases, *p.spoken_names]))
+        codec = PersonCodec(all_codes, directory=cards)
+
+        roster_lines = []
+        roster_items = []
+        for p in humans:
+            sh = codec.short(p.person_id)
+            card = cards.get(p.person_id)
+            if card:
+                roster_lines.append(card.line(token(sh)))
+            roster_items.append({
+                "short": sh, "person_id": p.person_id, "name": p.name,
+                "aliases": list(p.aliases), "spoken_names": list(p.spoken_names),
+                "relation": p.relation_to_user, "description": p.description,
+            })
+
+        seg_by_ref = {f"s{i}": s for i, s in enumerate(segs, 1)}
+        seg_payload = []
+        for ref, s in seg_by_ref.items():
+            day = (s.local_day or timeutil.local_day(s.start_at, s.utc_offset)).isoformat()
+            tm = f"{timeutil.hms(s.start_at, s.utc_offset)[:5]}–{timeutil.hms(s.end_at, s.utc_offset)[:5]}"
+            topics = [str(t.get("what") or "") for t in (s.understanding or {}).get("topics") or [] if t.get("what")]
+            txt = s.text or ""
+            if len(txt) > SEG_TEXT_LIMIT:
+                txt = txt[:SEG_TEXT_LIMIT] + "\n……"
+            seg_payload.append({
+                "ref": ref, "day": day, "time": tm, "material": self.rt.material_of(None, s),
+                "title": codec.encode(s.title), "summary": codec.encode(s.summary),
+                "topics": [codec.encode(x) for x in topics], "text": codec.encode(txt),
+            })
+
+        out = self.rt.generator.run(EXTRACT, {
+            "roster_text": "\n".join(roster_lines),
+            "roster_items": roster_items,
+            "segments": seg_payload,
+        }, trace=trace)
+
+        typed = _is_typed_source(segs)
+        current_humans = list(people.visible_humans(d, u))
+        resolved_actors: list[tuple[dict, PersonRecord]] = []
+        actor_by_key: dict[str, PersonRecord] = {}
+        actor_by_name: dict[str, PersonRecord] = {}
+        created_count = 0
+
+        for act in out["actors"]:
+            target_short = act["target"]
+            matched: PersonRecord | None = None
+            if target_short != "new":
+                long_id = codec.long(target_short)
+                if long_id and long_id != ME:
+                    got = people.lookup(d, u, [long_id]).get(long_id)
+                    if got is not None and got.visible and got.person_type == "human":
+                        matched = got
+            if matched is None:
+                matched = match_existing_person(act["name"], act["relation_to_user"], None, current_humans)
+
+            cleaned_name = clean_call_name(act["name"])
+            if matched is not None:
+                person = people.upsert_memory_person(
+                    d, u, person_id=matched.person_id, name=cleaned_name,
+                    relation_to_user=act["relation_to_user"], identity=act["identity"],
+                    aliases=act["aliases"], heard_names=act["heard_names"],
+                    prefer_new_name=typed and bool(cleaned_name),
+                )
+            elif meets_three_elements(cleaned_name, act["relation_to_user"], act["identity"]):
+                before_ids = {p.person_id for p in current_humans}
+                person = people.upsert_memory_person(
+                    d, u, person_id=None, name=cleaned_name,
+                    relation_to_user=act["relation_to_user"], identity=act["identity"],
+                    aliases=act["aliases"], heard_names=act["heard_names"],
+                )
+                if person.person_id not in before_ids:
+                    current_humans.append(person)
+                    created_count += 1
+            else:
+                step("3 准入跳过", f"角色候选不满足三要素准入且未对上已有角色，跳过：{act.get('name')} / {act.get('relation_to_user')}",
+                     candidate=act)
+                continue
+
+            resolved_actors.append((act, person))
+            actor_by_key[act["key"]] = person
+            if person.name:
+                actor_by_name[person.name] = person
+            if cleaned_name:
+                actor_by_name[cleaned_name] = person
+
+        all_known_persons = [me, *current_humans]
+        clues_by_pair: dict[tuple[str, str], SocialClue] = {}
+        touched_pids: set[str] = set()
+
+        for act, person in resolved_actors:
+            touched_pids.add(person.person_id)
+            for c in act["clues"]:
+                seg = seg_by_ref[c["seg"]]
+                day = seg.local_day or timeutil.local_day(seg.start_at, seg.utc_offset)
+                summary = codec.decode(c["summary"])
+                summary = summary.replace(f"{{{{NEW_{act['key']}}}}}", "{{" + person.person_id + "}}")
+                summary = to_template(summary, all_known_persons)
+
+                co_ids = []
+                for sc in c["co_persons"]:
+                    lid = codec.long(sc) or (actor_by_key[sc].person_id if sc in actor_by_key else None)
+                    if lid and lid not in (ME, person.person_id):
+                        co_ids.append(lid)
+
+                peer_rels = []
+                for pr in c["peer_relations"]:
+                    other_raw = pr["other"].removeprefix("{{").removesuffix("}}").strip()
+                    other_id = codec.long(other_raw)
+                    if not other_id and other_raw in actor_by_key:
+                        other_id = actor_by_key[other_raw].person_id
+                    if not other_id and other_raw in actor_by_name:
+                        other_id = actor_by_name[other_raw].person_id
+                    if other_id and other_id not in (ME, person.person_id):
+                        people.put_memory_relation(d, u, person.person_id, other_id, pr["type"], pr["description"] or None)
+                        peer_rels.append({"to_person_id": other_id, "type": pr["type"], "description": pr["description"]})
+
+                if c["attributes"].get("appearance") and not person.appearance:
+                    people.upsert_memory_person(d, u, person_id=person.person_id, name=None,
+                                                relation_to_user=None, identity=None)
+
+                clue = SocialClue(
+                    segment_id=seg.segment_id,
+                    person_id=person.person_id,
+                    account_domain=d,
+                    user_id=u,
+                    local_day=day,
+                    start_ms=int(seg.start_at.timestamp() * 1000),
+                    mode=ClueMode(c["mode"]),
+                    summary=summary,
+                    detail={
+                        "attributes": c["attributes"],
+                        "relation_signal": codec.decode(c["relation_signal"]),
+                        "quotes": c["quotes"],
+                        "co_persons": list(dict.fromkeys(co_ids)),
+                        "peer_relations": peer_rels,
+                    },
+                    weight=c["weight"],
+                    milestone=c["milestone"],
+                    label_id=seg.label_id,
+                    created_ms=now_ms,
+                )
+                key = (seg.segment_id, person.person_id)
+                if key in clues_by_pair:
+                    from kristal.domain.memory.types.social_graph.clues import merge_clue_pair
+                    clues_by_pair[key] = merge_clue_pair(clues_by_pair[key], clue, person.person_id)
+                else:
+                    clues_by_pair[key] = clue
+
+        if touched_pids:
+            people.touch_seen(d, u, sorted(touched_pids), max(int(s.end_at.timestamp() * 1000) for s in segs))
+        return list(clues_by_pair.values()), touched_pids, created_count

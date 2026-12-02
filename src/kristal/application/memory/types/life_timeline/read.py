@@ -18,8 +18,8 @@ from kristal.api.memory.types.life_timeline import (LifeTimelineGetRequest, Life
 from kristal.domain.errors import invalid_request
 from kristal.domain.memory.model import MemoryRecord, UserKey
 from kristal.domain.memory.registry import MemoryModelRegistry
-from kristal.domain.memory.types.life_timeline import split_unit, unit_of_period
-from kristal.domain.memory.types.life_timeline_events import CONSUMER
+from kristal.domain.memory.types.life_timeline.model import split_unit, unit_of_period
+from kristal.domain.memory.types.life_timeline.events import CONSUMER
 from kristal.domain.models import LifeLevel, MemoryType
 from kristal.infrastructure.telemetry.logs import step
 

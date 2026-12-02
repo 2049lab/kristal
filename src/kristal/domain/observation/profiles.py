@@ -12,7 +12,7 @@ from typing import Callable
 
 from ..models import ItemRecord
 from ..scopes import scope_matches, scope_specificity
-from .strategies import IdentityResolver, ObservationBuilder, SegmentationPolicy, SegmentRenderer, \
+from .strategies import ObservationBuilder, SegmentationPolicy, SegmentRenderer, \
     SegmentUnderstander, ThreadResolver, UnitExtractor
 
 
@@ -27,12 +27,11 @@ class ObservationProfile:
     understander: SegmentUnderstander
     builder: ObservationBuilder
     accepts: Callable[[ItemRecord], bool] = field(default=lambda item: True)
-    identities: IdentityResolver | None = None   # 段内认人（可选）：多人交谈才配，人机对话这类素材不需要
 
     @property
     def stages(self) -> tuple[str, ...]:
         """这个规则包里各策略调模型的阶段（策略的 stages 属性，如 LlmUnderstander 的 observation.understand.<profile>）。"""
-        return tuple(s for strategy in (self.threads, self.units, self.segmentation, self.renderer, self.identities,
+        return tuple(s for strategy in (self.threads, self.units, self.segmentation, self.renderer,
                                         self.understander, self.builder) for s in getattr(strategy, "stages", ()))
 
 

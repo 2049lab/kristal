@@ -9,11 +9,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from ...models import EntryMode, EventCategory, EventLinkKind, EventNature, EventOutcome, EventStatus, LooseReason
-from ...observation.understanding import DOMAIN_NAMES, MODE_NAMES, MODES, SPAN_NAMES
-from ...ports import PromptSpec
-from ...writing_check import edit_spec
-from ...writing import FIDELITY, OBSERVER_BRIEF, PEOPLE, PROPORTION, READABLE, TASTE
+from ....models import EntryMode, EventCategory, EventLinkKind, EventNature, EventOutcome, EventStatus, LooseReason
+from ....observation.understanding import DOMAIN_NAMES, MODE_NAMES, MODES, SPAN_NAMES
+from ....ports import PromptSpec
+from ....writing_check import edit_spec
+from ....writing import FIDELITY, OBSERVER_BRIEF, PEOPLE, PROPORTION, READABLE, TASTE
 
 NATURES = {"推进": EventNature.PURSUIT, "遭遇": EventNature.HAPPENING, "习惯": EventNature.ROUTINE}
 CATEGORIES = {"工作与事业": EventCategory.WORK, "学习与成长": EventCategory.GROWTH, "健康与身体": EventCategory.HEALTH,
@@ -374,7 +374,7 @@ EVENT = PromptSpec(name="life_timeline.event", stage="life_timeline.event", syst
 # ================================================================ 事件叙事（story:<id>）
 
 def _story_system() -> str:
-    from .life_timeline_prompts import _CRAFT
+    from .prompts import _CRAFT
     return "\n\n".join([OBSERVER_BRIEF, """【事件叙事是什么】
 你需要写{{me}}人生里的一个人生事件。
 事件叙事是以用户的人生重要事件为中心的事件描述，通常需要把一段时间跨度内的相同事件的散落细节进行整理、糅合和书写。

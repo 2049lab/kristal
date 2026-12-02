@@ -36,6 +36,8 @@ class TaskName:
     SWEEP = "pipeline.sweep"         # 巡检一个分片
     ASSIGN = "life_timeline.assign"  # 归事件：用户（人生叙事的后续任务，MemoryModel.followups）
     TIDY = "life_timeline.tidy"      # 整理事件线：用户
+    SOCIAL_EXTRACT = "social_graph.extract"  # 提取社交线索与角色消歧：用户
+    SOCIAL_TIDY = "social_graph.tidy"        # 跨角色查重合并整理：用户
 
 
 # 任务的中文名：日志里的“流程”（observability.md §2.2）。新任务在这里登记
@@ -44,6 +46,7 @@ FLOWS = {
     TaskName.BUILD: "T4 生成记忆", TaskName.INDEX: "向量索引", TaskName.IDENTIFY: "身份比对",
     TaskName.DESCRIBE: "外貌声音描述", TaskName.PROFILE: "人物画像", TaskName.INTERPRET: "画像解读", TaskName.SWEEP: "巡检",
     TaskName.ASSIGN: "归事件", TaskName.TIDY: "整理事件线",
+    TaskName.SOCIAL_EXTRACT: "提取社交图谱", TaskName.SOCIAL_TIDY: "整理社交图谱",
 }
 
 

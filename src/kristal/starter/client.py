@@ -78,9 +78,24 @@ class KristalClient:
                                   "include_segments": include_segments or None}.items() if v is not None}
         return self._call("POST", "/v1/memories/life_timeline:list", user_id, body)
 
+    def social_graph(self, user_id: str, *, tie_strengths: list[str] | None = None) -> dict[str, Any]:
+        body = {k: v for k, v in {"tie_strengths": tie_strengths}.items() if v is not None}
+        return self._call("POST", "/v1/memories/social_graph:graph", user_id, body)
+
+    def social_memories(self, user_id: str, *, tie_strengths: list[str] | None = None,
+                        relation_query: str | None = None, limit: int | None = None, cursor: str | None = None,
+                        include_segments: bool = False) -> dict[str, Any]:
+        body = {k: v for k, v in {"tie_strengths": tie_strengths, "relation_query": relation_query,
+                                  "limit": limit, "cursor": cursor,
+                                  "include_segments": include_segments or None}.items() if v is not None}
+        return self._call("POST", "/v1/memories/social_graph:list", user_id, body)
+
     def trace(self, user_id: str, memory_id: str) -> dict[str, Any]:
         got = self._call("POST", "/v1/memories/life_timeline:get", user_id,
                          {"memory_ids": [memory_id], "include_segments": True})
+        if not got.get("memories") and not got.get("withheld"):
+            got = self._call("POST", "/v1/memories/social_graph:get", user_id,
+                             {"memory_ids": [memory_id], "include_segments": True})
         ids = sorted({i["item_id"] for m in got.get("memories", []) for s in m.get("sources", [])
                       for i in s.get("items", [])})
         items = self._call("POST", "/v1/items:get", user_id, {"item_ids": ids})["items"] if ids else []

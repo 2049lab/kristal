@@ -45,6 +45,12 @@ class MemoryReader(Protocol):
         """按 ID 取段（没作废的、作废的都给，调用方自己看 superseded）；light 同 SegmentRepo.get_many。"""
     def life_events(self) -> Any:
         """人生事件仓储（LifeEventRepo）；没装配时为 None。只有人生叙事用，别的记忆类型不碰。"""
+
+    def social_graph(self) -> Any:
+        """社交图谱记忆仓储（SocialGraphRepo）；没装配时为 None。"""
+
+    def peer_relations(self, key: UserKey, person_id: str) -> list[dict[str, Any]]:
+        """某个人物与其他非用户人物之间的有效关系边：[{person_id, type, description}]。"""
     def labels(self, key: UserKey) -> dict[str, Any]:
         """这个用户的全部配料表：label_id → Label。"""
         ...
@@ -53,8 +59,13 @@ class MemoryReader(Protocol):
         """revision 日志里 after_revision 之后的段变化（SegmentChange，含作废），按 revision 排序。"""
         ...
 
-    def assign_lag(self, key: UserKey) -> tuple[int, int]:
-        """(归事件的游标, 用户最新的 revision)：日叙事等这一天的段都归过事件。"""
+    def consumer_cursor(self, key: UserKey, consumer: str) -> int:
+        """某个消费者（记忆类型或其后续任务，如 life_timeline.assign、social_graph.extract）已推进到的 revision。"""
+        ...
+
+    def active_consumers(self) -> frozenset[str]:
+        """当前运行时已启用的记忆类型及其后续任务消费者名字集合；未启用的消费者在依赖等待时自动忽略。"""
+        ...
 
 
 @dataclass(frozen=True)
@@ -107,6 +118,9 @@ class MemoryQuery(Protocol):
 
     def persons(self, key: UserKey) -> list[PersonCard]:
         """用户的人物表（名字、关系、描述），给规划理解问题里的人。"""
+
+    def person_edges(self, key: UserKey) -> list[tuple[str, str, str]]:
+        """人物之间的有效关系边 (from_person_id, to_person_id, type)，供社交图谱 1-hop 邻居扩展。"""
 
     def plan(self, spec: Any, payload: dict[str, Any], trace: str) -> dict[str, Any] | None:
         """调规划模型（带超时）；失败、超时返回 None。"""
@@ -221,12 +235,25 @@ class MemoryModel(ABC):
     # 读哪些素材：`kind/subtype` 模式（同 read_scopes），如 ("event/health.*",)。T3 只为这些素材的段变化标脏，
     # gather 读段时也用它过滤。默认读全部
     sources: ClassVar[tuple[str, ...]] = ("*/*",)
-    # T3 消费完 revision 日志后还要投的任务：任务名 → 延迟秒数（人生叙事的归事件）。任务由 application 注册，
+    # T3 消费完 revision 日志后还要投的任务：任务名 → 延迟秒数（人生叙事的归事件、社交图谱的提取）。任务由 application 注册，
     # 这里只声明；默认没有
     followups: dict[str, float] = {}
+    # 生成前需等待追平 revision 的上游消费者（仅对当前已启用的消费者生效，避免跨插件死锁）
+    wait_for_consumers: ClassVar[tuple[str, ...]] = ()
     # 生产时调模型的阶段（PromptSpec.stage）：每种记忆自己定义有哪些步骤，模型配置按这些名字精确匹配选模型；
     # 启动时校验每个阶段都配了模型。约定以记忆类型开头，如 life_timeline.write
     stages: ClassVar[tuple[str, ...]] = ()
+
+    def lagging_consumers(self, key: UserKey, target_revision: int, reader: MemoryReader) -> list[tuple[str, int]]:
+        """返回 wait_for_consumers 中已启用但游标仍小于 target_revision 的 (consumer, cursor) 列表。"""
+        if target_revision <= 0 or not self.wait_for_consumers:
+            return []
+        active = reader.active_consumers()
+        out = []
+        for c in self.wait_for_consumers:
+            if c in active and (cur := reader.consumer_cursor(key, c)) < target_revision:
+                out.append((c, cur))
+        return out
 
     def debounce(self, unit: str) -> float:
         """这个单元的防抖秒数（标脏后多久再写）；默认类级别的 debounce_seconds，类型可以按单元给不同的值。"""

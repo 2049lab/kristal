@@ -1,6 +1,6 @@
 # 人生叙事的写法：开发哲学与提示词设计
 
-管人生叙事（`life_timeline`）“写成什么样、为什么这样写”。对外规则见 [concepts §6.4](../concepts.md#64-人生叙事-life_timeline)，数据结构见 [LifeTimelineData](../data-model.md#lifetimelinedata)；代码：`domain/memory/types/life_timeline.py`、`life_timeline_prompts.py`；编排见 [pipeline.md §7](pipeline.md#7-记忆层人生叙事-lifetimelinemodel)。
+管人生叙事（`life_timeline`）“写成什么样、为什么这样写”。对外规则见 [concepts §6.4](../concepts.md#64-人生叙事-life_timeline)，数据结构见 [LifeTimelineData](../data-model.md#lifetimelinedata)；代码：`domain/memory/types/life_timeline/model.py`、`prompts.py`；编排见 [pipeline.md §7](pipeline.md#7-记忆层人生叙事-lifetimelinemodel)。
 
 ## 1. 为什么是叙事
 
