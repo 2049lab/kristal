@@ -135,13 +135,18 @@ class PersonOut(Out):
     voice_traits: str | None = None
     profile: dict[str, Any] | None = None
     interpretation: dict[str, Any] | None = None
-    source: Literal["user", "imported", "inferred"]
+    source: Literal["user", "imported", "memory", "inferred"]
     confidence: float | None = None
     samples: SampleCount
     sample_counts: SampleCounts
     appearance_count: int
     created_at: str
     updated_at: str
+
+
+class SampleDownload(DownloadTarget):
+    bucket: str
+    object_key: str
 
 
 class SampleOut(Out):
@@ -154,7 +159,7 @@ class SampleOut(Out):
     usable: bool
     reason: str | None = None
     created_at: str
-    download: DownloadTarget | None = None   # 只在样本列表里、样本是上传的文件时有
+    download: SampleDownload | None = None   # 只在样本列表里、样本是上传的文件时有
 
 
 class RelationOut(Out):
@@ -221,6 +226,8 @@ class SamplesListRequest(Model):
     person_ids: list[str] | None = Field(None, min_length=1, max_length=100,
                                          description="不传 = 这个用户下有这类样本的全部人物；me 是本人")
     modality: list[Literal["voice", "face", "body"]] | None = Field(None, min_length=1, description="默认全部")
+    offset: int = Field(0, ge=0, description="跳过前多少个人物，默认 0")
+    page_size: int = Field(50, ge=1, le=200, description="每页多少个人物，默认 50")
 
 
 class PersonSamples(Out):
@@ -233,6 +240,8 @@ class PersonSamples(Out):
 
 class SamplesListResponse(Out):
     persons: list[PersonSamples]
+    total: int
+    next_offset: int | None = None
 
 
 # ---------------- 人生快照（画像的版本，concepts §8.7） ----------------

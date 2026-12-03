@@ -482,9 +482,12 @@ class MySQLPersonRepo(PersonRepo):
                                  b.declared_ms, b.written_ms))
 
     # ---------- 注销 ----------
-    def delete_user(self, d, u):
+    def delete_user(self, d, u, remove_sample=None):
         gone = [self._sample(r) for r in self.db.fetch_all(
             f"SELECT * FROM {self.ts} WHERE account_domain=%s AND user_id=%s", (d, u))]
+        if remove_sample is not None:
+            for s in gone:
+                remove_sample(s)
         for t in (self.ta, self.tsp, self.tpp, self.ts, self.tr, self.tp, self.tb) + ((self.ti,) if self.has_interpretations else ()):
             self.db.execute(f"DELETE FROM {t} WHERE account_domain=%s AND user_id=%s", (d, u))
         return gone

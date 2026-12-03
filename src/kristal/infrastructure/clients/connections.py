@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from .milvus import Milvus
 from .mysql import MySQL
@@ -13,7 +14,7 @@ from .s3 import S3
 @dataclass
 class Infra:
     mysql: MySQL | None = None
-    redis: Redis | None = None
+    redis: Redis | Any | None = None
     s3: S3 | None = None
     milvus: Milvus | None = None
 

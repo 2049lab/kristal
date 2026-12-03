@@ -77,7 +77,7 @@ class Runtime:
             return
         if self.plan.deployment == "standalone":
             self.background.append(_StandaloneSweeper(self.pipeline, self.db))
-        elif self.plan.pipeline == "redis" and settings.worker_enabled:
+        elif self.plan.pipeline in ("redis", "external") and settings.worker_enabled:
             from .worker import Worker
             self.background.append(Worker(settings, self, infra))
         for b in self.background:
@@ -207,7 +207,7 @@ def build_generator(s: Settings, stages: Iterable[str] | None = None):
     return router
 
 
-def resolve_plan(s: Settings, infra: Infra) -> Plan:
+def resolve_plan(s: Settings, infra: Infra, *, has_external_queue: bool = False) -> Plan:
     """配置 → 组装方案。不合法的组合启动即失败，并说明怎么改。"""
     storage = s.storage
     if storage == "auto":
@@ -229,9 +229,14 @@ def resolve_plan(s: Settings, infra: Infra) -> Plan:
         deployment = "standalone"
     pipeline = s.pipeline
     if pipeline == "auto":
-        pipeline = "redis" if deployment == "cluster" else "local"
-    if pipeline not in ("off", "local", "redis"):
-        raise ConfigError(f"KRISTAL_PIPELINE 只能是 auto / off / local / redis：{s.pipeline}")
+        pipeline = "external" if has_external_queue else ("redis" if deployment == "cluster" else "local")
+    if pipeline not in ("off", "local", "redis", "external"):
+        raise ConfigError(f"KRISTAL_PIPELINE 只能是 auto / off / local / redis / external：{s.pipeline}")
+    if pipeline == "external":
+        if not has_external_queue:
+            raise ConfigError("KRISTAL_PIPELINE=external 需要注入外部 TaskQueue 实例")
+        if deployment != "cluster":
+            raise ConfigError("KRISTAL_PIPELINE=external 需要 MySQL + Redis + S3 的多实例部署")
     if pipeline == "redis" and deployment != "cluster":
         raise ConfigError("KRISTAL_PIPELINE=redis 需要 MySQL + Redis 的多实例部署")
     if pipeline == "local" and deployment == "cluster":
@@ -366,8 +371,8 @@ def _external(plan: Plan, s: Settings, ctx: AppContext, generator: Generator) ->
     return models
 
 
-def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator: Generator, db
-              ) -> tuple[PipelineRuntime, object]:
+def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator: Generator, db,
+              external_queue: Any = None) -> tuple[PipelineRuntime, object]:
     seg = GapDurationSegmentation(gap=s.pipeline_gap_seconds, max_duration=s.pipeline_max_seconds,
                                   silence=s.pipeline_silence_seconds)
     profiles, models = default_registries(generator, seg, s.pipeline_debounce_seconds, s.pipeline_assign_delay_seconds,
@@ -375,9 +380,11 @@ def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator:
                                           memory_type_overrides(s), _external(plan, s, ctx, generator),
                                           social_delay=s.pipeline_social_delay_seconds)
     clock = SystemClock()
-    if plan.pipeline == "redis":
+    if plan.pipeline == "external":
+        queue: Any = external_queue
+    elif plan.pipeline == "redis":
         from kristal.infrastructure.tasks.redis import RedisTaskQueue
-        queue: Any = RedisTaskQueue(infra.redis, claim_idle_seconds=s.queue_claim_idle_seconds)
+        queue = RedisTaskQueue(infra.redis, claim_idle_seconds=s.queue_claim_idle_seconds)
     else:
         # 两个池各一组线程：模拟 main、heavy 两组 worker，叙事慢时不挡住切段
         queue = LocalTaskQueue(clock, autostart=True, workers={"main": s.local_workers_main,
@@ -410,11 +417,13 @@ def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator:
                                         correction_debounce_seconds=s.pipeline_correction_debounce_seconds,
                                         profile_delay_seconds=s.pipeline_profile_delay_seconds,
                                         interpret_delay_seconds=s.pipeline_interpret_delay_seconds,
+                                        erase_recheck_seconds=s.pipeline_erase_recheck_seconds,
                                         write_soft_per_minute=s.write_soft_per_minute,
                                         write_hard_per_minute=s.write_hard_per_minute), repos.life_events,
                          repos.social_graph)
     from kristal.application.graph.support import task_handlers
-    rt.register_handlers(task_handlers(ctx))
+    from kristal.application.platform import erasure
+    rt.register_handlers(task_handlers(ctx) + erasure.task_handlers(ctx))
     if isinstance(queue, LocalTaskQueue):
         queue.bind(dispatcher.handle)
     return rt, queue
@@ -433,8 +442,8 @@ def _lease(plan: Plan, s: Settings, db):
     return lease
 
 
-def build_runtime(s: Settings, infra: Infra, public_url: str) -> Runtime:
-    plan = resolve_plan(s, infra)
+def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any = None) -> Runtime:
+    plan = resolve_plan(s, infra, has_external_queue=task_queue is not None)
     db = open_database(plan, s, infra)
     lease = None
     try:
@@ -466,7 +475,7 @@ def build_runtime(s: Settings, infra: Infra, public_url: str) -> Runtime:
         _recognition(plan, s, infra, ctx, generator)
         rt, queue = (None, None)
         if plan.pipeline != "off":
-            rt, queue = _pipeline(plan, s, infra, ctx, generator, db)
+            rt, queue = _pipeline(plan, s, infra, ctx, generator, db, external_queue=task_queue)
     except BaseException:
         if lease is not None:
             lease.release()

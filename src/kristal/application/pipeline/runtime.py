@@ -44,6 +44,7 @@ class PipelineConfig:
     correction_debounce_seconds: float = 120  # 人物订正后的回刷按原文防抖：这段时间内的多次订正只重新生成一次【初值】
     profile_delay_seconds: float = 600  # 日叙事写完多久再补写画像：同一天的多次重写只补写一次【初值】
     interpret_delay_seconds: float = 1800  # 画像写成多久再写解读：这段时间里画像的多次更新只解读一次【初值】
+    erase_recheck_seconds: float = 600  # 注销后多久复查一遍，清理在途任务写回的派生数据【初值】
 
 
 @dataclass

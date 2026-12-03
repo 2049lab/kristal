@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from kristal.api.common import Caller
 from kristal.api.objects import AppIn, TypeDefinition
 from kristal.api.platform.admin import AppPatchRequest, OriginPutRequest, UserDeleteRequest
 from kristal.domain.errors import conflict, invalid_request, not_found
@@ -9,8 +10,9 @@ from kristal.domain.models import App, KeyRecord
 from kristal.domain.scopes import valid_name
 from kristal.infrastructure.telemetry.logs import step
 
-from ..support import AppContext, clamp_limit, now_iso, page
+from ..support import AppContext, audit, clamp_limit, now_iso, page
 from .config import ConfigAppService
+from .erasure import erase_user, schedule_recheck
 
 
 class AdminAppService:
@@ -72,34 +74,21 @@ class AdminAppService:
         key.status = "disabled"
         self.ctx.apps.save_key(key)
 
-    def delete_user(self, req: UserDeleteRequest) -> dict:
-        """注销：删除账号域内这个用户的全部数据，包括证据、观察和记忆。审计保留，按保留时间清理。"""
+    def delete_user(self, req: UserDeleteRequest, by: Caller | None = None) -> dict:
+        """注销：删除账号域内这个用户的全部数据，包括证据、观察和记忆。审计保留，按保留时间清理。
+        by 是发起注销的 app（POST /v1/users:delete），None 是平台；app 发起的记在删除记录上（它只能查自己发起的进度）并写审计。"""
         domain, user = req.account_domain, req.user_id
         ctx = self.ctx
-        item_ids = ctx.items.delete_user(domain, user)
-        samples = ctx.people.delete_user(domain, user)
-        if ctx.recognition is not None:  # 样本小文件（比对、订正时截出来的）一起删；比对单在 Redis，一起删
-            for s in samples:
-                if s.ref and s.ref.get("key"):
-                    ctx.recognition.media.delete(s.ref)
-            ctx.recognition.ids_repo.delete_user(domain, user)
-        for b in ctx.blobs.delete_user(domain, user):
-            ctx.blob_storage.remove(b)
-        ctx.permissions.delete_user(domain, user)
-        ctx.tickets.delete_user(domain, user)
-        ctx.tokens.delete_user(domain, user)
-        if ctx.pipeline is not None:
-            ctx.pipeline.delete_user(domain, user)
-        else:  # 本进程没开生产链路：派生数据照样要删（别的进程生产过）
-            for repo in ctx.derived:
-                repo.delete_user(domain, user)
-            if ctx.retrieval is not None:
-                ctx.retrieval.vectors.delete_user(domain, user)
+        item_ids, samples = erase_user(ctx, domain, user)
         did = ctx.ids.next("del")
-        ctx.deletions.save({"deletion_id": did, "status": "done", "deleted": len(item_ids), "skipped": 0,
-                            "_admin": True})
+        owner = {"_app_id": by.app_id, "_domain": domain} if by is not None else {"_admin": True}
+        ctx.deletions.save({"deletion_id": did, "status": "done", "deleted": len(item_ids), "skipped": 0, **owner})
         step("注销", f"用户 {domain}:{user} 注销完成：原文 {len(item_ids)} 条、样本 {len(samples)} 个及全部派生数据已删除（审计保留）",
-             deletion_id=did, item_ids=item_ids, samples=[s.sample_id for s in samples])
+             deletion_id=did, by=by.app_id if by is not None else "平台", item_ids=item_ids,
+             samples=[s.sample_id for s in samples])
+        if by is not None:
+            audit(ctx, by, "users.delete", "allow", [did])
+        schedule_recheck(ctx, domain, user, did)
         return {"deletion_id": did}
 
     def deletion(self, deletion_id: str) -> dict:

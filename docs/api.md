@@ -1553,7 +1553,8 @@ GET /v1/person/me/samples?modality=voice
   "samples": [
     { "sample_id": "smp_7c1e", "modality": "voice", "kind": "anchor", "ref": { "blob_id": "blob_31" },
       "quality": 0.9, "usable": true, "created_at": "2026-11-16T10:00:00+08:00",
-      "download": { "url": "https://oss.example.com/…?signature=…", "expires_at": "2026-11-16T12:00:00+08:00" } }
+      "download": { "url": "https://oss.example.com/…?signature=…", "expires_at": "2026-11-16T12:00:00+08:00",
+                    "bucket": "kristal-files", "object_key": "blobs/blob_31" } }
   ]
 }
 ```
@@ -1579,11 +1580,13 @@ ASR 把每个说话人对上人物后，写转写时在 `sender.person_id` 里�
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `person_ids` | `string[]` | 否 | 1–100 个，`me` 是本人。不传 = 这个用户下有这类样本的全部人物（最多 200 个，本人在前） |
+| `person_ids` | `string[]` | 否 | 1–100 个，`me` 是本人。不传 = 这个用户下有这类样本的全部人物（按 `offset` / `page_size` 分页，本人在前） |
 | `modality` | `string[]` | 否 | `voice` / `face` / `body`，不传返回全部 |
+| `offset` | `integer` | 否 | 跳过前多少个人物，默认 0 |
+| `page_size` | `integer` | 否 | 每页返回多少个人物（1–200），默认 50 |
 
 ```json
-{ "modality": ["voice"] }
+{ "modality": ["voice"], "offset": 0, "page_size": 50 }
 ```
 
 **响应**
@@ -1591,14 +1594,16 @@ ASR 把每个说话人对上人物后，写转写时在 `sender.person_id` 里�
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `persons` | `object[]` | 是 | 每个人物 `{ "person_id", "person_type", "name"?, "relation_to_user"?, "samples": PersonSample[] }`；指定 `person_ids` 时按请求顺序，没有样本的给空数组 |
+| `total` | `integer` | 是 | 符合条件的人物总数 |
+| `next_offset` | `integer` | 否 | 下一页的 `offset`；没有更多人物时不返回 |
 
 ```json
 { "persons": [
   { "person_id": "p_1", "person_type": "user", "samples": [
       { "sample_id": "smp_7c1e", "modality": "voice", "kind": "anchor", "ref": { "blob_id": "blob_31" }, "quality": 0.9, "usable": true,
-        "created_at": "2026-11-16T10:00:00+08:00", "download": { "url": "https://…", "expires_at": "2026-11-16T11:00:00+08:00" } } ] },
+        "created_at": "2026-11-16T10:00:00+08:00", "download": { "url": "https://…", "expires_at": "2026-11-16T11:00:00+08:00", "bucket": "kristal-files", "object_key": "blobs/blob_31" } } ] },
   { "person_id": "p_9", "person_type": "human", "name": "老周", "relation_to_user": "朋友", "samples": [ { "sample_id": "smp_8a02", "…": "同上" } ] }
-] }
+], "total": 2 }
 ```
 
 **错误**：指定的人物不存在返回 404；`modality` 取值不对、`person_ids` 超过 100 个返回 400。只返回锚点样本，规则同[列出样本](#get-v1personperson_idsamples)。

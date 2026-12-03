@@ -182,7 +182,8 @@ def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None,
                          directory or ctx.people, life_events=repos.life_events,
                          social_graph=getattr(repos, "social_graph", None))
     from .graph.support import task_handlers
-    rt.register_handlers(task_handlers(ctx))
+    from .platform import erasure
+    rt.register_handlers(task_handlers(ctx) + erasure.task_handlers(ctx))
     queue.bind(dispatcher.handle)
     return rt
 

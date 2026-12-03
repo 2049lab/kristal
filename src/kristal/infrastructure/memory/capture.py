@@ -167,11 +167,15 @@ class MemoryBlobRepo:
         with self._lock:
             self._blobs.pop(blob_id, None)
 
-    def delete_user(self, domain: str, user: str) -> list[BlobRecord]:
+    def delete_user(self, domain: str, user: str, remove_object=None) -> list[BlobRecord]:
         with self._lock:
-            gone = [b for b in self._blobs.values() if (b.account_domain, b.user_id) == (domain, user)]
+            gone = [copy.deepcopy(b) for b in self._blobs.values() if (b.account_domain, b.user_id) == (domain, user)]
+        if remove_object is not None:
             for b in gone:
-                del self._blobs[b.blob_id]
+                remove_object(b)
+        with self._lock:
+            for b in gone:
+                self._blobs.pop(b.blob_id, None)
             return gone
 
 
@@ -211,6 +215,9 @@ class MemoryBlobStorage:
 
     def download_url(self, blob: BlobRecord) -> str:
         return self._signed("GET", blob.blob_id, self.DOWNLOAD_TTL)
+
+    def location(self, blob: BlobRecord) -> dict[str, str]:
+        return {"bucket": "mock", "object_key": blob.external_key or f"{self.PREFIX}{blob.blob_id}"}
 
     def size_of(self, blob: BlobRecord) -> int | None:
         data = self.read(blob)
