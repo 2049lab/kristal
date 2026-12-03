@@ -173,8 +173,24 @@ class ExtractSocialGraph(TaskHandler):
                 "topics": [codec.encode(x) for x in topics], "text": codec.encode(txt),
             })
 
+        roster_ids = {p.person_id for p in humans}
+        peer_lines: list[str] = []
+        seen_known_pairs: set[tuple[str, str]] = set()
+        for rel in people.all_relations(d, u):
+            if rel.from_person_id in roster_ids and rel.to_person_id in roster_ids and rel.from_person_id != rel.to_person_id:
+                pair_k = tuple(sorted((rel.from_person_id, rel.to_person_id)))
+                if pair_k in seen_known_pairs:
+                    continue
+                seen_known_pairs.add(pair_k)
+                f_tok = token(codec.short(rel.from_person_id))
+                t_tok = token(codec.short(rel.to_person_id))
+                desc_enc = codec.encode(rel.description) if rel.description else ""
+                tail = f"（{desc_enc}）" if desc_enc else ""
+                peer_lines.append(f"- {f_tok} → {t_tok}：{rel.type}{tail}")
+
         out = self.rt.generator.run(EXTRACT, {
             "roster_text": "\n".join(roster_lines),
+            "known_peers_text": "\n".join(peer_lines),
             "roster_items": roster_items,
             "segments": seg_payload,
         }, trace=trace)
@@ -260,6 +276,9 @@ class ExtractSocialGraph(TaskHandler):
             txt = extra_codec.decode(txt)
             return to_template(txt, all_known_persons)
 
+        from kristal.domain.graph.persons import append_relation_desc, choose_relation_type
+        batch_peer_edges: dict[tuple[str, str], tuple[str, str, str, str | None]] = {}
+
         for act, person in resolved_actors:
             touched_pids.add(person.person_id)
             for c in act["clues"]:
@@ -284,7 +303,13 @@ class ExtractSocialGraph(TaskHandler):
                         other_id = actor_by_name[other_raw].person_id
                     if other_id and other_id not in (ME, person.person_id):
                         desc = _decode_clue_text(pr["description"])
-                        people.put_memory_relation(d, u, person.person_id, other_id, pr["type"], desc or None)
+                        pk = tuple(sorted((person.person_id, other_id)))
+                        if pk in batch_peer_edges:
+                            of, ot, otype, odesc = batch_peer_edges[pk]
+                            nf, nt, ntype = choose_relation_type(of, ot, otype, person.person_id, other_id, pr["type"])
+                            batch_peer_edges[pk] = (nf, nt, ntype, append_relation_desc(odesc, desc))
+                        else:
+                            batch_peer_edges[pk] = (person.person_id, other_id, pr["type"], desc or None)
                         peer_rels.append({"to_person_id": other_id, "type": pr["type"], "description": desc})
 
                 if c["attributes"].get("appearance") and not person.appearance:
@@ -319,6 +344,10 @@ class ExtractSocialGraph(TaskHandler):
                     clues_by_pair[key] = merge_clue_pair(clues_by_pair[key], clue, person.person_id)
                 else:
                     clues_by_pair[key] = clue
+
+        for pf, pt, ptype, pdesc in batch_peer_edges.values():
+            if people.put_memory_relation(d, u, pf, pt, ptype, pdesc):
+                touched_pids.update({pf, pt})
 
         if touched_pids:
             people.touch_seen(d, u, sorted(touched_pids), max(int(s.end_at.timestamp() * 1000) for s in segs))

@@ -14,7 +14,7 @@ from datetime import date
 from typing import Any, Mapping, Protocol, Sequence
 
 from ....graph.directory import real_name
-from ....graph.persons import PersonRecord
+from ....graph.persons import PersonRecord, append_relation_desc
 from ....models import ClueMode, TieStrength
 
 CONSUMER = "social_graph.extract"
@@ -187,10 +187,17 @@ def merge_clue_pair(a: SocialClue, b: SocialClue, target_person_id: str) -> Soci
     rel_sig = hi.relation_signal or lo.relation_signal
     quotes = list(dict.fromkeys([*hi.quotes, *lo.quotes]))[:4]
     co = [c for c in dict.fromkeys([*hi.co_persons, *lo.co_persons]) if c != target_person_id]
-    seen_rel: dict[tuple[str, str], dict[str, str]] = {}
+    seen_rel: dict[str, dict[str, str]] = {}
     for r in [*lo.peer_relations, *hi.peer_relations]:
-        if r["to_person_id"] != target_person_id:
-            seen_rel[(r["to_person_id"], r["type"])] = r
+        other_id = r["to_person_id"]
+        if other_id == target_person_id:
+            continue
+        if other_id in seen_rel:
+            prev = seen_rel[other_id]
+            merged_desc = append_relation_desc(prev.get("description"), r.get("description")) or ""
+            seen_rel[other_id] = {"to_person_id": other_id, "type": r["type"] or prev["type"], "description": merged_desc}
+        else:
+            seen_rel[other_id] = dict(r)
     detail = {"attributes": attrs, "relation_signal": rel_sig, "quotes": quotes,
               "co_persons": co, "peer_relations": list(seen_rel.values())}
     return SocialClue(

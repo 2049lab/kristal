@@ -229,3 +229,57 @@ def to_template(text: str, persons: list[PersonRecord]) -> str:
     for n, pid in names:
         text = text.replace(n, "{{" + pid + "}}")
     return text
+
+
+GENERIC_REL_TYPES = frozenset({"同事", "朋友", "熟人", "同伴", "搭档", "合作", "认识", "熟识的人"})
+MAX_REL_DESC_PARTS = 5      # 单条 memory 关系边最多保留几句增量说明【初值】
+MAX_REL_DESC_CHARS = 300    # 单条 memory 关系边说明总字符上限【初值】
+_PUNCT_STRIP = " \t\r\n。；;，,！!？?"
+
+
+def _norm_clause(text: str) -> str:
+    return re.sub(r"[\s，,。；;、“”\"'（）()]+", "", text or "")
+
+
+def append_relation_desc(existing: str | None, delta: str | None,
+                         max_parts: int = MAX_REL_DESC_PARTS, max_chars: int = MAX_REL_DESC_CHARS) -> str | None:
+    """将新发现的关系增量短句去重追加到既有说明上：子串已存在则跳过，超集则原地升级，超出上限保留首句背景 + 最新增量。"""
+    parts = [p.strip(_PUNCT_STRIP) for p in re.split(r"[；;\n]+", existing or "") if p.strip(_PUNCT_STRIP)]
+    incoming = [p.strip(_PUNCT_STRIP) for p in re.split(r"[；;\n]+", delta or "") if p.strip(_PUNCT_STRIP)]
+    for item in incoming:
+        ni = _norm_clause(item)
+        if not ni:
+            continue
+        replaced = False
+        skip = False
+        for idx, cur in enumerate(parts):
+            nc = _norm_clause(cur)
+            if ni in nc:
+                skip = True
+                break
+            if nc and nc in ni:
+                parts[idx] = item
+                replaced = True
+                break
+        if not skip and not replaced:
+            parts.append(item)
+    if not parts:
+        return None
+    if len(parts) > max_parts:
+        parts = [parts[0], *parts[-(max_parts - 1):]]
+    while len(parts) > 1 and len("；".join(parts)) > max_chars:
+        parts.pop(1 if len(parts) > 2 else 0)
+    joined = "；".join(parts)
+    return joined[:max_chars]
+
+
+def choose_relation_type(old_from: str, old_to: str, old_type: str,
+                         new_from: str, new_to: str, new_type: str) -> tuple[str, str, str]:
+    """选择更新后的 (from_id, to_id, type)：已有具体关系词时不被笼统泛词降级，更新具体词时同步对齐方向。"""
+    nt = (new_type or "").strip()[:64]
+    if not nt:
+        return old_from, old_to, old_type
+    if old_type and old_type not in GENERIC_REL_TYPES and nt in GENERIC_REL_TYPES:
+        return old_from, old_to, old_type
+    return new_from, new_to, nt
+
