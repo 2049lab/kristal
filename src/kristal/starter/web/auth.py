@@ -94,3 +94,24 @@ async def admin(request: Request, cfg: Settings = Depends(settings), _t: str | N
     elif cfg.auth_mode == "strict" or not token:
         raise unauthorized("invalid_token", "缺少平台管理凭证 X-Admin-Token")
     request.state.app_id = "admin"
+
+
+async def workbench_auth(request: Request, svc: Services = Depends(services), cfg: Settings = Depends(settings),
+                         _ak: str | None = Security(APP_KEY), _t: str | None = Security(ADMIN_TOKEN)
+                         ) -> tuple[str | None, str | None]:
+    """记忆工作台（docs/api.md §14）：支持第一方 AK/SK 签名（锁定自身账号域）或 X-Admin-Token（按参数切换账号域）。
+    不接受客户端 Bearer 令牌，也不触发 touch_me 写库。返回 (锁定的 account_domain 或 None, caller app_id 或 None)。"""
+    if request.headers.get("X-Admin-Token"):
+        await admin(request, cfg)
+        request.state.user_id = request.query_params.get("user_id") or "-"
+        return None, None
+    if request.headers.get("X-App-Key"):
+        c = await _aksk(request, svc, cfg)
+        app = svc.ctx.app(c.app_id)
+        if app is None or app.status != "active":
+            raise forbidden("app 已停用")
+        if not app.first_party:
+            raise forbidden("记忆工作台只给第一方 app（trust=first_party）")
+        request.state.app_id, request.state.user_id = c.app_id, request.query_params.get("user_id") or "-"
+        return c.account_domain, c.app_id
+    raise unauthorized("invalid_signature", "记忆工作台需要第一方 AK/SK 签名或 X-Admin-Token")

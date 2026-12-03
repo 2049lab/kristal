@@ -26,7 +26,7 @@ def make_key(prefix: str, *parts: str) -> str:
 
 
 class Redis:
-    def __init__(self, *, url: str, prefix: str = "kristal", cluster: bool = False, max_connections: int = 50):
+    def __init__(self, *, url: str, prefix: str = "kristal", cluster: bool = False, max_connections: int = 128):
         self.url, self.prefix, self.cluster, self.max_connections = url, prefix, cluster, max_connections
         self._client = None
         self._lock = threading.Lock()
@@ -52,8 +52,11 @@ class Redis:
                         from redis.cluster import RedisCluster
                         self._client = RedisCluster.from_url(self.url, max_connections=self.max_connections)
                     else:
-                        self._client = _redis.Redis.from_url(self.url, max_connections=self.max_connections)
-                    logger.info("Redis 连接池已创建 cluster={} prefix={}", self.cluster, self.prefix)
+                        pool = _redis.BlockingConnectionPool.from_url(
+                            self.url, max_connections=self.max_connections, timeout=10)
+                        self._client = _redis.Redis(connection_pool=pool)
+                    logger.info("Redis 连接池已创建 cluster={} prefix={} max_connections={}",
+                                self.cluster, self.prefix, self.max_connections)
         return self._client
 
     def ping(self) -> None:
