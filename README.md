@@ -92,7 +92,7 @@ c.add([{"role": "user", "content": "..."}], user_id="alice")
 print(c.context("alice", "What did Alice decide?"))
 ```
 
-Interactive API docs are at `http://localhost:8000/docs`. For local development only, `KRISTAL_AUTH_MODE=relaxed`
+Interactive API docs are at `http://localhost:8000/docs`, and the built-in read-only **Memory Workbench** for browsing memories, social graphs, profiles and segments across apps and users is at `http://localhost:8000/workbench`. For local development only, `KRISTAL_AUTH_MODE=relaxed`
 skips signature checks.
 
 ## Inputs and memory types

@@ -19,7 +19,10 @@ def build_infra(s: Settings) -> Infra:
                             table_prefix=s.mysql_table_prefix, pool_size=s.mysql_pool_size,
                             max_overflow=s.mysql_max_overflow)
     if s.redis_url:
-        infra.redis = Redis(url=s.redis_url, prefix=s.redis_prefix, cluster=s.redis_cluster)
+        workers = (s.worker_concurrency_rt + s.worker_concurrency_bulk
+                   + s.worker_concurrency_heavy_rt + s.worker_concurrency_heavy_bulk) if s.worker_enabled else 0
+        infra.redis = Redis(url=s.redis_url, prefix=s.redis_prefix, cluster=s.redis_cluster,
+                            max_connections=max(128, workers * 3 + 64))
     if s.s3_bucket:
         ak, sk = s.s3_access_key.get_secret_value(), s.s3_secret_key.get_secret_value()
         infra.s3 = S3(access_key=ak, secret_key=sk,

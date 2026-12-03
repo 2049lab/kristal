@@ -33,6 +33,7 @@ from .memory.types.social_graph.read import SocialGraphAppService
 from .platform.admin import AdminAppService
 from .platform.config import ConfigAppService
 from .platform.observe import ObserveAppService
+from .platform.workbench import WorkbenchAppService
 from .support import AppContext
 
 
@@ -52,6 +53,7 @@ class Services:
     life_timeline: LifeTimelineAppService
     life_events: LifeEventsAppService
     social_graph: SocialGraphAppService
+    workbench: WorkbenchAppService
 
 
 def memory_context(public_base_url: str) -> AppContext:
@@ -86,7 +88,7 @@ def assemble(ctx: AppContext, memory_models=None) -> Services:
     return Services(ctx, TokenAppService(ctx), BlobAppService(ctx), ItemAppService(ctx), authorization, config,
                     ObserveAppService(ctx), AdminAppService(ctx, config), PersonAppService(ctx),
                     IdentityAppService(ctx), context, life_timeline, LifeEventsAppService(ctx, models, reader),
-                    social_graph)
+                    social_graph, WorkbenchAppService(ctx, models))
 
 
 def default_registries(generator, segmentation=None, debounce_seconds: float | None = None,

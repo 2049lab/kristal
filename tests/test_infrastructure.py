@@ -97,14 +97,18 @@ def test_milvus_collection_naming():
 
 
 def test_build_infra_disabled_by_default_and_secrets_hidden():
+    import redis as redis_lib
     from kristal.starter.config import Settings
     from kristal.starter.infra import build_infra
     off = build_infra(Settings(_env_file=None))
     assert off.enabled() == {"mysql": False, "redis": False, "s3": False, "milvus": False}
     s = Settings(_env_file=None, mysql_host="h", mysql_password="pw-xyz", redis_url="redis://h:6379/0", s3_bucket="b",
-                 s3_endpoint="e", s3_access_key="ak", s3_secret_key="sk-xyz", milvus_uri="http://m:1", milvus_password="mv-xyz")
+                 s3_endpoint="e", s3_access_key="ak", s3_secret_key="sk-xyz", milvus_uri="http://m:1",
+                 milvus_password="mv-xyz", worker_concurrency_heavy_rt=32, worker_concurrency_heavy_bulk=16)
     on = build_infra(s)
     assert all(on.enabled().values())
+    assert on.redis.max_connections == (4 + 2 + 32 + 16) * 3 + 64
+    assert isinstance(on.redis.client.connection_pool, redis_lib.BlockingConnectionPool)
     assert not any(secret in repr(s) for secret in ("pw-xyz", "sk-xyz", "mv-xyz"))  # SecretStr 不泄露
     on.close()
 

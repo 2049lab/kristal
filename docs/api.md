@@ -8,7 +8,7 @@
 - [1. 通用约定](#1-通用约定)
 - [2. 令牌](#2-令牌) · [3. 文件](#3-文件) · [4. 写入](#4-写入) · [5. 溯源](#5-溯源) · [6. 删除](#6-删除) · [7. 上下文包](#7-上下文包)
 - [8. 人物](#8-人物) · [9. 人生叙事](#9-人生叙事)
-- [10. 授权](#10-授权) · [11. 配置](#11-配置) · [12. 观测](#12-观测) · [13. 管理接口](#13-管理接口)
+- [10. 授权](#10-授权) · [11. 配置](#11-配置) · [12. 观测](#12-观测) · [13. 管理接口](#13-管理接口) · [14. 记忆工作台](#14-记忆工作台只读浏览与排查)
 
 ## 接口一览
 
@@ -78,6 +78,7 @@
 | 观测 | [`GET /v1/changes`](#get-v1changes) | 拉取变更 | 令牌或 AK/SK（`items:read`、`memories:read`、`permissions:manage`、`persons:read` 之一） | 可选，见接口 |
 | | [`GET /v1/audit`](#get-v1audit) | 查询审计 | AK/SK | 必带 |
 | 管理 | [`/admin/v1/*`](#13-管理接口) | 平台使用：注册和管理 app、密钥、标准类型、标准 origin，用户注销 | 平台管理凭证 | — |
+| 工作台 | [`/v1/workbench/*`](#14-记忆工作台只读浏览与排查) | 只读浏览与排查：各记忆类型、社交图谱、人生事件、人物画像、观察段 | 第一方 AK/SK 或平台管理凭证 | 查询参数 `user_id` |
 
 ---
 
@@ -2932,3 +2933,40 @@ PUT /admin/v1/types/event/health.heart_rate
 ```
 
 **错误**：`origin` 带 `x.` 前缀或格式不对（只能是小写字母、数字、下划线）返回 400。标准 origin 不能删除，已有数据在用。
+
+
+---
+
+## 14. 记忆工作台（只读，浏览与排查）
+
+随 HTTP 服务一同启动的可视化浏览与排查工作台：不看业务读取授权与票据，直接只读查看指定产品域（`account_domain`）与用户（`user_id`）名下的全部派生记忆（含 `life_timeline`、`social_graph`、已启用的外部记忆框架如 `mem0` 及任意自定义注册的 `MemoryModel`）、人生事件、社交关系图谱与线索、本我画像与人物目录、观察层素材段。每条同时返回**结构化元数据**（`meta`）、**自然语言阐述**（`text`，Markdown：人物代号已替换成当前名字，枚举换成中文）与**原始数据**（`raw`）。内嵌页面位于 `{base_path}/workbench`，不修改任何业务数据。
+
+**认证**：不接受客户端 Bearer 令牌（返回 401），支持以下两种凭证：
+1. **第一方 App AK/SK 签名**（[§1.1](#11-认证)，不需要传 `X-User-Id`）：仅 `trust=first_party` 的 app 可调用，第三方 app 返回 403；账号域固定取自该 app（若额外传了不一致的 `account_domain` 返回 403）。
+2. **平台管理凭证 `X-Admin-Token`**（同 [§13](#13-管理接口)）：可通过 `GET /v1/workbench/apps` 列出全部产品 / 账号域，并在查询具体用户时通过查询参数 `account_domain` 指定要查看的账号域（未传返回 400）。
+
+除 `/v1/workbench/apps` 外，公共查询参数为：`user_id`（必填）、`account_domain`（`X-Admin-Token` 调用时必填；AK/SK 调用时可选且必须与 app 账号域一致）；分页接口另接受 `limit`（1–100，默认 20）与 `cursor`（上一页返回的 `next_cursor`），按存储索引从新到旧做稳定 keyset 翻页。
+
+| 接口 | 读什么 | 额外参数 | 排序 |
+|---|---|---|---|
+| `GET /v1/workbench/apps` | 当前凭证可查看的 app 与所属 `account_domain` 列表 | — | `app_id` |
+| `GET /v1/workbench/overview` | 各记忆类型与各层级的条数、社交线索数、事件数、人物数、段数及流水线消费进度 | — | — |
+| `GET /v1/workbench/memories` | 指定记忆类型的记忆记录（支持 `life_timeline`、`social_graph`、外部记忆框架及自定义 `MemoryModel`） | `memory_type`（默认 `life_timeline`）；`level`（`life_timeline` 下为 `day` / `month` / `year` / `event` / `story`，默认 `day`；兼容别名 `facet`） | 开始时间从新到旧 |
+| `GET /v1/workbench/social_graph` | 社交图谱记忆的完整属性图（`nodes`、`edges`）与角色记忆档案列表（附线索台账） | — | 亲疏层级与最近互动从近到远 |
+| `GET /v1/workbench/events` | 人生事件（未删除、未合并），附事件梗概和记录时间线 | — | 最近活跃从新到旧 |
+| `GET /v1/workbench/persons` | 人物目录与本我深度画像（含已隐藏人物；用户本人另附第二层解读 `raw.interpretation`） | — | 人物或画像最近更新时间从新到旧 |
+| `GET /v1/workbench/segments` | 观察层素材段（标题、场景、概括、话题清单、标签、原文） | — | 开始时间从新到旧 |
+
+**列表项结构（`WorkbenchItem`）**：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | `string` | 对象 ID（`memory_id` / `event_id` / `person_id` / `segment_id`） |
+| `title` | `string` | 标题 |
+| `subtitle` | `string` | 一行摘要（类型、时间、状态、版本） |
+| `text` | `string` | 自然语言阐述（Markdown） |
+| `meta` | `object` | 供工作台前端结构化渲染的展示字段（标签、指标、时间线等） |
+| `raw` | `object` | 存储层的完整原始数据（已做敏感字段脱敏） |
+
+**错误**：缺少认证或使用 Bearer 令牌返回 401；非第一方 app 或跨账号域访问返回 403；未知 `memory_type`、`level` 或非法 `cursor` 返回 400。
+

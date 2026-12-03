@@ -58,7 +58,7 @@ Repository = "https://github.com/2049lab/kristal"
 where = ["src"]
 
 [tool.setuptools.package-data]
-kristal = ["infrastructure/storage/catalog.json", "infrastructure/storage/mysql/schema.sql"]
+kristal = ["infrastructure/storage/catalog.json", "infrastructure/storage/mysql/schema.sql", "starter/web/static/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

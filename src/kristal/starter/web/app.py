@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from loguru import logger
 
 
@@ -19,7 +22,7 @@ from .controllers.capture import blobs, items
 from .controllers.graph import identity, persons
 from .controllers.memory import context
 from .controllers.memory.types import life_timeline, social_graph
-from .controllers.platform import admin, config, observe
+from .controllers.platform import admin, config, observe, workbench
 
 
 DESCRIPTION = """Kristal 的 HTTP 接口。字段和规则以仓库里的 `docs/api.md` 为准。
@@ -29,7 +32,7 @@ DESCRIPTION = """Kristal 的 HTTP 接口。字段和规则以仓库里的 `docs/
 **响应结构**：所有响应都是 `{code, msg, data, trace_id}`，`code` 为 0 表示成功；下面每个接口的响应模型描述的是 `data`。
 
 **认证**：默认 strict，每个请求用 app 的 AK/SK 签名（docs/api.md §1.1，`KristalClient` 会代为签名）；管理接口用
-`X-Admin-Token`（服务端配置 `KRISTAL_ADMIN_TOKEN`）。
+`X-Admin-Token`（服务端配置 `KRISTAL_ADMIN_TOKEN`）。可视化只读记忆工作台位于 `__BASE_PATH__/workbench`。
 
 **链路 ID**：可传请求头 `X-Trace-Id`，服务沿用；不传由服务生成。响应头和响应体里都有，排查问题时提供它。"""
 
@@ -41,7 +44,9 @@ TAGS = [{"name": n, "description": d} for n, d in [
     ("社交图谱记忆", "社交图谱记忆的专属接口：按亲疏与活跃度列出角色记忆、按人物或 ID 读取、属性图视图"),
     ("授权", "票据、数据目录、权限设置"),
     ("配置", "app 列表、Profile、类型、origin"), ("人物", "社交图谱：人物、样本、关系、订正归属；用户本人用 me"),
-    ("观测", "变更流、审计"), ("管理", "平台用：X-Admin-Token"), ("文件存储", "没配 S3 时文件内容的上传、下载地址"),
+    ("观测", "变更流、审计"), ("管理", "平台用：X-Admin-Token"),
+    ("记忆工作台", "只读浏览与排查：支持第一方 app 的 AK/SK 或 X-Admin-Token"),
+    ("文件存储", "没配 S3 时文件内容的上传、下载地址"),
     ("运维", "健康检查")]]
 
 
@@ -82,9 +87,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     middleware.install(app, base)
     # identity 要在 persons 之前：它的固定路径会被 /v1/person/{person_id} 吃掉
     for module in (tokens, blobs, items, context, life_timeline, social_graph, identity, persons, authorization, config,
-                   observe, admin):
+                   observe, admin, workbench):
         app.include_router(module.router, prefix=base)
     app.include_router(blobs.oss, prefix=base)
+
+    bench_html = (Path(__file__).parent / "static" / "workbench.html").read_text(encoding="utf-8").replace(
+        "__BASE_PATH__", base)
+
+    @app.get(f"{base}/", include_in_schema=False)
+    def root_redirect():
+        return RedirectResponse(url=f"{base}/workbench", status_code=307)
+
+    @app.get(f"{base}/workbench", include_in_schema=False)
+    def workbench_page():
+        """记忆工作台（docs/api.md §14）：可视化只读浏览各记忆类型、社交图谱、人生事件、本我画像与观察层素材段。"""
+        return HTMLResponse(bench_html)
 
     @app.get(f"{base}/healthz", tags=["运维"], summary="健康检查")
     def healthz(request: Request):

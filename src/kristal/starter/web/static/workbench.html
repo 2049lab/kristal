@@ -1,0 +1,2334 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kristal Workbench · Multi-Faceted Memory Explorer</title>
+<style>
+  :root {
+    --bg: #f4f3ef;
+    --surface: #ffffff;
+    --surface-alt: #faf9f5;
+    --surface-hover: #f0efe9;
+    --ink: #111318;
+    --ink-2: #373c48;
+    --muted: #6e7482;
+    --line: #e2e0d8;
+    --line-strong: #c8c5ba;
+    --obsidian: #111318;
+    --obsidian-ink: #ffffff;
+    --accent: #d9381e;
+    --accent-soft: #fff1ee;
+    --accent-border: #f7c5bc;
+    --cobalt: #1d4ed8;
+    --cobalt-soft: #eff6ff;
+    --teal: #0f766e;
+    --teal-soft: #f0fdfa;
+    --amber: #b45309;
+    --amber-soft: #fffbeb;
+    --ok: #059669;
+    --ok-soft: #ecfdf5;
+    --err: #dc2626;
+    --err-soft: #fef2f2;
+    --code-bg: #0f1218;
+    --code-ink: #e5e7eb;
+    --shadow-sm: 0 1px 2px rgba(17, 19, 24, 0.04);
+    --shadow-md: 0 8px 24px rgba(17, 19, 24, 0.07);
+    --radius: 10px;
+    --radius-lg: 14px;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --serif: "Songti SC", "Source Han Serif SC", "Noto Serif SC", Georgia, serif;
+  }
+
+  html[data-theme="dark"] {
+    --bg: #0b0d11;
+    --surface: #13161e;
+    --surface-alt: #181c26;
+    --surface-hover: #1f2431;
+    --ink: #f3f4f6;
+    --ink-2: #c6cbd6;
+    --muted: #828a9b;
+    --line: #242936;
+    --line-strong: #363d4f;
+    --obsidian: #f3f4f6;
+    --obsidian-ink: #0b0d11;
+    --accent: #ff5a36;
+    --accent-soft: rgba(255, 90, 54, 0.14);
+    --accent-border: rgba(255, 90, 54, 0.36);
+    --cobalt: #60a5fa;
+    --cobalt-soft: rgba(96, 165, 250, 0.14);
+    --teal: #2dd4bf;
+    --teal-soft: rgba(45, 212, 191, 0.13);
+    --amber: #fbbf24;
+    --amber-soft: rgba(251, 191, 36, 0.13);
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.13);
+    --err: #f87171;
+    --err-soft: rgba(248, 113, 113, 0.14);
+    --code-bg: #080a0e;
+    --code-ink: #e2e8f0;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 14px/1.6 var(--sans);
+    color: var(--ink);
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---- Header & Command Bar ---- */
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    box-shadow: var(--shadow-sm);
+  }
+  .topbar {
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-size: 16px;
+  }
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: var(--obsidian);
+    color: var(--obsidian-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+  .brand-mark::after {
+    content: "";
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--surface);
+  }
+  .brand-sub {
+    font-weight: 500;
+    font-size: 12px;
+    color: var(--muted);
+    padding-left: 8px;
+    border-left: 1px solid var(--line);
+  }
+  .health-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font: 11px/1 var(--mono);
+    padding: 5px 9px;
+    border-radius: 999px;
+    background: var(--surface-alt);
+    border: 1px solid var(--line);
+    color: var(--ink-2);
+  }
+  .health-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .health-dot.ok { background: var(--ok); }
+  .health-dot.err { background: var(--err); }
+  .spacer { flex: 1; }
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .icon-btn, .link-btn {
+    border: 1px solid var(--line);
+    background: var(--surface-alt);
+    color: var(--ink-2);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font: 12px/1.2 var(--sans);
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: all .15s ease;
+  }
+  .icon-btn:hover, .link-btn:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+    background: var(--surface-hover);
+  }
+
+  .querybar {
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 11px 24px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: var(--surface-alt);
+  }
+  .mode-switch {
+    display: inline-flex;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    padding: 2px;
+  }
+  .mode-switch button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 5px 10px;
+    font: 12px/1.2 var(--sans);
+    font-weight: 600;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .mode-switch button.on {
+    background: var(--obsidian);
+    color: var(--obsidian-ink);
+  }
+  .auth-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  input, select {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 11px;
+    font: 13px/1.3 var(--sans);
+    color: var(--ink);
+    background: var(--surface);
+    min-width: 0;
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  input:focus, select:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .mono-input { font-family: var(--mono); font-size: 12px; }
+  #ak { width: 175px; }
+  #sk { width: 165px; }
+  #adminToken { width: 185px; }
+  #domainSelect { min-width: 175px; max-width: 240px; }
+  #domainCustom { width: 130px; }
+  #user { width: 225px; font-weight: 500; }
+
+  .btn-primary {
+    border: 0;
+    border-radius: 8px;
+    padding: 8px 16px;
+    font: 13px/1.2 var(--sans);
+    font-weight: 600;
+    cursor: pointer;
+    background: var(--obsidian);
+    color: var(--obsidian-ink);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: opacity .15s ease, transform .08s ease;
+  }
+  .btn-primary::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .btn-primary:hover { opacity: 0.9; }
+  .btn-primary:active { transform: translateY(1px); }
+  .btn-ghost {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 12px;
+    font: 12px/1.2 var(--sans);
+    font-weight: 500;
+    cursor: pointer;
+    background: var(--surface);
+    color: var(--ink-2);
+  }
+  .btn-ghost:hover { border-color: var(--line-strong); color: var(--ink); background: var(--surface-hover); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .recent-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-left: 4px;
+  }
+  .recent-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font: 11px/1.2 var(--mono);
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .recent-chip:hover { border-color: var(--accent); color: var(--accent); }
+  .recent-chip i {
+    font-style: normal;
+    color: var(--muted);
+    padding-left: 2px;
+  }
+  .recent-chip i:hover { color: var(--err); }
+
+  /* ---- Main Container ---- */
+  main {
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 20px 24px 64px;
+  }
+
+  /* ---- Telemetry Overview Strip ---- */
+  .overview-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .metric-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 13px 16px;
+    position: relative;
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+  }
+  .metric-card::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: var(--line-strong);
+  }
+  .metric-card.accent::before { background: var(--accent); }
+  .metric-card.cobalt::before { background: var(--cobalt); }
+  .metric-card.teal::before { background: var(--teal); }
+  .metric-card.ok::before { background: var(--ok); }
+  .metric-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .metric-val {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin: 4px 0 2px;
+    font-variant-numeric: tabular-nums;
+  }
+  .metric-sub {
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ---- Primary Facet Navigation ---- */
+  .nav-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .tab {
+    padding: 10px 15px;
+    cursor: pointer;
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 13.5px;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: color .15s ease;
+  }
+  .tab:hover { color: var(--ink); }
+  .tab.on {
+    color: var(--ink);
+    border-bottom-color: var(--accent);
+  }
+  .tab-cnt {
+    font: 11px/1 var(--mono);
+    padding: 3px 6px;
+    border-radius: 999px;
+    background: var(--surface-alt);
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+  .tab.on .tab-cnt {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  /* ---- Sub-toolbar ---- */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .subpills {
+    display: inline-flex;
+    gap: 4px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    padding: 3px;
+    border-radius: 9px;
+    flex-wrap: wrap;
+  }
+  .subpill {
+    padding: 5px 11px;
+    border-radius: 6px;
+    cursor: pointer;
+    color: var(--ink-2);
+    font-weight: 500;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .subpill:hover { background: var(--surface-hover); }
+  .subpill.on {
+    background: var(--obsidian);
+    color: var(--obsidian-ink);
+    font-weight: 600;
+  }
+  .subpill em {
+    font-style: normal;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    opacity: 0.75;
+  }
+  .filter-input {
+    width: 220px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+  .seg-switch {
+    display: inline-flex;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--surface);
+  }
+  .seg-switch span {
+    padding: 5px 11px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .seg-switch span.on {
+    background: var(--obsidian);
+    color: var(--obsidian-ink);
+  }
+
+  /* ---- Badges & Tags ---- */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border: 1px solid var(--line);
+    background: var(--surface-alt);
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .badge.mono { font-family: var(--mono); font-weight: 500; font-size: 11px; }
+  .badge.core { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+  .badge.close { background: var(--cobalt-soft); border-color: rgba(29, 78, 216, 0.25); color: var(--cobalt); }
+  .badge.familiar { background: var(--teal-soft); border-color: rgba(15, 118, 110, 0.25); color: var(--teal); }
+  .badge.distant { background: var(--surface-alt); border-color: var(--line); color: var(--muted); }
+  .badge.amber { background: var(--amber-soft); border-color: rgba(180, 83, 9, 0.25); color: var(--amber); }
+  .badge.ok { background: var(--ok-soft); border-color: rgba(5, 150, 105, 0.25); color: var(--ok); }
+  .badge.obsidian { background: var(--obsidian); border-color: var(--obsidian); color: var(--obsidian-ink); }
+
+  /* ---- Social Graph Workbench Split View ---- */
+  .sg-workspace {
+    display: grid;
+    grid-template-columns: minmax(420px, 1.12fr) minmax(380px, 0.88fr);
+    gap: 16px;
+    margin-bottom: 18px;
+    align-items: start;
+  }
+  @media (max-width: 1024px) {
+    .sg-workspace { grid-template-columns: 1fr; }
+  }
+  .sg-canvas-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+  }
+  .sg-canvas-hd {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: var(--surface-alt);
+  }
+  .sg-canvas-wrap {
+    position: relative;
+    height: 540px;
+    background: radial-gradient(circle at center, var(--surface) 0%, var(--surface-alt) 100%);
+    overflow: hidden;
+    user-select: none;
+  }
+  .sg-svg {
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+    display: block;
+  }
+  .sg-svg:active { cursor: grabbing; }
+  .sg-legend {
+    position: absolute;
+    left: 14px;
+    bottom: 14px;
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 7px 11px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--surface) 90%, transparent);
+    border: 1px solid var(--line);
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .sg-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .sg-legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .sg-zoom {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    display: flex;
+    gap: 4px;
+  }
+  .sg-zoom button {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink);
+    font: 14px/1 var(--mono);
+    cursor: pointer;
+  }
+  .sg-zoom button:hover { border-color: var(--line-strong); background: var(--surface-hover); }
+
+  .sg-inspector {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+    max-height: 600px;
+    overflow-y: auto;
+  }
+  .sg-inspector-empty {
+    padding: 60px 24px;
+    text-align: center;
+    color: var(--muted);
+  }
+
+  /* ---- Cards ---- */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    margin-bottom: 14px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+    transition: border-color .15s ease;
+  }
+  .card:hover { border-color: var(--line-strong); }
+  .card.highlight { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .card-hd {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 18px;
+    cursor: pointer;
+    background: var(--surface);
+  }
+  .card-hd:hover { background: var(--surface-alt); }
+  .card-chevron {
+    width: 18px;
+    height: 18px;
+    color: var(--muted);
+    transition: transform .18s ease;
+    flex-shrink: 0;
+  }
+  .card.fold .card-chevron { transform: rotate(-90deg); }
+  .card-title-wrap {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .card-title {
+    font-weight: 700;
+    font-size: 15.5px;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .card-sub {
+    color: var(--muted);
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 44%;
+  }
+  .card-id {
+    font: 11.5px/1.2 var(--mono);
+    color: var(--muted);
+    padding: 3px 7px;
+    border-radius: 5px;
+    background: var(--surface-alt);
+    border: 1px solid var(--line);
+    cursor: copy;
+  }
+  .card-id:hover { color: var(--accent); border-color: var(--accent-border); }
+  .card-bd {
+    border-top: 1px solid var(--line);
+    padding: 16px 20px 20px;
+  }
+  .card.fold .card-bd { display: none; }
+
+  .card-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
+    border-bottom: 1px dashed var(--line);
+  }
+  .card-tabs span {
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .card-tabs span:hover { color: var(--ink); background: var(--surface-alt); }
+  .card-tabs span.on {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .card-tabs .copy-btn { margin-left: auto; font-family: var(--mono); font-size: 11.5px; }
+
+  /* ---- Rich Domain Content Blocks ---- */
+  .callout {
+    border-left: 3px solid var(--accent);
+    background: var(--surface-alt);
+    padding: 10px 14px;
+    border-radius: 0 8px 8px 0;
+    margin: 10px 0 14px;
+    color: var(--ink-2);
+    font-size: 13.5px;
+  }
+  .prose {
+    font-size: 14.5px;
+    line-height: 1.82;
+    color: var(--ink);
+    white-space: pre-wrap;
+    margin: 12px 0;
+  }
+  .section-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 12px;
+    margin-top: 14px;
+  }
+  .info-box {
+    background: var(--surface-alt);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .info-box h5 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .info-box p {
+    margin: 0;
+    font-size: 13.5px;
+    line-height: 1.68;
+    color: var(--ink-2);
+    white-space: pre-wrap;
+  }
+  .info-box ul {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--ink-2);
+    font-size: 13.5px;
+  }
+  .info-box li { margin: 4px 0; }
+
+  /* Timeline list (events, shared experiences, clues) */
+  .tl-list {
+    position: relative;
+    padding-left: 18px;
+    margin: 8px 0 0;
+  }
+  .tl-list::before {
+    content: "";
+    position: absolute;
+    left: 5px;
+    top: 6px;
+    bottom: 6px;
+    width: 1.5px;
+    background: var(--line-strong);
+  }
+  .tl-item {
+    position: relative;
+    padding: 5px 0 9px;
+    font-size: 13.5px;
+  }
+  .tl-item::before {
+    content: "";
+    position: absolute;
+    left: -16px;
+    top: 11px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--surface);
+    border: 2px solid var(--ink-2);
+  }
+  .tl-item.milestone::before {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .tl-day {
+    font: 11.5px/1.2 var(--mono);
+    color: var(--muted);
+    margin-right: 8px;
+  }
+
+  /* Profile Hero (Stress gauge & MBTI) */
+  .profile-hero {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .meter-track {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--line);
+    overflow: hidden;
+    margin: 10px 0 6px;
+  }
+  .meter-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--ok) 0%, var(--amber) 60%, var(--accent) 100%);
+  }
+  .mbti-axis {
+    margin-top: 8px;
+    padding-top: 7px;
+    border-top: 1px solid var(--line);
+    font-size: 12.5px;
+  }
+  .mbti-axis b {
+    font-family: var(--mono);
+    color: var(--accent);
+    margin-right: 6px;
+  }
+
+  /* Transcript collapsible */
+  details.transcript-box {
+    margin-top: 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface-alt);
+    overflow: hidden;
+  }
+  details.transcript-box summary {
+    padding: 10px 14px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 12.5px;
+    color: var(--ink-2);
+    user-select: none;
+  }
+  details.transcript-box pre {
+    margin: 0;
+    padding: 12px 14px;
+    border-top: 1px solid var(--line);
+    font: 12.5px/1.7 var(--mono);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 440px;
+    overflow-y: auto;
+    color: var(--ink-2);
+    background: var(--surface);
+  }
+
+  /* Markdown & Raw JSON */
+  .md h3 { margin: 0 0 8px; font-size: 16px; }
+  .md h4 { margin: 16px 0 8px; font-size: 14px; color: var(--accent); }
+  .md p { margin: 8px 0; white-space: pre-wrap; line-height: 1.72; }
+  .md ul { margin: 6px 0; padding-left: 20px; }
+  .md li { margin: 4px 0; }
+  .md code { background: var(--surface-alt); border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; font: 12px var(--mono); }
+
+  pre.json {
+    margin: 0;
+    background: var(--code-bg);
+    color: var(--code-ink);
+    border-radius: 10px;
+    padding: 14px 16px;
+    overflow: auto;
+    max-height: 580px;
+    font: 12px/1.58 var(--mono);
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .k { color: #93c5fd; }
+  .str { color: #86efac; }
+  .num { color: #fcd34d; }
+  .bool { color: #f9a8d4; }
+  .nul { color: #94a3b8; }
+
+  .empty-state {
+    background: var(--surface);
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius-lg);
+    padding: 56px 24px;
+    text-align: center;
+    color: var(--muted);
+  }
+  .empty-state h3 {
+    margin: 0 0 8px;
+    color: var(--ink);
+    font-size: 16px;
+  }
+  .empty-state p {
+    margin: 0 auto;
+    max-width: 540px;
+    font-size: 13.5px;
+  }
+  .err-banner {
+    background: var(--err-soft);
+    border: 1px solid var(--err);
+    color: var(--err);
+    padding: 14px 18px;
+    border-radius: var(--radius);
+    font-weight: 500;
+  }
+  .more-wrap {
+    text-align: center;
+    margin: 20px 0 8px;
+  }
+  footer {
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 12px 24px 36px;
+    display: flex;
+    justify-content: space-between;
+    color: var(--muted);
+    font: 11.5px/1.4 var(--mono);
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon>
+          <line x1="12" y1="22" x2="12" y2="15.5"></line>
+          <polyline points="22 8.5 12 15.5 2 8.5"></polyline>
+        </svg>
+      </span>
+      <span>KRISTAL</span>
+      <span class="brand-sub" data-i18n="brandSub">记忆工作台 · 只读浏览与溯源</span>
+    </div>
+    <div class="health-pill" id="healthPill" title="Service Runtime Status">
+      <span class="health-dot" id="healthDot"></span>
+      <span id="healthText">connecting…</span>
+    </div>
+    <div class="spacer"></div>
+    <div class="top-actions">
+      <button class="icon-btn" id="langBtn" type="button">中 / EN</button>
+      <button class="icon-btn" id="themeBtn" type="button" title="Toggle Light / Dark">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <span id="themeLabel">Dark</span>
+      </button>
+      <a class="link-btn" href="__BASE_PATH__/docs" target="_blank" rel="noopener">
+        <span data-i18n="apiDocs">API 文档</span> ↗
+      </a>
+    </div>
+  </div>
+
+  <div class="querybar">
+    <div class="mode-switch" id="authModeSwitch">
+      <button type="button" data-mode="aksk" class="on">App Key (AK/SK)</button>
+      <button type="button" data-mode="admin">Admin Token</button>
+    </div>
+
+    <div class="auth-group" id="akskGroup">
+      <input id="ak" class="mono-input" placeholder="X-App-Key (first_party)">
+      <input id="sk" class="mono-input" type="password" placeholder="Secret Key (SK)">
+      <span class="badge mono" id="lockedDomainBadge" style="display:none"></span>
+    </div>
+
+    <div class="auth-group" id="adminGroup" style="display:none">
+      <input id="adminToken" class="mono-input" type="password" placeholder="X-Admin-Token">
+      <button class="btn-ghost" id="loadAppsBtn" type="button" data-i18n="loadApps">加载产品域</button>
+      <select id="domainSelect" title="Product / Account Domain">
+        <option value="">-- account_domain --</option>
+      </select>
+      <input id="domainCustom" class="mono-input" placeholder="account_domain">
+    </div>
+
+    <input id="user" class="mono-input" placeholder="user_id">
+    <button class="btn-primary" id="goBtn" type="button" data-i18n="queryBtn">查询记忆</button>
+
+    <div class="recent-bar" id="recentBar"></div>
+  </div>
+</header>
+
+<main>
+  <div class="overview-grid" id="overviewGrid" style="display:none"></div>
+
+  <div class="nav-wrap" id="navWrap" style="display:none">
+    <div class="tabs" id="tabs"></div>
+  </div>
+
+  <div class="toolbar" id="toolbar" style="display:none">
+    <div id="subBar"></div>
+    <input id="filterInput" class="filter-input" placeholder="筛选当前列表关键词…">
+    <div class="spacer"></div>
+    <span data-i18n="viewLabel">视图</span>
+    <div class="seg-switch" id="viewSwitch">
+      <span data-v="rich" class="on" data-i18n="viewRich">结构化</span>
+      <span data-v="text">Markdown</span>
+      <span data-v="raw">JSON</span>
+    </div>
+    <span data-i18n="pageSize">每页</span>
+    <select id="limitSelect">
+      <option value="10">10</option>
+      <option value="20" selected>20</option>
+      <option value="50">50</option>
+      <option value="100">100</option>
+    </select>
+    <button class="btn-ghost" id="foldAllBtn" type="button" data-i18n="foldAll">收起 / 展开</button>
+    <span id="loadedStat" style="font-family:var(--mono)"></span>
+  </div>
+
+  <div id="sgWorkspaceWrap" style="display:none"></div>
+  <div id="listContainer">
+    <div class="empty-state">
+      <h3 data-i18n="welcomeTitle">选择产品凭证与用户 ID，浏览多维记忆切面</h3>
+      <p data-i18n="welcomeDesc">支持第一方产品 AK/SK（浏览器端本地 HMAC-SHA256 签名）或平台 X-Admin-Token 按账号域切换查看社交图谱记忆、人生叙事、人生事件、本我心理画像及底层观察段。</p>
+    </div>
+  </div>
+  <div class="more-wrap">
+    <button class="btn-ghost" id="moreBtn" type="button" style="display:none" data-i18n="loadMore">加载更多</button>
+  </div>
+</main>
+
+<footer>
+  <span id="traceFoot">Kristal Multi-Faceted Memory Framework · Read-Only Workbench</span>
+  <span id="pipelineFoot"></span>
+</footer>
+
+<script>
+(() => {
+  const BASE = "__BASE_PATH__";
+  const $ = (id) => document.getElementById(id);
+
+  const I18N = {
+    zh: {
+      brandSub: "记忆工作台 · 只读浏览与溯源",
+      apiDocs: "API 文档",
+      loadApps: "加载产品域",
+      queryBtn: "查询记忆",
+      viewLabel: "视图",
+      viewRich: "结构化",
+      pageSize: "每页",
+      foldAll: "收起 / 展开",
+      loadMore: "加载更多",
+      welcomeTitle: "选择产品凭证与用户 ID，浏览多维记忆切面",
+      welcomeDesc: "支持第一方产品 AK/SK（浏览器端本地 HMAC-SHA256 签名）或平台 X-Admin-Token 按账号域切换查看社交图谱记忆、人生叙事、人生事件、本我心理画像及底层观察段。",
+      filterPlaceholder: "筛选当前列表关键词…",
+      tabSocial: "社交图谱记忆",
+      tabTimeline: "人生叙事",
+      tabEvents: "人生事件",
+      tabPersons: "本我画像与人物",
+      tabSegments: "观察层素材段",
+      lvDay: "日叙事",
+      lvMonth: "月叙事",
+      lvYear: "年叙事",
+      lvEvent: "事件梗概",
+      lvStory: "事件叙事",
+      statDomain: "产品账号域",
+      statSocial: "社交图谱记忆",
+      statTimeline: "人生叙事与梗概",
+      statEvents: "人生事件",
+      statPersons: "人物与画像",
+      statSegments: "观察层素材段",
+      noData: "当前分类下暂无数据",
+      loading: "正在读取数据…",
+      copied: "已复制",
+      copyJson: "复制 JSON",
+      allTies: "全部圈层",
+      core: "核心圈",
+      close: "亲近圈",
+      familiar: "熟识圈",
+      distant: "弱连带",
+      cluesTitle: "线索台账",
+      transcriptTitle: "展开段内清洗原文",
+      synced: "流水线已追平",
+      syncing: "后台消费中",
+    },
+    en: {
+      brandSub: "Memory Workbench · Read-Only Explorer",
+      apiDocs: "API Docs",
+      loadApps: "Load Apps",
+      queryBtn: "Inspect",
+      viewLabel: "View",
+      viewRich: "Structured",
+      pageSize: "Limit",
+      foldAll: "Fold / Expand",
+      loadMore: "Load More",
+      welcomeTitle: "Authenticate & Enter a User ID to Explore Memory Facets",
+      welcomeDesc: "Sign locally in-browser with a first-party App AK/SK or switch across account domains with X-Admin-Token to inspect Social Graph, Life Timeline, Life Events, Psychological Profiles, and Observation Segments.",
+      filterPlaceholder: "Filter visible items…",
+      tabSocial: "Social Graph",
+      tabTimeline: "Life Timeline",
+      tabEvents: "Life Events",
+      tabPersons: "Profile & Persons",
+      tabSegments: "Segments",
+      lvDay: "Day",
+      lvMonth: "Month",
+      lvYear: "Year",
+      lvEvent: "Event Card",
+      lvStory: "Story",
+      statDomain: "Account Domain",
+      statSocial: "Social Graph",
+      statTimeline: "Life Timeline",
+      statEvents: "Life Events",
+      statPersons: "Persons & Profile",
+      statSegments: "Segments",
+      noData: "No records in this view",
+      loading: "Loading…",
+      copied: "Copied",
+      copyJson: "Copy JSON",
+      allTies: "All Ties",
+      core: "Core",
+      close: "Close",
+      familiar: "Familiar",
+      distant: "Distant",
+      cluesTitle: "Clue Ledger",
+      transcriptTitle: "View Rendered Transcript",
+      synced: "Pipeline Synced",
+      syncing: "Processing",
+    }
+  };
+
+  const state = {
+    lang: localStorage.getItem("kristal.wb.lang") || "zh",
+    theme: localStorage.getItem("kristal.wb.theme") || "light",
+    authMode: localStorage.getItem("kristal.wb.authMode") || "aksk",
+    serverAuthMode: "strict",
+    apps: [],
+    overview: null,
+    tab: "social_graph",
+    timelineLevel: "day",
+    view: "rich",
+    cursor: null,
+    loadedItems: [],
+    sgData: null,
+    sgTieFilter: "all",
+    sgSelectedPid: null,
+    sgZoom: 1,
+    sgPan: {x: 0, y: 0},
+  };
+
+  const t = (k) => (I18N[state.lang] && I18N[state.lang][k]) || I18N.zh[k] || k;
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+  }
+
+  function inlineMd(s) {
+    return esc(s)
+      .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+  }
+
+  function renderMd(text) {
+    const out = [];
+    for (const block of String(text || "").split(/\n{2,}/)) {
+      const lines = block.split("\n");
+      if (lines.every((l) => l.startsWith("- ")) || (lines[0].startsWith("**") && lines.length > 1 && lines.slice(1).every((l) => l.startsWith("- ")))) {
+        const copy = [...lines];
+        if (!copy[0].startsWith("- ")) out.push(`<p>${inlineMd(copy.shift())}</p>`);
+        out.push("<ul>" + copy.map((l) => `<li>${inlineMd(l.slice(2))}</li>`).join("") + "</ul>");
+        continue;
+      }
+      if (block.startsWith("#### ")) { out.push(`<h4>${inlineMd(block.slice(5))}</h4>`); continue; }
+      if (block.startsWith("### ")) { out.push(`<h3>${inlineMd(block.slice(4))}</h3>`); continue; }
+      out.push(`<p>${inlineMd(block)}</p>`);
+    }
+    return out.join("");
+  }
+
+  function highlightJson(v) {
+    return esc(JSON.stringify(v, null, 2)).replace(
+      /(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false)\b|\bnull\b|-?\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/gi,
+      (m, s, colon, b) => s
+        ? (colon ? `<span class="k">${s}</span>${colon}` : `<span class="str">${s}</span>`)
+        : b ? `<span class="bool">${m}</span>` : m === "null" ? `<span class="nul">${m}</span>` : `<span class="num">${m}</span>`
+    );
+  }
+
+  /* ---- Theme & Language ---- */
+  function applyTheme() {
+    document.documentElement.setAttribute("data-theme", state.theme);
+    $("themeLabel").textContent = state.theme === "dark" ? "Light" : "Dark";
+    localStorage.setItem("kristal.wb.theme", state.theme);
+  }
+
+  function applyLang() {
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      el.textContent = t(el.dataset.i18n);
+    });
+    $("filterInput").placeholder = t("filterPlaceholder");
+    localStorage.setItem("kristal.wb.lang", state.lang);
+    if (state.overview) {
+      renderOverview();
+      renderTabs();
+      renderSubBar();
+      if (state.tab === "social_graph" && state.sgData) renderSocialWorkspace();
+    }
+  }
+
+  $("themeBtn").onclick = () => {
+    state.theme = state.theme === "dark" ? "light" : "dark";
+    applyTheme();
+    if (state.tab === "social_graph" && state.sgData) drawGraphSvg();
+  };
+  $("langBtn").onclick = () => {
+    state.lang = state.lang === "zh" ? "en" : "zh";
+    applyLang();
+  };
+
+  /* ---- Auth Mode & Persistence ---- */
+  function applyAuthMode() {
+    $("authModeSwitch").querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("on", b.dataset.mode === state.authMode);
+    });
+    $("akskGroup").style.display = state.authMode === "aksk" ? "inline-flex" : "none";
+    $("adminGroup").style.display = state.authMode === "admin" ? "inline-flex" : "none";
+    localStorage.setItem("kristal.wb.authMode", state.authMode);
+  }
+
+  $("authModeSwitch").onclick = (e) => {
+    const btn = e.target.closest("button[data-mode]");
+    if (!btn) return;
+    state.authMode = btn.dataset.mode;
+    applyAuthMode();
+    if (state.authMode === "admin" && $("adminToken").value.trim()) loadAppsSilent();
+  };
+
+  for (const [id, key, store] of [
+    ["ak", "kristal.wb.ak", localStorage],
+    ["user", "kristal.wb.user", localStorage],
+    ["domainCustom", "kristal.wb.domain", localStorage],
+    ["sk", "kristal.wb.sk", sessionStorage],
+    ["adminToken", "kristal.wb.adminToken", sessionStorage],
+  ]) {
+    const saved = store.getItem(key);
+    if (saved) $(id).value = saved;
+    $(id).addEventListener("change", () => store.setItem(key, $(id).value.trim()));
+  }
+
+  const urlQs = new URLSearchParams(location.search);
+  if (urlQs.get("user")) $("user").value = urlQs.get("user");
+  if (urlQs.get("domain")) {
+    $("domainCustom").value = urlQs.get("domain");
+    if (!localStorage.getItem("kristal.wb.authMode")) state.authMode = "admin";
+  }
+  if (urlQs.get("tab")) state.tab = urlQs.get("tab");
+
+  $("domainSelect").onchange = () => {
+    if ($("domainSelect").value) {
+      $("domainCustom").value = $("domainSelect").value;
+      localStorage.setItem("kristal.wb.domain", $("domainSelect").value);
+    }
+  };
+
+  /* ---- Recent Queries ---- */
+  function getRecents() {
+    try { return JSON.parse(localStorage.getItem("kristal.wb.recents") || "[]"); }
+    catch { return []; }
+  }
+  function saveRecent(domain, user) {
+    if (!user) return;
+    const item = {domain: domain || "", user};
+    const next = [item, ...getRecents().filter((x) => !(x.domain === item.domain && x.user === item.user))].slice(0, 6);
+    localStorage.setItem("kristal.wb.recents", JSON.stringify(next));
+    renderRecents();
+  }
+  function removeRecent(domain, user) {
+    const next = getRecents().filter((x) => !(x.domain === domain && x.user === user));
+    localStorage.setItem("kristal.wb.recents", JSON.stringify(next));
+    renderRecents();
+  }
+  function renderRecents() {
+    const list = getRecents();
+    $("recentBar").innerHTML = list.map((r, idx) =>
+      `<span class="recent-chip" data-idx="${idx}" title="Click to switch user">` +
+      `${r.domain ? esc(r.domain) + ":" : ""}${esc(r.user)}<i data-del="${idx}">×</i></span>`
+    ).join("");
+  }
+  $("recentBar").onclick = (e) => {
+    const list = getRecents();
+    const del = e.target.dataset.del;
+    if (del !== undefined) {
+      e.stopPropagation();
+      const r = list[Number(del)];
+      if (r) removeRecent(r.domain, r.user);
+      return;
+    }
+    const chip = e.target.closest(".recent-chip");
+    if (!chip) return;
+    const r = list[Number(chip.dataset.idx)];
+    if (!r) return;
+    $("user").value = r.user;
+    if (r.domain && state.authMode === "admin") {
+      $("domainCustom").value = r.domain;
+      if ([...$("domainSelect").options].some((o) => o.value === r.domain)) $("domainSelect").value = r.domain;
+    }
+    runQuery();
+  };
+
+  /* ---- Signing & HTTP Client ---- */
+  const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const rfc3986 = (v) => encodeURIComponent(v).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+  async function buildAuthHeaders(url) {
+    if (state.authMode === "admin") {
+      const tok = $("adminToken").value.trim() || (state.serverAuthMode === "relaxed" ? "relaxed-local" : "");
+      if (!tok) throw new Error(state.lang === "zh" ? "请填写 X-Admin-Token" : "Missing X-Admin-Token");
+      return {"X-Admin-Token": tok};
+    }
+    const ak = $("ak").value.trim();
+    const sk = $("sk").value.trim();
+    if (!ak) throw new Error(state.lang === "zh" ? "请填写第一方 App 的 AK" : "Missing X-App-Key");
+    if (!sk && state.serverAuthMode === "relaxed") {
+      return {"X-App-Key": ak};
+    }
+    if (!sk) throw new Error(state.lang === "zh" ? "strict 模式下请填写 SK 以进行签名" : "SK required in strict auth_mode");
+    if (!crypto.subtle) {
+      throw new Error(state.lang === "zh" ? "浏览器仅在 localhost 或 HTTPS 下支持 WebCrypto 签名" : "WebCrypto requires localhost or HTTPS");
+    }
+    const u = new URL(url, location.origin);
+    const enc = new TextEncoder();
+    const query = [...u.searchParams.entries()]
+      .sort((a, b) => cmp(a[0], b[0]) || cmp(a[1], b[1]))
+      .map(([k, v]) => rfc3986(k) + "=" + rfc3986(v))
+      .join("&");
+    const ts = String(Math.floor(Date.now() / 1000));
+    const nonce = hex(crypto.getRandomValues(new Uint8Array(8)));
+    const emptyHash = hex(await crypto.subtle.digest("SHA-256", new Uint8Array()));
+    const canonical = ["GET", u.pathname, query, "", ts, nonce, emptyHash].join("\n");
+    const key = await crypto.subtle.importKey("raw", enc.encode(sk), {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+    const sig = hex(await crypto.subtle.sign("HMAC", key, enc.encode(canonical)));
+    return {"X-App-Key": ak, "X-Timestamp": ts, "X-Nonce": nonce, "X-Signature": sig};
+  }
+
+  function activeDomainParam() {
+    if (state.authMode !== "admin") return undefined;
+    return ($("domainCustom").value.trim() || $("domainSelect").value.trim());
+  }
+
+  async function apiGet(path, params = {}) {
+    const cleanParams = {};
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && v !== "") cleanParams[k] = String(v);
+    }
+    const qs = new URLSearchParams(cleanParams).toString();
+    const url = `${BASE}/v1/workbench/${path}${qs ? "?" + qs : ""}`;
+    const headers = await buildAuthHeaders(url);
+    const res = await fetch(url, {headers});
+    const body = await res.json().catch(() => ({}));
+    const tid = res.headers.get("X-Trace-Id") || body.trace_id || "—";
+    $("traceFoot").textContent = `trace_id=${tid} · GET /v1/workbench/${path}`;
+    if (!res.ok || body.code) {
+      throw new Error(`${res.status} ${body.msg || res.statusText}`);
+    }
+    return body.data;
+  }
+
+  /* ---- Server Health & App Discovery ---- */
+  async function checkHealth() {
+    try {
+      const res = await fetch(`${BASE}/healthz`);
+      const body = await res.json();
+      const d = body.data || {};
+      state.serverAuthMode = d.auth_mode || "strict";
+      $("healthDot").className = "health-dot ok";
+      $("healthText").textContent = `${d.storage || "?"} · ${d.pipeline || "?"} · ${d.auth_mode || "?"}`;
+      if (state.serverAuthMode === "relaxed") {
+        $("sk").placeholder = "SK (optional in relaxed mode)";
+      }
+    } catch {
+      $("healthDot").className = "health-dot err";
+      $("healthText").textContent = "offline";
+    }
+  }
+
+  async function loadAppsSilent() {
+    try {
+      const data = await apiGet("apps");
+      state.apps = data.apps || [];
+      if (state.authMode === "admin") {
+        const sel = $("domainSelect");
+        const cur = $("domainCustom").value.trim() || sel.value;
+        const domains = [];
+        const byDomain = new Map();
+        for (const a of state.apps) {
+          if (!byDomain.has(a.account_domain)) {
+            byDomain.set(a.account_domain, []);
+            domains.push(a.account_domain);
+          }
+          byDomain.get(a.account_domain).push(a.name || a.app_id);
+        }
+        sel.innerHTML = `<option value="">-- account_domain (${domains.length}) --</option>` +
+          domains.map((d) => `<option value="${esc(d)}">${esc(d)} (${esc(byDomain.get(d).join(", "))})</option>`).join("");
+        if (cur && domains.includes(cur)) {
+          sel.value = cur;
+        } else if (!cur && domains.length === 1) {
+          sel.value = domains[0];
+          $("domainCustom").value = domains[0];
+        }
+      } else if (state.apps.length === 1) {
+        const a = state.apps[0];
+        $("lockedDomainBadge").style.display = "inline-flex";
+        $("lockedDomainBadge").textContent = `${a.name} · ${a.account_domain}`;
+      }
+    } catch {
+      // Ignore silent pre-fetch failures
+    }
+  }
+
+  $("loadAppsBtn").onclick = async () => {
+    try {
+      await loadAppsSilent();
+      if (!state.apps.length) alert(state.lang === "zh" ? "当前尚无已注册的 active App" : "No active apps registered");
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+
+  /* ---- Overview & Tabs ---- */
+  function fmtCap(n) {
+    return typeof n === "number" && n >= 1000 ? "1000+" : String(n ?? 0);
+  }
+
+  function renderOverview() {
+    const ov = state.overview;
+    if (!ov) {
+      $("overviewGrid").style.display = "none";
+      return;
+    }
+    $("overviewGrid").style.display = "grid";
+    const lt = ov.memories || {};
+    const ltTotal = Object.values(lt).reduce((a, b) => a + b, 0);
+    const sgCount = (ov.by_memory_type && ov.by_memory_type.social_graph) ?? 0;
+    const pipe = ov.pipeline || {latest_revision: 0, consumers: []};
+    const allCaughtUp = pipe.latest_revision === 0 || (pipe.consumers || []).every((c) => c.cursor >= pipe.latest_revision);
+
+    const cards = [
+      {
+        cls: "obsidian",
+        label: t("statDomain"),
+        val: esc(ov.account_domain),
+        sub: `Facets: ${(ov.memory_types || []).join(", ")}`,
+      },
+      {
+        cls: "accent",
+        label: t("statSocial"),
+        val: fmtCap(sgCount),
+        sub: `${fmtCap(ov.social_clues)} clues · ego-network`,
+      },
+      {
+        cls: "cobalt",
+        label: t("statTimeline"),
+        val: fmtCap(ltTotal),
+        sub: `${t("lvDay")} ${lt.day || 0} · ${t("lvMonth")} ${lt.month || 0} · ${t("lvYear")} ${lt.year || 0}`,
+      },
+      {
+        cls: "teal",
+        label: t("statEvents"),
+        val: fmtCap(ov.events),
+        sub: `Event cards ${lt.event || 0} · Stories ${lt.story || 0}`,
+      },
+      {
+        cls: "",
+        label: t("statPersons"),
+        val: fmtCap(ov.persons),
+        sub: `Me + Interpersonal Directory`,
+      },
+      {
+        cls: allCaughtUp ? "ok" : "accent",
+        label: t("statSegments"),
+        val: fmtCap(ov.segments),
+        sub: `rev #${pipe.latest_revision} · ${allCaughtUp ? t("synced") : t("syncing")}`,
+      },
+    ];
+
+    for (const mt of ov.memory_types || []) {
+      if (mt !== "life_timeline" && mt !== "social_graph") {
+        cards.push({
+          cls: "cobalt",
+          label: `Facet · ${mt}`,
+          val: fmtCap((ov.by_memory_type || {})[mt] || 0),
+          sub: "Pluggable MemoryModel",
+        });
+      }
+    }
+
+    $("overviewGrid").innerHTML = cards.map((c) => `
+      <div class="metric-card ${c.cls}">
+        <div class="metric-label"><span>${esc(c.label)}</span></div>
+        <div class="metric-val">${c.val}</div>
+        <div class="metric-sub" title="${esc(c.sub)}">${esc(c.sub)}</div>
+      </div>
+    `).join("");
+
+    if (pipe.consumers && pipe.consumers.length) {
+      $("pipelineFoot").textContent = `revision=${pipe.latest_revision} | ` +
+        pipe.consumers.map((c) => `${c.consumer}:${c.cursor}`).join(" · ");
+    } else {
+      $("pipelineFoot").textContent = "";
+    }
+  }
+
+  function getTabs() {
+    const ov = state.overview;
+    const lt = (ov && ov.memories) || {};
+    const ltTotal = Object.values(lt).reduce((a, b) => a + b, 0);
+    const sgTotal = ov && ov.by_memory_type ? (ov.by_memory_type.social_graph || 0) : 0;
+    const tabs = [
+      {key: "social_graph", label: t("tabSocial"), count: sgTotal},
+      {key: "life_timeline", label: t("tabTimeline"), count: ltTotal},
+      {key: "events", label: t("tabEvents"), count: ov ? ov.events : 0},
+    ];
+    if (ov && ov.memory_types) {
+      for (const mt of ov.memory_types) {
+        if (mt !== "life_timeline" && mt !== "social_graph") {
+          tabs.push({key: `mt:${mt}`, memoryType: mt, label: mt, count: (ov.by_memory_type || {})[mt] || 0});
+        }
+      }
+    }
+    tabs.push(
+      {key: "persons", label: t("tabPersons"), count: ov ? ov.persons : 0},
+      {key: "segments", label: t("tabSegments"), count: ov ? ov.segments : 0},
+    );
+    return tabs;
+  }
+
+  function renderTabs() {
+    const tabs = getTabs();
+    if (!tabs.some((x) => x.key === state.tab)) state.tab = "social_graph";
+    $("navWrap").style.display = "flex";
+    $("toolbar").style.display = "flex";
+    $("tabs").innerHTML = tabs.map((tb) => `
+      <div class="tab ${tb.key === state.tab ? "on" : ""}" data-key="${esc(tb.key)}">
+        <span>${esc(tb.label)}</span>
+        <span class="tab-cnt">${fmtCap(tb.count)}</span>
+      </div>
+    `).join("");
+  }
+
+  function renderSubBar() {
+    const box = $("subBar");
+    if (state.tab === "life_timeline") {
+      const m = (state.overview && state.overview.memories) || {};
+      const levels = [
+        ["day", t("lvDay")],
+        ["month", t("lvMonth")],
+        ["year", t("lvYear")],
+        ["event", t("lvEvent")],
+        ["story", t("lvStory")],
+      ];
+      box.innerHTML = `<div class="subpills">` + levels.map(([k, name]) =>
+        `<span class="subpill ${state.timelineLevel === k ? "on" : ""}" data-lv="${k}">${esc(name)}<em>${fmtCap(m[k] || 0)}</em></span>`
+      ).join("") + `</div>`;
+      box.querySelector(".subpills").onclick = (e) => {
+        const p = e.target.closest(".subpill[data-lv]");
+        if (!p) return;
+        state.timelineLevel = p.dataset.lv;
+        renderSubBar();
+        loadActiveTab(true);
+      };
+    } else if (state.tab === "social_graph") {
+      const ties = [
+        ["all", t("allTies")],
+        ["core", t("core")],
+        ["close", t("close")],
+        ["familiar", t("familiar")],
+        ["distant", t("distant")],
+      ];
+      box.innerHTML = `<div class="subpills">` + ties.map(([k, name]) =>
+        `<span class="subpill ${state.sgTieFilter === k ? "on" : ""}" data-tie="${k}">${esc(name)}</span>`
+      ).join("") + `</div>`;
+      box.querySelector(".subpills").onclick = (e) => {
+        const p = e.target.closest(".subpill[data-tie]");
+        if (!p) return;
+        state.sgTieFilter = p.dataset.tie;
+        renderSubBar();
+        renderSocialWorkspace();
+        renderFilteredList();
+      };
+    } else {
+      box.innerHTML = "";
+    }
+  }
+
+  /* ---- Rich Card Body Renderers ---- */
+  function renderRichBody(item) {
+    const m = item.meta || {};
+    if (m.kind === "life_timeline") return renderLifeTimelineRich(m);
+    if (m.kind === "social_graph") return renderSocialCardRich(m);
+    if (m.kind === "life_event") return renderLifeEventRich(m);
+    if (m.kind === "person") return renderPersonRich(m);
+    if (m.kind === "segment") return renderSegmentRich(m);
+    return `<div class="md">${renderMd(item.text)}</div>`;
+  }
+
+  function renderLifeTimelineRich(m) {
+    const pills = [
+      `<span class="badge obsidian">${esc(m.level_label)}</span>`,
+      `<span class="badge mono">${esc(m.unit)}</span>`,
+      `<span class="badge mono">v${esc(m.version)} · rev #${esc(m.built_revision)}</span>`,
+      `<span class="badge">${esc(m.sources_count)} segments</span>`,
+      `<span class="badge mono">vis:${esc(m.visibility)}</span>`,
+    ];
+    if (m.mood) pills.push(`<span class="badge amber">${esc(m.mood)}</span>`);
+    if (m.impact !== null && m.impact !== undefined) pills.push(`<span class="badge core">Impact ${esc(m.impact)}</span>`);
+    for (const th of m.themes || []) pills.push(`<span class="badge close"># ${esc(th)}</span>`);
+
+    const subBoxes = [];
+    if (m.beats && m.beats.length) {
+      subBoxes.push(`<div class="info-box"><h5>值得记住的事 · Key Beats</h5><ul>${m.beats.map((b) => `<li>${esc(b)}</li>`).join("")}</ul></div>`);
+    }
+    if (m.moments && m.moments.length) {
+      subBoxes.push(`<div class="info-box"><h5>小确幸 · Moments</h5><ul>${m.moments.map((b) => `<li>${esc(b)}</li>`).join("")}</ul></div>`);
+    }
+    if (m.portrait) {
+      subBoxes.push(`<div class="info-box"><h5>当日画像 · Daily Portrait</h5><p>${esc(m.portrait)}</p></div>`);
+    }
+    if (m.cast && m.cast.length) {
+      subBoxes.push(`<div class="info-box"><h5>在场与提及人物 · Cast</h5><ul>${m.cast.map((c) => `<li><b>${esc(c.name)}</b>：${esc(c.text)}</li>`).join("")}</ul></div>`);
+    }
+    if (m.milestones && m.milestones.length) {
+      subBoxes.push(`<div class="info-box"><h5>事件转折点 · Milestones</h5><ul>${m.milestones.map((x) => `<li><span class="tl-day">${esc(x.day)}</span>${esc(x.text)}</li>`).join("")}</ul></div>`);
+    }
+    if (m.state && m.state.length) {
+      subBoxes.push(`<div class="info-box"><h5>日终状态 · End State</h5><ul>${m.state.map((c) => `<li><b>${esc(c.person)}</b>：${esc(c.text)}</li>`).join("")}</ul></div>`);
+    }
+
+    return `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${pills.join("")}</div>
+      ${m.logline ? `<div class="callout"><b>Logline · </b>${esc(m.logline)}</div>` : ""}
+      ${m.summary ? `<div class="callout"><b>梗概 · </b>${esc(m.summary)}${m.impact_why ? `（${esc(m.impact_why)}）` : ""}</div>` : ""}
+      ${m.narrative ? `<div class="prose">${esc(m.narrative)}</div>` : ""}
+      ${subBoxes.length ? `<div class="section-grid">${subBoxes.join("")}</div>` : ""}
+    `;
+  }
+
+  function renderSocialCardRich(m) {
+    const tieCls = ["core", "close", "familiar", "distant"].includes(m.tie_strength) ? m.tie_strength : "familiar";
+    const pills = [
+      `<span class="badge ${tieCls}">${esc(m.tie_label || m.tie_strength)}</span>`,
+      `<span class="badge obsidian">${esc(m.relation_to_user)}</span>`,
+      `<span class="badge mono">${esc(m.clue_count)} clues</span>`,
+      m.first_day ? `<span class="badge mono">${esc(m.first_day)} → ${esc(m.last_day)}</span>` : "",
+      `<span class="badge mono">vis:${esc(m.visibility)}</span>`,
+    ].filter(Boolean);
+    if (m.aliases && m.aliases.length) {
+      pills.push(`<span class="badge">别名: ${esc(m.aliases.join(" / "))}</span>`);
+    }
+
+    const cluesHtml = (m.clues || []).length ? `
+      <details class="transcript-box" style="margin-top:14px">
+        <summary>${esc(t("cluesTitle"))} (${m.clues.length})</summary>
+        <div style="padding:12px 16px;background:var(--surface)">
+          <div class="tl-list">
+            ${m.clues.map((c) => `
+              <div class="tl-item ${c.milestone ? "milestone" : ""}">
+                <div>
+                  <span class="tl-day">${esc(c.day)}</span>
+                  <span class="badge">${esc(c.mode_label)}</span>
+                  <span class="badge mono">w=${esc(c.weight)}</span>
+                  <span class="badge mono">${esc(c.segment_id)}</span>
+                </div>
+                <div style="margin-top:4px;color:var(--ink)">${esc(c.summary)}</div>
+                ${c.relation_signal ? `<div style="font-size:12.5px;color:var(--muted);margin-top:2px">关系信号：${esc(c.relation_signal)}</div>` : ""}
+                ${(c.quotes || []).length ? `<div style="font-size:12px;color:var(--accent);margin-top:3px">“${esc(c.quotes.join("” / “"))}”</div>` : ""}
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      </details>
+    ` : "";
+
+    return `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${pills.join("")}</div>
+      ${m.relation_status ? `<div class="callout"><b>当前关系阶段 · </b>${esc(m.relation_status)}</div>` : ""}
+      ${m.narrative ? `<div class="prose">${esc(m.narrative)}</div>` : ""}
+      <div class="section-grid">
+        ${m.identity ? `<div class="info-box"><h5>人物身份 · Identity</h5><p>${esc(m.identity)}</p></div>` : ""}
+        ${m.traits ? `<div class="info-box"><h5>性格与特质 · Traits</h5><p>${esc(m.traits)}</p></div>` : ""}
+        ${m.dynamics ? `<div class="info-box" style="grid-column: 1 / -1"><h5>相处模式与张力 · Dynamics</h5><p>${esc(m.dynamics)}</p></div>` : ""}
+      </div>
+      ${(m.shared_experiences || []).length ? `
+        <div class="info-box" style="margin-top:12px">
+          <h5>共同经历 · Shared Experiences (${m.shared_experiences.length})</h5>
+          <div class="tl-list">
+            ${m.shared_experiences.map((s) => `
+              <div class="tl-item ${s.milestone ? "milestone" : ""}">
+                <span class="tl-day">${esc(s.day)}</span>
+                ${s.milestone ? `<span class="badge core" style="margin-right:6px">关键节点</span>` : ""}
+                <span>${esc(s.text)}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+      ${(m.related_persons || []).length ? `
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <span style="font-size:12px;color:var(--muted);font-weight:600">关联人物关系边：</span>
+          ${m.related_persons.map((p) => `
+            <span class="badge close" data-jump-pid="${esc(p.person_id)}" style="cursor:pointer">
+              ${esc(p.name)} · ${esc(p.type)}${p.description ? ` (${esc(p.description)})` : ""}
+            </span>
+          `).join("")}
+        </div>
+      ` : ""}
+      ${cluesHtml}
+    `;
+  }
+
+  function renderLifeEventRich(m) {
+    const pct = Math.round(Math.min(1, Math.max(0, Number(m.attention || 0))) * 100);
+    return `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+        <span class="badge obsidian">${esc(m.nature_label)}</span>
+        <span class="badge close">${esc(m.category_label)}</span>
+        <span class="badge ${m.status === "active" ? "ok" : "amber"}">${esc(m.status_label)}${m.outcome_label ? " · " + esc(m.outcome_label) : ""}</span>
+        <span class="badge mono">${esc(m.days)} days · ${esc(m.first_when)} → ${esc(m.last_when)}</span>
+        <span class="badge mono">attention ${pct}%</span>
+      </div>
+      ${m.summary ? `<div class="callout">${esc(m.summary)}</div>` : ""}
+      ${(m.entries || []).length ? `
+        <div class="info-box">
+          <h5>事件进展记录 · Chronological Entries (${m.entries.length})</h5>
+          <div class="tl-list">
+            ${m.entries.map((e) => `
+              <div class="tl-item">
+                <span class="tl-day">${esc(e.day)}</span>
+                <span>${esc(e.fact)}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+    `;
+  }
+
+  function renderPersonRich(m) {
+    const isMe = m.person_type === "user";
+    const pills = [
+      `<span class="badge ${isMe ? "obsidian" : "familiar"}">${esc(m.person_type)}</span>`,
+      `<span class="badge">${esc(m.source_label)}</span>`,
+      m.relation_to_user ? `<span class="badge close">${esc(m.relation_to_user)}</span>` : "",
+      m.merged_into ? `<span class="badge amber">已合并 → ${esc(m.merged_into)}</span>` : "",
+      m.deleted ? `<span class="badge core">已软删除</span>` : "",
+    ].filter(Boolean);
+    if (m.aliases && m.aliases.length) pills.push(`<span class="badge">别名: ${esc(m.aliases.join(" / "))}</span>`);
+    if (m.spoken_names && m.spoken_names.length) pills.push(`<span class="badge mono">同音词: ${esc(m.spoken_names.join(" / "))}</span>`);
+
+    const hero = [];
+    if (m.stress_index) {
+      const sc = Number(m.stress_index.score || 0);
+      hero.push(`
+        <div class="info-box">
+          <h5>压力指数 · Stress Index <span>${esc(m.stress_index.updated_at)}</span></h5>
+          <div style="display:flex;align-items:baseline;gap:10px">
+            <span style="font-size:28px;font-weight:800;font-variant-numeric:tabular-nums">${sc}</span>
+            <span class="badge ${sc >= 61 ? "core" : sc >= 41 ? "amber" : "ok"}">${esc(m.stress_index.level)}</span>
+          </div>
+          <div class="meter-track"><div class="meter-fill" style="width:${Math.min(100, Math.max(2, sc))}%"></div></div>
+        </div>
+      `);
+    }
+    if (m.mbti) {
+      hero.push(`
+        <div class="info-box">
+          <h5>MBTI 人格推测（仅供参考） <span>${esc(m.mbti.updated_at)}</span></h5>
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+            <span style="font:700 20px var(--mono);color:var(--accent)">${esc(m.mbti.type)}</span>
+            <span class="badge obsidian">${esc(m.mbti.name)} · ${esc(m.mbti.group)}</span>
+          </div>
+          <p style="font-size:12.5px;color:var(--muted)">${esc(m.mbti.summary)}</p>
+          ${(m.mbti.axes || []).map((a) => `
+            <div class="mbti-axis"><b>${esc(a.pick)} · ${esc(a.name)}</b>${esc(a.why)}</div>
+          `).join("")}
+        </div>
+      `);
+    }
+
+    const metaDesc = [
+      m.description ? `<div class="info-box"><h5>基本描述</h5><p>${esc(m.description)}</p></div>` : "",
+      m.appearance ? `<div class="info-box"><h5>外貌特征</h5><p>${esc(m.appearance)}</p></div>` : "",
+      m.voice_traits ? `<div class="info-box"><h5>声音与说话习惯</h5><p>${esc(m.voice_traits)}</p></div>` : "",
+    ].filter(Boolean);
+
+    const dimsHtml = (m.dimensions || []).map((d) => `
+      <div class="info-box">
+        <h5>${esc(d.label)} <span style="font-family:var(--mono);font-weight:400">${esc(d.updated_at)}</span></h5>
+        <p>${esc(d.text)}</p>
+      </div>
+    `).join("");
+
+    const signsHtml = (m.signs || []).length ? `
+      <details class="transcript-box" style="margin-top:14px">
+        <summary>底层事实信号 · Behavioral Signs (${m.signs.length})</summary>
+        <div style="padding:12px 16px;background:var(--surface)">
+          <div class="tl-list">
+            ${m.signs.map((s) => `
+              <div class="tl-item">
+                <span class="tl-day">${esc(s.day)}</span>
+                <span class="badge amber" style="margin-right:6px">${esc(s.kind_label)}</span>
+                <span>${esc(s.what)}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      </details>
+    ` : "";
+
+    const interpHtml = (m.interpretations || []).filter((x) => x.value).map((x) => `
+      <div class="info-box" style="margin-top:12px">
+        <h5>第二层解读 · ${esc(x.label)} <span>依据 ${esc(x.based_on || "—")}</span></h5>
+        ${x.note ? `<div class="callout">${esc(x.note_label)}：${esc(x.note)}</div>` : ""}
+        <p>${esc(x.value)}</p>
+      </div>
+    `).join("");
+
+    return `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${pills.join("")}</div>
+      ${hero.length ? `<div class="profile-hero">${hero.join("")}</div>` : ""}
+      ${metaDesc.length ? `<div class="section-grid" style="margin-bottom:12px">${metaDesc.join("")}</div>` : ""}
+      ${dimsHtml ? `<div class="section-grid">${dimsHtml}</div>` : (isMe ? `<div style="color:var(--muted);font-size:13px">尚未生成深度心理画像（当日叙事完成后自动蒸馏）</div>` : "")}
+      ${interpHtml}
+      ${signsHtml}
+    `;
+  }
+
+  function renderSegmentRich(m) {
+    const pills = [
+      `<span class="badge obsidian mono">${esc(m.item_kind)}</span>`,
+      `<span class="badge mono">${esc(m.when)} (${esc(m.utc_offset)})</span>`,
+      `<span class="badge mono">app:${esc(m.owner_app_id)}</span>`,
+      `<span class="badge ${m.visibility === "once" || m.visibility === "private" ? "core" : "familiar"}">vis:${esc(m.visibility)}</span>`,
+      `<span class="badge mono">rev #${esc(m.revision)}</span>`,
+      m.superseded ? `<span class="badge amber">已被替代 Superseded</span>` : "",
+    ].filter(Boolean);
+    for (const tg of m.tags || []) pills.push(`<span class="badge close"># ${esc(tg)}</span>`);
+
+    return `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${pills.join("")}</div>
+      ${m.scene ? `<div class="callout"><b>现场 Scene · </b>${esc(m.scene)}</div>` : ""}
+      ${m.summary ? `<div class="prose" style="margin:8px 0">${esc(m.summary)}</div>` : ""}
+      ${m.mood ? `<div style="font-size:13px;color:var(--muted);margin-bottom:10px"><b>场内状态：</b>${esc(m.mood)}</div>` : ""}
+      ${(m.topics || []).length ? `
+        <div class="info-box">
+          <h5>段内事件与话题清单 · Extracted Topics (${m.topics.length})</h5>
+          <div class="tl-list">
+            ${m.topics.map((tp) => `
+              <div class="tl-item">
+                <span class="badge" style="margin-right:5px">${esc(tp.mode)}</span>
+                <span class="badge mono" style="margin-right:5px">${esc(tp.whose)} · ${esc(tp.span)}</span>
+                ${(tp.domains || []).map((d) => `<span class="badge core" style="margin-right:5px">${esc(d)}</span>`).join("")}
+                <span>${esc(tp.what)}</span>
+                ${tp.quote ? `<div style="font-size:12px;color:var(--accent);margin-top:3px">“${esc(tp.quote)}”</div>` : ""}
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+      ${m.transcript ? `
+        <details class="transcript-box">
+          <summary>${esc(t("transcriptTitle"))} (${m.transcript.length} chars · ${(m.item_ids || []).length} source items)</summary>
+          <pre>${esc(m.transcript)}</pre>
+        </details>
+      ` : ""}
+    `;
+  }
+
+  function createCardEl(item) {
+    const el = document.createElement("div");
+    el.className = "card";
+    el.dataset.itemId = item.id;
+    if (item.meta && item.meta.person_id) el.dataset.personId = item.meta.person_id;
+
+    el.innerHTML = `
+      <div class="card-hd">
+        <svg class="card-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <polyline points="6 9 12 15 18 9"></polyline>
+        </svg>
+        <div class="card-title-wrap">
+          <span class="card-title">${esc(item.title)}</span>
+          <span class="card-sub">${esc(item.subtitle || "")}</span>
+        </div>
+        <span class="card-id" title="Click to copy ID">${esc(item.id)}</span>
+      </div>
+      <div class="card-bd">
+        <div class="card-tabs">
+          <span data-v="rich">${esc(t("viewRich"))}</span>
+          <span data-v="text">Markdown</span>
+          <span data-v="raw">JSON</span>
+          <span class="copy-btn" data-v="copy">${esc(t("copyJson"))}</span>
+        </div>
+        <div class="card-content"></div>
+      </div>
+    `;
+
+    const contentBox = el.querySelector(".card-content");
+    const showView = (v) => {
+      el.querySelectorAll(".card-tabs span[data-v]").forEach((s) => s.classList.toggle("on", s.dataset.v === v));
+      if (v === "raw") {
+        contentBox.innerHTML = `<pre class="json">${highlightJson(item.raw)}</pre>`;
+      } else if (v === "text") {
+        contentBox.innerHTML = `<div class="md">${renderMd(item.text)}</div>`;
+      } else {
+        contentBox.innerHTML = renderRichBody(item);
+      }
+    };
+
+    el.querySelector(".card-hd").onclick = (e) => {
+      if (e.target.closest(".card-id")) {
+        navigator.clipboard.writeText(item.id);
+        const badge = e.target.closest(".card-id");
+        const orig = badge.textContent;
+        badge.textContent = t("copied");
+        setTimeout(() => { badge.textContent = orig; }, 900);
+        return;
+      }
+      el.classList.toggle("fold");
+    };
+
+    el.querySelectorAll(".card-tabs span").forEach((s) => {
+      s.onclick = () => {
+        if (s.dataset.v === "copy") {
+          navigator.clipboard.writeText(JSON.stringify(item.raw, null, 2));
+          s.textContent = t("copied");
+          setTimeout(() => { s.textContent = t("copyJson"); }, 1100);
+        } else {
+          showView(s.dataset.v);
+        }
+      };
+    });
+
+    contentBox.addEventListener("click", (e) => {
+      const jump = e.target.closest("[data-jump-pid]");
+      if (jump && state.tab === "social_graph") {
+        selectSocialNode(jump.dataset.jumpPid, true);
+      }
+    });
+
+    el._showView = showView;
+    showView(state.view);
+    return el;
+  }
+
+  /* ---- Interactive SVG Social Graph ---- */
+  const TIE_COLORS = {
+    core: "#d9381e",
+    close: "#1d4ed8",
+    familiar: "#0f766e",
+    distant: "#6e7482",
+  };
+  const TIE_RADII = {core: 95, close: 155, familiar: 210, distant: 255};
+
+  function renderSocialWorkspace() {
+    const wrap = $("sgWorkspaceWrap");
+    const sg = state.sgData;
+    if (state.tab !== "social_graph" || !sg || !(sg.nodes || []).length) {
+      wrap.style.display = "none";
+      wrap.innerHTML = "";
+      return;
+    }
+    wrap.style.display = "block";
+    wrap.innerHTML = `
+      <div class="sg-workspace">
+        <div class="sg-canvas-card">
+          <div class="sg-canvas-hd">
+            <span style="font-weight:700;font-size:13.5px">Ego-Centric Social Network · 人际圈层图谱</span>
+            <span class="badge mono">${sg.nodes.length} nodes · ${sg.edges.length} edges</span>
+          </div>
+          <div class="sg-canvas-wrap" id="sgCanvasWrap">
+            <svg class="sg-svg" id="sgSvg" viewBox="-320 -270 640 540"></svg>
+            <div class="sg-legend">
+              <span><i style="background:var(--ink)"></i>Me</span>
+              <span><i style="background:${TIE_COLORS.core}"></i>${esc(t("core"))}</span>
+              <span><i style="background:${TIE_COLORS.close}"></i>${esc(t("close"))}</span>
+              <span><i style="background:${TIE_COLORS.familiar}"></i>${esc(t("familiar"))}</span>
+              <span><i style="background:${TIE_COLORS.distant}"></i>${esc(t("distant"))}</span>
+            </div>
+            <div class="sg-zoom">
+              <button type="button" id="zoomInBtn" title="Zoom In">+</button>
+              <button type="button" id="zoomOutBtn" title="Zoom Out">−</button>
+              <button type="button" id="zoomResetBtn" title="Reset">⟲</button>
+            </div>
+          </div>
+        </div>
+        <div class="sg-inspector" id="sgInspector"></div>
+      </div>
+    `;
+
+    $("zoomInBtn").onclick = () => { state.sgZoom = Math.min(2.4, state.sgZoom * 1.2); drawGraphSvg(); };
+    $("zoomOutBtn").onclick = () => { state.sgZoom = Math.max(0.55, state.sgZoom / 1.2); drawGraphSvg(); };
+    $("zoomResetBtn").onclick = () => { state.sgZoom = 1; state.sgPan = {x: 0, y: 0}; drawGraphSvg(); };
+
+    const svgEl = $("sgSvg");
+    let dragging = false, startPt = {x: 0, y: 0};
+    svgEl.onmousedown = (e) => {
+      if (e.target.closest(".sg-node")) return;
+      dragging = true;
+      startPt = {x: e.clientX - state.sgPan.x, y: e.clientY - state.sgPan.y};
+    };
+    window.onmousemove = (e) => {
+      if (!dragging) return;
+      state.sgPan = {x: e.clientX - startPt.x, y: e.clientY - startPt.y};
+      const g = svgEl.querySelector("#sgViewport");
+      if (g) g.setAttribute("transform", `translate(${state.sgPan.x},${state.sgPan.y}) scale(${state.sgZoom})`);
+    };
+    window.onmouseup = () => { dragging = false; };
+
+    const humans = sg.nodes.filter((n) => !n.is_user && (state.sgTieFilter === "all" || n.tie_strength === state.sgTieFilter));
+    if (!state.sgSelectedPid || !humans.some((n) => n.person_id === state.sgSelectedPid)) {
+      state.sgSelectedPid = humans.length ? humans[0].person_id : null;
+    }
+    drawGraphSvg();
+    renderSocialInspector();
+  }
+
+  function drawGraphSvg() {
+    const svg = $("sgSvg");
+    const sg = state.sgData;
+    if (!svg || !sg) return;
+    const isDark = state.theme === "dark";
+    const ringStroke = isDark ? "#252b3b" : "#e5e3db";
+    const edgeBase = isDark ? "#3b4358" : "#cbd5e1";
+    const labelColor = isDark ? "#e5e7eb" : "#111318";
+    const mutedColor = isDark ? "#8b93a7" : "#6e7482";
+
+    const meNode = sg.nodes.find((n) => n.is_user) || sg.nodes[0];
+    const others = sg.nodes.filter((n) => !n.is_user && (state.sgTieFilter === "all" || n.tie_strength === state.sgTieFilter));
+    const pos = new Map();
+    if (meNode) pos.set(meNode.person_id, {x: 0, y: 0, node: meNode});
+
+    const buckets = {core: [], close: [], familiar: [], distant: []};
+    for (const n of others) {
+      const k = buckets[n.tie_strength] ? n.tie_strength : "familiar";
+      buckets[k].push(n);
+    }
+
+    let angleOffset = -Math.PI / 2;
+    for (const [tie, arr] of Object.entries(buckets)) {
+      if (!arr.length) continue;
+      const r = TIE_RADII[tie];
+      arr.forEach((n, idx) => {
+        const theta = angleOffset + (2 * Math.PI * idx) / arr.length;
+        pos.set(n.person_id, {
+          x: Math.round(r * Math.cos(theta) * 10) / 10,
+          y: Math.round(r * Math.sin(theta) * 10) / 10,
+          node: n,
+        });
+      });
+      angleOffset += Math.PI / 5;
+    }
+
+    const ringsSvg = Object.entries(TIE_RADII).map(([tie, r]) => `
+      <circle cx="0" cy="0" r="${r}" fill="none" stroke="${ringStroke}" stroke-dasharray="4 4" stroke-width="1"/>
+      <text x="6" y="${-r + 12}" fill="${mutedColor}" font-size="10" font-family="var(--mono)">${esc(t(tie))}</text>
+    `).join("");
+
+    const sel = state.sgSelectedPid;
+    const edgesSvg = sg.edges.filter((e) => pos.has(e.from_person_id) && pos.has(e.to_person_id)).map((e) => {
+      const a = pos.get(e.from_person_id);
+      const b = pos.get(e.to_person_id);
+      const active = sel && (e.from_person_id === sel || e.to_person_id === sel);
+      const stroke = active ? (TIE_COLORS[e.tie_strength] || "#d9381e") : edgeBase;
+      const width = active ? 2.2 : (e.is_peer ? 1.4 : 1.1);
+      const opacity = sel && !active ? 0.28 : 0.88;
+      if (e.is_peer) {
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        const cx = mx * 0.72, cy = my * 0.72;
+        return `
+          <path d="M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}" fill="none" stroke="${stroke}"
+                stroke-width="${width}" stroke-dasharray="5 3" opacity="${opacity}"/>
+          ${active && e.type ? `<text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="${stroke}" font-size="10.5" font-weight="600">${esc(e.type)}</text>` : ""}
+        `;
+      }
+      const lx = (a.x + b.x) * 0.54, ly = (a.y + b.y) * 0.54;
+      return `
+        <line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${stroke}" stroke-width="${width}" opacity="${opacity}"/>
+        ${active && e.type ? `<text x="${lx}" y="${ly - 4}" text-anchor="middle" fill="${stroke}" font-size="10.5" font-weight="600">${esc(e.type)}</text>` : ""}
+      `;
+    }).join("");
+
+    const nodesSvg = [...pos.values()].map(({x, y, node}) => {
+      const isMe = node.is_user;
+      const isSel = node.person_id === sel;
+      const fill = isMe ? (isDark ? "#f3f4f6" : "#111318") : (TIE_COLORS[node.tie_strength] || TIE_COLORS.familiar);
+      const r = isMe ? 20 : Math.min(18, 11 + Math.sqrt(node.clue_count || 1) * 1.8);
+      const textFill = isMe ? (isDark ? "#0b0d11" : "#ffffff") : "#ffffff";
+      const shortChar = isMe ? "ME" : [...(node.name || "?")][0];
+      return `
+        <g class="sg-node" data-pid="${esc(node.person_id)}" transform="translate(${x},${y})" style="cursor:pointer">
+          ${isSel ? `<circle r="${r + 6}" fill="none" stroke="${fill}" stroke-width="2" opacity="0.45"/>` : ""}
+          <circle r="${r}" fill="${fill}" stroke="${isDark ? "#13161e" : "#ffffff"}" stroke-width="2.2"/>
+          <text y="4" text-anchor="middle" fill="${textFill}" font-size="${isMe ? 10 : 11}" font-weight="700">${esc(shortChar)}</text>
+          <text y="${r + 14}" text-anchor="middle" fill="${labelColor}" font-size="12" font-weight="${isSel ? 700 : 600}">${esc(node.name || node.person_id)}</text>
+          ${!isMe && node.relation_to_user ? `<text y="${r + 27}" text-anchor="middle" fill="${mutedColor}" font-size="10.5">${esc(node.relation_to_user)}</text>` : ""}
+        </g>
+      `;
+    }).join("");
+
+    svg.innerHTML = `<g id="sgViewport" transform="translate(${state.sgPan.x},${state.sgPan.y}) scale(${state.sgZoom})">${ringsSvg}${edgesSvg}${nodesSvg}</g>`;
+    svg.querySelectorAll(".sg-node").forEach((g) => {
+      g.onclick = () => {
+        const pid = g.dataset.pid;
+        const n = sg.nodes.find((x) => x.person_id === pid);
+        if (n && !n.is_user) selectSocialNode(pid, false);
+      };
+    });
+  }
+
+  function selectSocialNode(pid, scrollCard) {
+    state.sgSelectedPid = pid;
+    drawGraphSvg();
+    renderSocialInspector();
+    document.querySelectorAll("#listContainer .card").forEach((c) => {
+      const match = c.dataset.personId === pid;
+      c.classList.toggle("highlight", match);
+      if (match && scrollCard) c.scrollIntoView({behavior: "smooth", block: "center"});
+    });
+  }
+
+  function renderSocialInspector() {
+    const box = $("sgInspector");
+    const sg = state.sgData;
+    if (!box || !sg) return;
+    const item = (sg.items || []).find((it) => it.meta && it.meta.person_id === state.sgSelectedPid);
+    const node = (sg.nodes || []).find((n) => n.person_id === state.sgSelectedPid);
+    if (!item && !node) {
+      box.innerHTML = `<div class="sg-inspector-empty">${esc(t("noData"))}</div>`;
+      return;
+    }
+    if (item) {
+      box.innerHTML = `
+        <div style="padding:14px 18px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;background:var(--surface-alt)">
+          <div>
+            <div style="font-weight:700;font-size:16px">${esc(item.title)}</div>
+            <div style="font-size:12px;color:var(--muted)">${esc(item.subtitle)}</div>
+          </div>
+          <span class="card-id">${esc(item.meta.person_id)}</span>
+        </div>
+        <div style="padding:16px 18px">${renderSocialCardRich(item.meta)}</div>
+      `;
+      box.querySelectorAll("[data-jump-pid]").forEach((el) => {
+        el.onclick = () => selectSocialNode(el.dataset.jumpPid, false);
+      });
+    } else if (node) {
+      box.innerHTML = `
+        <div style="padding:18px">
+          <h3 style="margin:0 0 6px">${esc(node.name)}</h3>
+          <div style="display:flex;gap:6px;margin-bottom:12px">
+            <span class="badge">${esc(node.source)}</span>
+            ${node.relation_to_user ? `<span class="badge close">${esc(node.relation_to_user)}</span>` : ""}
+          </div>
+          <p style="color:var(--muted);font-size:13.5px">${esc(node.summary || "该人物由外部/手动登记，尚无自动提取的社交记忆卡片。")}</p>
+        </div>
+      `;
+    }
+  }
+
+  /* ---- Data Loading & Filtering ---- */
+  function matchesFilter(item, kw) {
+    if (state.tab === "social_graph" && state.sgTieFilter !== "all") {
+      if (!item.meta || item.meta.tie_strength !== state.sgTieFilter) return false;
+    }
+    if (!kw) return true;
+    const hay = `${item.id}\n${item.title}\n${item.subtitle}\n${item.text}`.toLowerCase();
+    return hay.includes(kw);
+  }
+
+  function renderFilteredList() {
+    const kw = $("filterInput").value.trim().toLowerCase();
+    const listBox = $("listContainer");
+    listBox.innerHTML = "";
+    const filtered = state.loadedItems.filter((it) => matchesFilter(it, kw));
+    if (!filtered.length) {
+      listBox.innerHTML = `<div class="empty-state"><p>${esc(t("noData"))}</p></div>`;
+    } else {
+      filtered.forEach((it) => listBox.appendChild(createCardEl(it)));
+    }
+    $("loadedStat").textContent = `${filtered.length}/${state.loadedItems.length}` + (state.cursor ? "+" : "");
+  }
+
+  async function loadActiveTab(reset) {
+    const user = $("user").value.trim();
+    if (!user) return;
+    const domain = activeDomainParam();
+    if (reset) {
+      state.cursor = null;
+      state.loadedItems = [];
+      $("listContainer").innerHTML = `<div class="empty-state"><p>${esc(t("loading"))}</p></div>`;
+      $("sgWorkspaceWrap").style.display = "none";
+    }
+    $("moreBtn").disabled = true;
+
+    try {
+      if (state.tab === "social_graph") {
+        const sg = await apiGet("social_graph", {user_id: user, account_domain: domain});
+        state.sgData = sg;
+        state.loadedItems = sg.items || [];
+        state.cursor = null;
+        renderSocialWorkspace();
+        renderFilteredList();
+        $("moreBtn").style.display = "none";
+        return;
+      }
+
+      const limit = $("limitSelect").value;
+      let page;
+      if (state.tab === "life_timeline") {
+        page = await apiGet("memories", {
+          user_id: user,
+          account_domain: domain,
+          memory_type: "life_timeline",
+          level: state.timelineLevel,
+          limit,
+          cursor: state.cursor,
+        });
+      } else if (state.tab.startsWith("mt:")) {
+        const mt = state.tab.slice(3);
+        page = await apiGet("memories", {
+          user_id: user,
+          account_domain: domain,
+          memory_type: mt,
+          limit,
+          cursor: state.cursor,
+        });
+      } else {
+        page = await apiGet(state.tab, {
+          user_id: user,
+          account_domain: domain,
+          limit,
+          cursor: state.cursor,
+        });
+      }
+
+      state.loadedItems = reset ? (page.items || []) : [...state.loadedItems, ...(page.items || [])];
+      state.cursor = page.next_cursor || null;
+      renderFilteredList();
+      $("moreBtn").style.display = state.cursor ? "inline-flex" : "none";
+    } catch (e) {
+      $("listContainer").innerHTML = `<div class="err-banner">${esc(e.message)}</div>`;
+      $("moreBtn").style.display = "none";
+    } finally {
+      $("moreBtn").disabled = false;
+    }
+  }
+
+  async function runQuery() {
+    const user = $("user").value.trim();
+    if (!user) {
+      $("listContainer").innerHTML = `<div class="err-banner">${state.lang === "zh" ? "请填写要查询的 user_id" : "Please enter user_id"}</div>`;
+      return;
+    }
+    const domain = activeDomainParam();
+    if (state.authMode === "admin" && !domain) {
+      $("listContainer").innerHTML = `<div class="err-banner">${state.lang === "zh" ? "使用 Admin Token 时请选择或填写 account_domain（可先点“加载产品域”）" : "Please select or enter account_domain in Admin mode"}</div>`;
+      return;
+    }
+
+    const nextUrl = new URL(location.href);
+    nextUrl.searchParams.set("user", user);
+    if (domain) nextUrl.searchParams.set("domain", domain);
+    else nextUrl.searchParams.delete("domain");
+    nextUrl.searchParams.set("tab", state.tab);
+    history.replaceState(null, "", nextUrl);
+
+    try {
+      loadAppsSilent();
+      const ov = await apiGet("overview", {user_id: user, account_domain: domain});
+      state.overview = ov;
+      saveRecent(ov.account_domain, user);
+      renderOverview();
+      renderTabs();
+      renderSubBar();
+      await loadActiveTab(true);
+    } catch (e) {
+      state.overview = null;
+      renderOverview();
+      $("listContainer").innerHTML = `<div class="err-banner">${esc(e.message)}</div>`;
+    }
+  }
+
+  /* ---- Wire UI Events ---- */
+  $("goBtn").onclick = runQuery;
+  $("user").addEventListener("keydown", (e) => { if (e.key === "Enter") runQuery(); });
+  $("domainCustom").addEventListener("keydown", (e) => { if (e.key === "Enter") runQuery(); });
+
+  $("tabs").onclick = (e) => {
+    const tb = e.target.closest(".tab[data-key]");
+    if (!tb) return;
+    state.tab = tb.dataset.key;
+    const nextUrl = new URL(location.href);
+    nextUrl.searchParams.set("tab", state.tab);
+    history.replaceState(null, "", nextUrl);
+    renderTabs();
+    renderSubBar();
+    loadActiveTab(true);
+  };
+
+  $("moreBtn").onclick = () => loadActiveTab(false);
+  $("limitSelect").onchange = () => loadActiveTab(true);
+  $("filterInput").oninput = () => renderFilteredList();
+
+  $("viewSwitch").onclick = (e) => {
+    const span = e.target.closest("span[data-v]");
+    if (!span) return;
+    state.view = span.dataset.v;
+    $("viewSwitch").querySelectorAll("span").forEach((s) => s.classList.toggle("on", s.dataset.v === state.view));
+    document.querySelectorAll("#listContainer .card").forEach((c) => c._showView && c._showView(state.view));
+  };
+
+  $("foldAllBtn").onclick = () => {
+    const cards = [...document.querySelectorAll("#listContainer .card")];
+    const shouldFold = cards.some((c) => !c.classList.contains("fold"));
+    cards.forEach((c) => c.classList.toggle("fold", shouldFold));
+  };
+
+  /* ---- Boot ---- */
+  applyTheme();
+  applyAuthMode();
+  applyLang();
+  renderRecents();
+  checkHealth().then(async () => {
+    if (state.serverAuthMode === "relaxed") {
+      $("adminToken").placeholder = "X-Admin-Token (optional in relaxed mode)";
+      if (!localStorage.getItem("kristal.wb.authMode") && !$("ak").value.trim()) {
+        state.authMode = "admin";
+        applyAuthMode();
+      }
+    }
+    if (state.authMode === "admin" && ($("adminToken").value.trim() || state.serverAuthMode === "relaxed")) {
+      await loadAppsSilent();
+    }
+    const hasAk = $("ak").value.trim() && ($("sk").value.trim() || state.serverAuthMode === "relaxed");
+    const hasAdmin = ($("adminToken").value.trim() || state.serverAuthMode === "relaxed") &&
+      ($("domainCustom").value.trim() || $("domainSelect").value.trim());
+    if ($("user").value.trim() && ((state.authMode === "aksk" && hasAk) || (state.authMode === "admin" && hasAdmin))) {
+      runQuery();
+    }
+  });
+})();
+</script>
+</body>
+</html>
