@@ -241,14 +241,22 @@ class SocialGraphAppService:
             nodes.append(node)
 
         edges: list[dict[str, Any]] = []
-        seen_pairs: set[tuple[str, str, str]] = set()
+        seen_exact: set[tuple[str, str, str]] = set()
+        seen_mem_pairs: set[tuple[str, str]] = set()
         for r in self.ctx.people.all_relations(d, u):
             if r.from_person_id not in kept_pids or r.to_person_id not in kept_pids:
                 continue
-            pair = (r.from_person_id, r.to_person_id, r.type)
-            if pair in seen_pairs:
-                continue
-            seen_pairs.add(pair)
+            undir = tuple(sorted((r.from_person_id, r.to_person_id)))
+            if r.source == "user":
+                pair = (r.from_person_id, r.to_person_id, r.type)
+                if pair in seen_exact:
+                    continue
+                seen_exact.add(pair)
+                seen_mem_pairs.add(undir)
+            else:
+                if undir in seen_mem_pairs:
+                    continue
+                seen_mem_pairs.add(undir)
             edge: dict[str, Any] = {
                 "edge_id": r.relation_id,
                 "from_person_id": r.from_person_id,

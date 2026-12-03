@@ -578,17 +578,25 @@ class WorkbenchAppService:
             nodes.append(node)
 
         edges: list[dict[str, Any]] = []
-        seen_pairs: set[tuple[str, str, str]] = set()
+        seen_exact: set[tuple[str, str, str]] = set()
+        seen_mem_pairs: set[tuple[str, str]] = set()
         relations = self.ctx.people.all_relations(d, u) if self.ctx.people else []
         for rel in relations:
             src_id = me_id if (me and rel.from_person_id == me.person_id) else rel.from_person_id
             dst_id = me_id if (me and rel.to_person_id == me.person_id) else rel.to_person_id
             if src_id not in kept_pids or dst_id not in kept_pids:
                 continue
-            pair = (src_id, dst_id, rel.type)
-            if pair in seen_pairs:
-                continue
-            seen_pairs.add(pair)
+            undir = tuple(sorted((src_id, dst_id)))
+            if rel.source == "user":
+                pair = (src_id, dst_id, rel.type)
+                if pair in seen_exact:
+                    continue
+                seen_exact.add(pair)
+                seen_mem_pairs.add(undir)
+            else:
+                if undir in seen_mem_pairs:
+                    continue
+                seen_mem_pairs.add(undir)
             target_mem = by_pid.get(dst_id) if src_id == me_id else None
             tie = str(target_mem.data.get("tie_strength") or "familiar") if target_mem else None
             desc = (show(target_mem.data.get("relation_status", "")) if target_mem else "") or show(rel.description or "")

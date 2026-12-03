@@ -544,4 +544,103 @@ def test_asr_voiceprint_cluster_rename_triggers_tidy_and_converges_safely(env):
     assert set(zls) == {z1["person_id"], z2["person_id"]}
 
 
+def test_peer_relations_single_edge_incremental_append_and_no_generic_downgrade(env):
+    """关系边防重与增量追加：
+    1. 同批双向提取（百灵→妮娜、妮娜→百灵）合并为唯一 1 条边；me→百灵 保持原 user 关系“朋友”不额外插“同事”边；
+    2. 下一批 EXTRACT 输入包含【已知的角色间关系】；新发现增量短句追加（；连接）且具体标签“核心项目搭档”不被泛词“同事”降级；
+    3. 重复子串不重复追加；卡片 related_persons 与 :graph 均只出现 1 条边。"""
+    svc, clock, queue, _ = env
+    p_bl = svc.persons.create(AS, PersonCreateRequest(name="百灵", relation_to_user="朋友"))["person"]["person_id"]
+    p_nn = svc.persons.create(AS, PersonCreateRequest(name="妮娜", relation_to_user="朋友"))["person"]["person_id"]
+    seen_known_peers: list[str] = []
+    base_gen = svc.ctx.pipeline.generator
+    batch_round = [0]
+
+    class IncrementalPeerGen:
+        def run(self, spec, payload, trace="-"):
+            if spec.stage == "social_graph.extract":
+                batch_round[0] += 1
+                seen_known_peers.append(payload.get("known_peers_text") or "")
+                short_of = {}
+                for ln in payload["roster_text"].splitlines():
+                    for nm in ("百灵", "妮娜"):
+                        if nm in ln and "{{P" in ln:
+                            short_of[nm] = ln.split("{{", 1)[1].split("}}", 1)[0]
+                s_bl, s_nn = short_of["百灵"], short_of["妮娜"]
+                if batch_round[0] == 1:
+                    # 第 1 批：模型正反向都输出了同项目同事，且给百灵 relation_to_user 写了“同事”
+                    return {"actors": [
+                        {"key": "a1", "target": s_bl, "name": "百灵", "aliases": [], "heard_names": [],
+                         "relation_to_user": "同事", "identity": "深圳团队成员",
+                         "clues": [{"seg": "s1", "mode": "mentioned", "summary": f"{{{{me}}}}提到{{{{{s_bl}}}}}在深圳。",
+                                    "attributes": {}, "relation_signal": "", "quotes": [], "co_persons": [s_nn],
+                                    "peer_relations": [{"other": "{{" + s_nn + "}}", "type": "同项目同事",
+                                                        "description": "同在深圳办公，共同参与秘书项目"}],
+                                    "weight": 0.8, "milestone": False}]},
+                        {"key": "a2", "target": s_nn, "name": "妮娜", "aliases": [], "heard_names": [],
+                         "relation_to_user": "同事", "identity": "深圳团队成员",
+                         "clues": [{"seg": "s1", "mode": "direct", "summary": f"{{{{{s_nn}}}}}与{{{{me}}}}讨论排期。",
+                                    "attributes": {}, "relation_signal": "", "quotes": [], "co_persons": [s_bl],
+                                    "peer_relations": [{"other": "{{" + s_bl + "}}", "type": "同项目同事",
+                                                        "description": "同在深圳办公，共同参与秘书项目"}],
+                                    "weight": 0.8, "milestone": False}]},
+                    ]}
+                if batch_round[0] == 2:
+                    # 第 2 批：模型看到已知边后，输出新发现的增量事实，关系升级为“核心项目搭档”
+                    return {"actors": [
+                        {"key": "a1", "target": s_nn, "name": "妮娜", "aliases": [], "heard_names": [],
+                         "relation_to_user": "同事", "identity": "深圳团队成员",
+                         "clues": [{"seg": "s1", "mode": "direct", "summary": f"{{{{{s_nn}}}}}与{{{{{s_bl}}}}}共同制定12月指标。",
+                                    "attributes": {}, "relation_signal": "", "quotes": [], "co_persons": [s_bl],
+                                    "peer_relations": [{"other": "{{" + s_bl + "}}", "type": "核心项目搭档",
+                                                        "description": "共同制定12月达标指标，在集中攻坚彩显路线上意见一致"}],
+                                    "weight": 0.85, "milestone": True}]},
+                    ]}
+                # 第 3 批：模型偶发吐出泛词“同事”和已包含的重复短句 → 代码应防降级且不重复追加
+                return {"actors": [
+                    {"key": "a1", "target": s_bl, "name": "百灵", "aliases": [], "heard_names": [],
+                     "relation_to_user": "同事", "identity": "深圳团队成员",
+                     "clues": [{"seg": "s1", "mode": "direct", "summary": f"{{{{{s_bl}}}}}参加例会。",
+                                "attributes": {}, "relation_signal": "", "quotes": [], "co_persons": [s_nn],
+                                "peer_relations": [{"other": "{{" + s_nn + "}}", "type": "同事",
+                                                    "description": "同在深圳办公"}],
+                                "weight": 0.4, "milestone": False}]},
+                ]}
+            return base_gen.run(spec, payload, trace=trace)
+
+    svc.ctx.pipeline.generator = IncrementalPeerGen()
+    try:
+        for idx in range(3):
+            svc.items.write_batch(AS, ItemsBatchRequest(items=[
+                chat_item(f"inc-peer-{idx}", f"第{idx}次和妮娜、百灵讨论项目。", day_offset=3 + idx),
+            ]))
+            clock.advance(700)
+            queue.run_until_idle()
+
+        # 第 2 批起，EXTRACT 已收到上一批沉淀的已知角色间关系
+        assert "同项目同事" not in seen_known_peers[0]
+        assert "同项目同事" in seen_known_peers[1] and "同在深圳办公" in seen_known_peers[1]
+
+        all_rels = svc.ctx.people.all_relations("demo", "u_alice")
+        peer_rels = [r for r in all_rels if {r.from_person_id, r.to_person_id} == {p_bl, p_nn}]
+        assert len(peer_rels) == 1, f"百灵↔妮娜只能有 1 条边，实际：{peer_rels}"
+        assert peer_rels[0].type == "核心项目搭档"
+        assert "同在深圳办公，共同参与秘书项目" in peer_rels[0].description
+        assert "共同制定12月达标指标" in peer_rels[0].description
+        assert peer_rels[0].description.count("同在深圳办公") == 1
+
+        me_id = svc.ctx.people.ensure_me("demo", "u_alice").person_id
+        me_bl = [r for r in all_rels if {r.from_person_id, r.to_person_id} == {me_id, p_bl}]
+        assert len(me_bl) == 1 and me_bl[0].type == "朋友"
+
+        card_bl = svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[p_bl]))["memories"][0]
+        assert len([r for r in card_bl["data"]["related_persons"] if r["person_id"] == p_nn]) == 1
+        g = svc.social_graph.graph(AS, SocialGraphViewRequest())
+        g_peer = [e for e in g["edges"] if {e["from_person_id"], e["to_person_id"]} == {p_bl, p_nn}]
+        assert len(g_peer) == 1 and "；" in g_peer[0]["description"]
+    finally:
+        svc.ctx.pipeline.generator = base_gen
+
+
+
 

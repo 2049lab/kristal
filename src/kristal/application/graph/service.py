@@ -684,10 +684,16 @@ class PersonService:
         return self.repo.get_many(d, u, [keep.person_id])[keep.person_id]
 
     def _repoint_relations(self, d: str, u: str, src: str, dst: str) -> None:
-        from kristal.domain.graph.persons import RelationRecord
+        from kristal.domain.graph.persons import RelationRecord, append_relation_desc, choose_relation_type
         rels = self.repo.relations_of(d, u, [src, dst], include_deleted=True)
-        existing = {(r.from_person_id, r.to_person_id, r.type): r for r in rels
-                    if src not in (r.from_person_id, r.to_person_id)}
+        existing_exact = {(r.from_person_id, r.to_person_id, r.type): r for r in rels
+                          if src not in (r.from_person_id, r.to_person_id)}
+        existing_pair: dict[tuple[str, str], RelationRecord] = {}
+        for r in rels:
+            if src not in (r.from_person_id, r.to_person_id):
+                pk = tuple(sorted((r.from_person_id, r.to_person_id)))
+                if pk not in existing_pair or r.source in ("user", "imported"):
+                    existing_pair[pk] = r
         drop = []
         for r in rels:
             if src not in (r.from_person_id, r.to_person_id):
@@ -697,16 +703,24 @@ class PersonService:
             drop.append(r.relation_id)
             if a == b:
                 continue  # 两人之间的关系：合并后没有意义
-            hit = existing.get((a, b, r.type))
+            pk = tuple(sorted((a, b)))
+            # memory 边按无向人物对唯一归并，增量描述去重拼接；user 手动建的多条不同 type 边保留按精确键去重
+            hit = existing_pair.get(pk) if r.source == "memory" else existing_exact.get((a, b, r.type))
             if hit is not None:
                 if r.source == "user" and hit.source != "user":
                     hit.source, hit.confidence = "user", None
-                    hit.description = hit.description or r.description
+                    hit.description = append_relation_desc(hit.description, r.description)
+                    self.repo.save_relation(hit)
+                elif hit.source == "memory" and r.source == "memory" and not hit.deleted:
+                    nf, nt, ntype = choose_relation_type(hit.from_person_id, hit.to_person_id, hit.type, a, b, r.type)
+                    hit.from_person_id, hit.to_person_id, hit.type = nf, nt, ntype
+                    hit.description = append_relation_desc(hit.description, r.description)
                     self.repo.save_relation(hit)
                 continue
             moved = RelationRecord(r.relation_id, d, u, a, b, r.type, r.source, r.created_at, r.description,
                                    r.confidence, r.deleted)
-            existing[(a, b, r.type)] = moved
+            existing_exact[(a, b, r.type)] = moved
+            existing_pair.setdefault(pk, moved)
             drop.remove(r.relation_id)
             self.repo.save_relation(moved)
         if drop:
@@ -760,8 +774,9 @@ class PersonService:
                     cur.updated_at = ts
                     self.repo.save(cur)
                     self.emit(d, u, {"type": "person.updated", "person_id": cur.person_id})
-                if relation_to_user:
-                    self.put_memory_relation(d, u, me.person_id, cur.person_id, relation_to_user[:64], None)
+                eff_rel = cur.relation_to_user or relation_to_user
+                if eff_rel:
+                    self.put_memory_relation(d, u, me.person_id, cur.person_id, eff_rel[:64], None)
                 return cur
         pid = stable_id("p", d, u, "memory", (name or "").strip(), (relation_to_user or "").strip())
         existing = self.repo.get_many(d, u, [pid]).get(pid)
@@ -790,28 +805,56 @@ class PersonService:
             )
             self.repo.insert(p)
             self.emit(d, u, {"type": "person.created", "person_id": p.person_id})
-        if relation_to_user:
-            self.put_memory_relation(d, u, me.person_id, p.person_id, relation_to_user[:64], None)
+        eff_rel = p.relation_to_user or relation_to_user
+        if eff_rel:
+            self.put_memory_relation(d, u, me.person_id, p.person_id, eff_rel[:64], None)
         return p
 
     def put_memory_relation(self, d: str, u: str, from_id: str, to_id: str, rel_type: str,
-                            description: str | None) -> None:
-        """写入或更新一条 source=memory 的关系边；若用户已手动改过（source=user）或手动删除过（deleted=True），绝不覆盖。"""
-        from kristal.domain.graph.persons import RelationRecord
+                            description: str | None) -> bool:
+        """按无向人物对 {from_id, to_id} 唯一维护一条 source=memory 关系边：
+        - 已有 user/imported 边或用户手动删除过（deleted=True）→ 绝不覆盖；
+        - 已有 memory 边 → 增量 description 去重追加、具体 type 不被泛词降级（历史重复行自动收敛合并）；
+        - 返回是否实际新增或更新了关系边。"""
+        from kristal.domain.graph.persons import RelationRecord, append_relation_desc, choose_relation_type
         if not from_id or not to_id or from_id == to_id or not rel_type:
-            return
-        existing = self.repo.relations_of(d, u, [from_id], include_deleted=True)
-        for r in existing:
-            if r.from_person_id == from_id and r.to_person_id == to_id and r.type == rel_type:
-                if r.deleted or r.source in ("user", "imported"):
-                    return
-                if description and description != r.description:
-                    r.description = description
-                    self.repo.save_relation(r)
-                return
+            return False
+        me = self.ensure_me(d, u)
+        if to_id == me.person_id:
+            from_id, to_id = me.person_id, from_id
+        pair_set = {from_id, to_id}
+        pair_rows = [r for r in self.repo.relations_of(d, u, [from_id], include_deleted=True)
+                     if {r.from_person_id, r.to_person_id} == pair_set]
+        if any(r.deleted or r.source in ("user", "imported") for r in pair_rows):
+            return False
+        mem_rows = [r for r in pair_rows if r.source == "memory"]
+        clean_desc = append_relation_desc(None, description)
+        if mem_rows:
+            r0 = mem_rows[0]
+            merged_desc = r0.description
+            cur_f, cur_t, cur_type = r0.from_person_id, r0.to_person_id, r0.type
+            extras_to_drop = []
+            for extra in mem_rows[1:]:
+                cur_f, cur_t, cur_type = choose_relation_type(cur_f, cur_t, cur_type,
+                                                              extra.from_person_id, extra.to_person_id, extra.type)
+                merged_desc = append_relation_desc(merged_desc, extra.description)
+                extras_to_drop.append(extra.relation_id)
+            nf, nt, ntype = choose_relation_type(cur_f, cur_t, cur_type, from_id, to_id, rel_type[:64])
+            if me.person_id in pair_set:
+                nf, nt = me.person_id, (to_id if from_id == me.person_id else from_id)
+            ndesc = append_relation_desc(merged_desc, clean_desc)
+            if extras_to_drop:
+                self.repo.delete_relations(d, u, extras_to_drop)
+            if (nf, nt, ntype, ndesc) != (r0.from_person_id, r0.to_person_id, r0.type, r0.description):
+                r0.from_person_id, r0.to_person_id, r0.type, r0.description = nf, nt, ntype, ndesc
+                self.repo.save_relation(r0)
+                return True
+            return bool(extras_to_drop)
         ts = _now_iso()
-        rid = stable_id("rel", d, u, from_id, to_id, rel_type)
-        self.repo.put_relation(RelationRecord(rid, d, u, from_id, to_id, rel_type[:64], "memory", ts, description))
+        lo, hi = sorted((from_id, to_id))
+        rid = stable_id("rel", d, u, "pair", lo, hi)
+        self.repo.put_relation(RelationRecord(rid, d, u, from_id, to_id, rel_type[:64], "memory", ts, clean_desc))
+        return True
 
     def retract_orphan_memory_person(self, d: str, u: str, person_id: str) -> bool:
         """当某个人物的社交线索归零时：若它是 source=memory 且没有任何说话人归属或锚点样本，自动软删除该人物及其 memory 关系边。"""
@@ -832,14 +875,15 @@ class PersonService:
         return True
 
     def peer_relations_of(self, d: str, u: str, person_id: str) -> list[dict[str, Any]]:
-        """某个人物与其他非用户可见人物之间的有效关系边。"""
+        """某个人物与其他非用户可见人物之间的有效关系边（每个关联人物唯一归并为一条，user 边优先）。"""
+        from kristal.domain.graph.persons import append_relation_desc, choose_relation_type
         me = self.ensure_me(d, u)
         rels = self.repo.relations_of(d, u, [person_id])
         other_ids = {r.to_person_id if r.from_person_id == person_id else r.from_person_id for r in rels} - {me.person_id, person_id}
         if not other_ids:
             return []
         people = self.lookup(d, u, other_ids)
-        out = []
+        by_target: dict[str, dict[str, Any]] = {}
         for r in rels:
             other = r.to_person_id if r.from_person_id == person_id else r.from_person_id
             if other in (me.person_id, person_id):
@@ -847,14 +891,28 @@ class PersonService:
             target = people.get(other)
             if target is None or not target.visible or target.person_type != "human":
                 continue
-            out.append({
-                "person_id": target.person_id,
-                "direction": "out" if r.from_person_id == person_id else "in",
+            tid = target.person_id
+            direction = "out" if r.from_person_id == person_id else "in"
+            item = {
+                "person_id": tid,
+                "direction": direction,
                 "type": r.type,
                 "description": r.description or "",
                 "source": r.source,
-            })
-        return out
+            }
+            if tid not in by_target:
+                by_target[tid] = item
+                continue
+            cur = by_target[tid]
+            if r.source in ("user", "imported") and cur["source"] not in ("user", "imported"):
+                item["description"] = append_relation_desc(r.description, cur["description"]) or ""
+                by_target[tid] = item
+            elif cur["source"] not in ("user", "imported"):
+                _, _, chosen_type = choose_relation_type("a", "b", cur["type"], "a", "b", r.type)
+                if chosen_type != cur["type"]:
+                    cur["type"], cur["direction"] = chosen_type, direction
+                cur["description"] = append_relation_desc(cur["description"], r.description) or ""
+        return list(by_target.values())
 
     def relation_edges(self, d: str, u: str) -> list[tuple[str, str, str]]:
         """全部可见人物之间的有效关系边 (from_person_id, to_person_id, type)。"""

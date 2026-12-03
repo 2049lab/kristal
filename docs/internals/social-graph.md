@@ -43,8 +43,9 @@ T2 段闭合
 ## 3. 实体消歧、整理与联动
 
 1. **提取与消歧（`social_graph.extract`）**：
-   - 输入包含用户当前全部可见人物卡片（代号、姓名、拼音读音、`aliases`、`spoken_names`、`relation_to_user`、`description`）及本批新段（含说话人代号、时间、正文与理解话题）。
+   - 输入包含用户当前全部可见人物卡片（代号、姓名、拼音读音、`aliases`、`spoken_names`、`relation_to_user`、`description`）、已知角色间关系边（`known_peers_text`）及本批新段（含说话人代号、时间、正文与理解话题）。
    - 对齐已有角色：结合读音模糊匹配（`phonetic.sounds_like`，“张散 / 张伞” → “张三”）、关系唯一性与上下文语义（“傻逼老板” → 唯一老板 `p_张三`）。新出现的同音错字写入 `spoken_names`，稳定简称/称呼写入 `aliases`。
+   - 角色间关系边唯一收敛与增量沉淀：提取模型对照已知角色间关系，无新信息不重复输出，有新事实或关系变化时只输出增量短句；落库按无向人物对 `{A, B}` 维护唯一一条 `source = memory` 边，增量说明去重追加（上限 5 条 / 300 字），具体关系标签不被笼统泛词降级。
    - 新建角色护栏：代码校验模型输出的 `name`（非泛称，`real_name` 通过）、`relation_to_user`、`identity` 三项均非空才创建 `source = memory` 人物。
 2. **跨角色查重合并（`social_graph.tidy`）**：
    - 触发入口有两路：① `social_graph.extract` 提取新线索达到阈值或间隔到期；② 外部通过 `POST /v1/person` 或 `PATCH /v1/person/{id}` 赋名/改名且与同用户其他可见角色出现同名或同音碰撞时，防抖投递 `social_graph.tidy`（无需等待下一段录音）。
