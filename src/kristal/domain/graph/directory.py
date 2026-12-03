@@ -131,7 +131,14 @@ class PersonCodec:
     def encode(self, text: str | None) -> str:
         if not text:
             return text or ""
-        return CODE.sub(lambda m: token(self._add(m.group(1))), text)
+
+        def sub(m: re.Match) -> str:
+            c = m.group(1)
+            if (_SHORT.match(c) or c.startswith("NEW_")) and c not in self._short:
+                return "某人"
+            return token(self._add(c))
+
+        return CODE.sub(sub, text)
 
     def encode_obj(self, obj: Any) -> Any:
         """把输入（dict / list / 字符串，任意嵌套）里的长代号都换成短代号。"""

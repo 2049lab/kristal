@@ -186,6 +186,18 @@ class ExtractSocialGraph(TaskHandler):
         actor_by_name: dict[str, PersonRecord] = {}
         created_count = 0
 
+        from kristal.domain.graph.persons import render as render_person
+
+        # 先把模型写的短代号解码回真实名字再入 PersonRecord.description（人物表 description 列是纯文本）
+        def _plain_identity(raw: str) -> str:
+            if not raw:
+                return ""
+            decoded = codec.decode(raw)
+            if "{{" not in decoded:
+                return decoded
+            lk = people.person_lookup(d, u)
+            return render_person(decoded, lk, third_person=True) or decoded
+
         for act in out["actors"]:
             target_short = act["target"]
             matched: PersonRecord | None = None
@@ -199,18 +211,19 @@ class ExtractSocialGraph(TaskHandler):
                 matched = match_existing_person(act["name"], act["relation_to_user"], None, current_humans)
 
             cleaned_name = clean_call_name(act["name"])
+            clean_id_desc = _plain_identity(act["identity"])
             if matched is not None:
                 person = people.upsert_memory_person(
                     d, u, person_id=matched.person_id, name=cleaned_name,
-                    relation_to_user=act["relation_to_user"], identity=act["identity"],
+                    relation_to_user=act["relation_to_user"], identity=clean_id_desc,
                     aliases=act["aliases"], heard_names=act["heard_names"],
                     prefer_new_name=typed and bool(cleaned_name),
                 )
-            elif meets_three_elements(cleaned_name, act["relation_to_user"], act["identity"]):
+            elif meets_three_elements(cleaned_name, act["relation_to_user"], clean_id_desc):
                 before_ids = {p.person_id for p in current_humans}
                 person = people.upsert_memory_person(
                     d, u, person_id=None, name=cleaned_name,
-                    relation_to_user=act["relation_to_user"], identity=act["identity"],
+                    relation_to_user=act["relation_to_user"], identity=clean_id_desc,
                     aliases=act["aliases"], heard_names=act["heard_names"],
                 )
                 if person.person_id not in before_ids:
@@ -231,38 +244,54 @@ class ExtractSocialGraph(TaskHandler):
         all_known_persons = [me, *current_humans]
         clues_by_pair: dict[tuple[str, str], SocialClue] = {}
         touched_pids: set[str] = set()
+        # 同批次新建角色的占位符需在 codec.decode 前先换成真实长代号（否则 decode 会把未注册代号替换成“某人”）
+        extra_codec = PersonCodec([ME, *(p.person_id for p in current_humans)],
+                                  directory=people.cards(d, u, [ME, *(p.person_id for p in current_humans)]))
+
+        def _decode_clue_text(raw: str) -> str:
+            if not raw:
+                return ""
+            txt = raw
+            for k_act, p_act in actor_by_key.items():
+                rep = "{{" + p_act.person_id + "}}"
+                txt = txt.replace("{{" + f"NEW_{k_act}" + "}}", rep).replace("{{" + k_act + "}}", rep)
+            for sc, lid in codec._long.items():
+                txt = txt.replace("{{" + sc + "}}", "{{" + lid + "}}")
+            txt = extra_codec.decode(txt)
+            return to_template(txt, all_known_persons)
 
         for act, person in resolved_actors:
             touched_pids.add(person.person_id)
             for c in act["clues"]:
                 seg = seg_by_ref[c["seg"]]
                 day = seg.local_day or timeutil.local_day(seg.start_at, seg.utc_offset)
-                summary = codec.decode(c["summary"])
-                summary = summary.replace(f"{{{{NEW_{act['key']}}}}}", "{{" + person.person_id + "}}")
-                summary = to_template(summary, all_known_persons)
+                summary = _decode_clue_text(c["summary"])
 
                 co_ids = []
                 for sc in c["co_persons"]:
-                    lid = codec.long(sc) or (actor_by_key[sc].person_id if sc in actor_by_key else None)
+                    sc_clean = sc.removeprefix("{{").removesuffix("}}").removeprefix("NEW_").strip()
+                    lid = codec.long(sc_clean) or (actor_by_key[sc_clean].person_id if sc_clean in actor_by_key else None)
                     if lid and lid not in (ME, person.person_id):
                         co_ids.append(lid)
 
                 peer_rels = []
                 for pr in c["peer_relations"]:
-                    other_raw = pr["other"].removeprefix("{{").removesuffix("}}").strip()
+                    other_raw = pr["other"].removeprefix("{{").removesuffix("}}").removeprefix("NEW_").strip()
                     other_id = codec.long(other_raw)
                     if not other_id and other_raw in actor_by_key:
                         other_id = actor_by_key[other_raw].person_id
                     if not other_id and other_raw in actor_by_name:
                         other_id = actor_by_name[other_raw].person_id
                     if other_id and other_id not in (ME, person.person_id):
-                        people.put_memory_relation(d, u, person.person_id, other_id, pr["type"], pr["description"] or None)
-                        peer_rels.append({"to_person_id": other_id, "type": pr["type"], "description": pr["description"]})
+                        desc = _decode_clue_text(pr["description"])
+                        people.put_memory_relation(d, u, person.person_id, other_id, pr["type"], desc or None)
+                        peer_rels.append({"to_person_id": other_id, "type": pr["type"], "description": desc})
 
                 if c["attributes"].get("appearance") and not person.appearance:
                     people.upsert_memory_person(d, u, person_id=person.person_id, name=None,
                                                 relation_to_user=None, identity=None)
 
+                attrs = {k: (_decode_clue_text(v) if isinstance(v, str) else v) for k, v in c["attributes"].items()}
                 clue = SocialClue(
                     segment_id=seg.segment_id,
                     person_id=person.person_id,
@@ -273,8 +302,8 @@ class ExtractSocialGraph(TaskHandler):
                     mode=ClueMode(c["mode"]),
                     summary=summary,
                     detail={
-                        "attributes": c["attributes"],
-                        "relation_signal": codec.decode(c["relation_signal"]),
+                        "attributes": attrs,
+                        "relation_signal": _decode_clue_text(c["relation_signal"]),
                         "quotes": c["quotes"],
                         "co_persons": list(dict.fromkeys(co_ids)),
                         "peer_relations": peer_rels,

@@ -198,8 +198,11 @@ class SocialGraphModel(MemoryModel):
         peers = reader.peer_relations(key, pid)
         peer_codes = [x["person_id"] for x in peers]
         co_codes = [cp for c in valid_clues for cp in c.co_persons]
-        clue_codes = [code for c in valid_clues for code in PersonCodec.codes_in(c.summary)]
-        all_codes = list(dict.fromkeys([ME, pid, *peer_codes, *co_codes, *clue_codes,
+        clue_codes = [code for c in valid_clues
+                      for txt in (c.summary, c.relation_signal, *(str(v) for v in c.attributes.values()))
+                      for code in PersonCodec.codes_in(txt)]
+        peer_desc_codes = [code for pr in peers for code in PersonCodec.codes_in(pr.get("description") or "")]
+        all_codes = list(dict.fromkeys([ME, pid, *peer_codes, *co_codes, *clue_codes, *peer_desc_codes,
                                         *(cp for s in primary for cp in s.persons)]))
         extra = {
             "person_id": pid,

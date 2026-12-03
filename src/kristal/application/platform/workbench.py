@@ -591,7 +591,7 @@ class WorkbenchAppService:
             seen_pairs.add(pair)
             target_mem = by_pid.get(dst_id) if src_id == me_id else None
             tie = str(target_mem.data.get("tie_strength") or "familiar") if target_mem else None
-            desc = (show(target_mem.data.get("relation_status", "")) if target_mem else "") or (rel.description or "")
+            desc = (show(target_mem.data.get("relation_status", "")) if target_mem else "") or show(rel.description or "")
             edges.append({
                 "edge_id": rel.relation_id,
                 "from_person_id": src_id,
