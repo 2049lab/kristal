@@ -18,7 +18,7 @@ from kristal.api.graph.persons import (AssignRequest, MergeRequest, PersonCreate
 from kristal.domain import timeutil
 from kristal.domain.errors import DomainError, forbidden, invalid_request, not_found
 from kristal.domain.graph import profile as prof
-from kristal.domain.graph.directory import ME
+from kristal.domain.graph.directory import ME, real_name
 from kristal.domain.graph.persons import (ANCHOR_LIMIT, AttributionRecord, PersonRecord, RelationRecord,
                                              SampleRecord, stable_id)
 from kristal.infrastructure.telemetry import trace as tracing
@@ -174,7 +174,11 @@ class PersonAppService:
         if not (req.name or req.description or req.samples):
             raise invalid_request("名字、描述、样本至少给一样")
         ts = now_iso()
-        p = PersonRecord(self.ctx.ids.next("p"), domain, user, req.person_type, "user", ts, ts, name=req.name,
+        src = req.source or (
+            "imported" if real_name(req.name) is None and not req.description and not req.relation_to_user and req.samples
+            else "user"
+        )
+        p = PersonRecord(self.ctx.ids.next("p"), domain, user, req.person_type, src, ts, ts, name=req.name,
                          aliases=list(req.aliases), description=req.description, relation_to_user=req.relation_to_user,
                          spoken_names=list(req.spoken_names))
         self._apply_fields(p, req.model_dump(include={"appearance", "voice_traits"}, exclude_none=True))
@@ -185,6 +189,8 @@ class PersonAppService:
         self.repo.add_samples(samples)
         p = self._apply_profile(domain, user, p, req.profile)
         self._emit(domain, user, {"type": "person.created", "person_id": p.person_id})
+        if p.person_type == "human" and real_name(p.name):
+            self.people.notify_person_named(domain, user, p.person_id, tracing.trace_id())
         audit(self.ctx, caller, "persons.create", "allow", [p.person_id] + [s.sample_id for s in samples])
         return {"person": self._out(domain, user, p), "samples": [s.to_dict() for s in samples]}
 
@@ -306,10 +312,13 @@ class PersonAppService:
         data.pop("confirm", None)
         if data.get("person_type"):
             p.person_type = data.pop("person_type")
+        had_name_change = any(k in data for k in ("name", "aliases", "spoken_names"))
         self._check_dims(p.person_type, profile)
         self._apply_fields(p, {k: v for k, v in data.items() if v is not None or k in ("appearance", "voice_traits")})
         self._touch(p, source_user=p.person_type != "user" or p.source != "user")
         p = self._apply_profile(domain, user, p, profile)
+        if had_name_change and p.person_type == "human" and real_name(p.name):
+            self.people.notify_person_named(domain, user, p.person_id, tracing.trace_id())
         audit(self.ctx, caller, "persons.update", "allow", [p.person_id])
         return self._out(domain, user, p)
 

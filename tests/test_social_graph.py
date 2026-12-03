@@ -469,3 +469,79 @@ def test_social_graph_decodes_peer_relation_descriptions_and_stray_short_codes(e
         svc.ctx.pipeline.generator = base_gen
 
 
+def test_asr_voiceprint_cluster_rename_triggers_tidy_and_converges_safely(env):
+    """ASR 未知声纹自动建人 → 对白提取新建 memory 同名角色 → 客户端事后 PATCH 补标姓名（无后续新录音）：
+    1. 未命名仅带样本的 POST /v1/person 默认标记 source='imported'；
+    2. 即使角色总数超过 40 人且不再写入任何新录音，PATCH 补标姓名也会自动触发 social_graph.tidy 并保送重名对；
+    3. memory 角色自动并入补标后的声纹节点（保留声纹样本 + 说话人归属 + 继承全部社交线索与记忆卡片）；
+    4. 若用户早先手动建过无声纹角色（如“王五”），后又给未知声纹补标“王五”，纯样本壳也能安全合流；
+       但两个各自有独立关系背景的 user 同名角色（如“同事赵六”与“表哥赵六”）绝不误合并。"""
+    from kristal.api.graph.persons import SampleInput
+
+    svc, clock, queue, _ = env
+    b1 = b2 = "blob_voice_me"
+
+    # 填充 42 个活跃角色，验证 MAX_TIDY_CANDIDATES=40 不会把 last_seen_ms=None 的声纹节点截掉
+    surnames = "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏"
+    givens = "明华强伟芳娜敏静丽磊军洋勇艳杰娟涛超秀霞平刚桂英华慧巧美静淑惠珠翠雅芝玉萍红娥玲芬芳"
+    for i in range(42):
+        p = svc.persons.create(AS, PersonCreateRequest(name=f"{surnames[i]}{givens[i]}远", relation_to_user="熟人"))["person"]
+        svc.ctx.people.touch_seen("demo", "u_alice", [p["person_id"]], 1700000000000 + i)
+
+    # (a) ASR 服务发现未知声纹，注册未命名说话人簇（不传 name/description，仅传 voice 样本）
+    asr_zs = svc.persons.create(REC, PersonCreateRequest(
+        samples=[SampleInput(modality="voice", ref={"blob_id": b1})],
+    ))["person"]
+    assert asr_zs["source"] == "imported" and asr_zs.get("name") is None
+
+    # (b) 写入三人录音转写：未知说话人带 sender.person_id=asr_zs，对白里提到“我老同学陈凯”
+    at = START.astimezone(SGT).isoformat()
+    svc.items.write_batch(REC, ItemsBatchRequest(items=[{
+        "schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "transcript.ambient",
+        "external_id": "asr-conv-1", "thread_id": "th-asr-1", "occurred_at": at,
+        "payload": {"messages": [
+            {"id": "m1", "role": "user", "at": at, "content": [{"type": "text", "text": "我老同学陈凯今天从北京过来聚聚。"}]},
+            {"id": "m2", "role": "participant", "at": at, "sender": {"id": "spk1", "person_id": asr_zs["person_id"]},
+             "content": [{"type": "text", "text": "好久不见，咱们一会儿去吃火锅吧。"}]},
+        ]},
+    }]))
+    clock.advance(700)
+    queue.run_until_idle()
+
+    # 此时 memory 提取出了“陈凯”，而 asr_zs 仍是未命名声纹节点，两者尚未合并
+    mem_ck = next(p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "陈凯")
+    assert mem_ck.source == "memory" and mem_ck.person_id != asr_zs["person_id"]
+
+    # (c) 用户事后在客户端听音，把未知声纹 asr_zs 标记为“陈凯”（不再写入任何新录音！）
+    svc.persons.patch(AS, asr_zs["person_id"], PersonPatchRequest(name="陈凯"))
+    clock.advance(30)
+    queue.run_until_idle()
+
+    # (d) tidy 自动触发并完成合流：只剩 1 个可见“陈凯”（即挂着声纹样本的 asr_zs），且继承了关系与社交记忆卡片
+    cks = [p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "陈凯"]
+    assert len(cks) == 1 and cks[0].person_id == asr_zs["person_id"]
+    detail = svc.persons.get(AS, asr_zs["person_id"])
+    assert len(detail["samples"]) == 1 and detail["person"]["relation_to_user"] == "老同学"
+    sg_cards = svc.social_graph.get(REC, SocialGraphGetRequest(person_ids=[asr_zs["person_id"]]))["memories"]
+    assert len(sg_cards) == 1 and "陈凯" in sg_cards[0]["content"]
+
+    # 场景 2：用户原本手建过无声纹的“王五（球友）”，之后给未知声纹补标“王五” → 纯样本壳自动并入原角色；
+    # 而两个各有独立关系背景的 user 同名角色（“同事赵六” vs “表哥赵六”）绝不误合并
+    u_ww = svc.persons.create(AS, PersonCreateRequest(name="王五", relation_to_user="球友", description="周末一起打羽毛球"))["person"]
+    asr_ww = svc.persons.create(REC, PersonCreateRequest(samples=[SampleInput(modality="voice", ref={"blob_id": b2})]))["person"]
+    z1 = svc.persons.create(AS, PersonCreateRequest(name="赵六", relation_to_user="同事", description="后端组同事"))["person"]
+    z2 = svc.persons.create(AS, PersonCreateRequest(name="赵六", relation_to_user="表哥", description="老家亲戚"))["person"]
+
+    svc.persons.patch(AS, asr_ww["person_id"], PersonPatchRequest(name="王五"))
+    clock.advance(30)
+    queue.run_until_idle()
+
+    wws = [p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "王五"]
+    assert len(wws) == 1 and wws[0].person_id == u_ww["person_id"]
+    assert len(svc.persons.get(AS, u_ww["person_id"])["samples"]) == 1
+
+    zls = [p.person_id for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "赵六"]
+    assert set(zls) == {z1["person_id"], z2["person_id"]}
+
+
+
