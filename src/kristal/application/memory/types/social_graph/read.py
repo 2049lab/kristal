@@ -260,9 +260,12 @@ class SocialGraphAppService:
             if target_mem is not None:
                 render = renderer_for(self.ctx, self.models, target_mem, lookup)
                 edge["tie_strength"] = target_mem.data.get("tie_strength", "familiar")
-                edge["description"] = render(target_mem.data.get("relation_status", "")) or r.description
+                raw_desc = render(target_mem.data.get("relation_status", "")) or (render(r.description) if r.description else "")
+                if raw_desc:
+                    edge["description"] = raw_desc
             elif r.description:
-                edge["description"] = r.description
+                from kristal.domain.graph.persons import render as render_person
+                edge["description"] = render_person(r.description, lookup, third_person=True) or r.description
             edges.append(edge)
 
         # 若某角色有 relation_to_user 但尚未落显式关系行，补齐一条 me → p 的推导边保证图连通

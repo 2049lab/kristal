@@ -353,3 +353,119 @@ def test_app_routing_to_single_memory_type_does_not_stall_wait_for_consumers_and
     merged_mem = svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[zm.person_id], include_clues=True))["memories"][0]
     assert merged_mem["version"] == 2 and merged_mem["data"]["clue_count"] == 2
 
+
+def test_social_graph_decodes_peer_relation_descriptions_and_stray_short_codes(env):
+    """peer_relations.description、NEW_<key> 与孤立短代号 {{P21}} 绝不泄漏到存储或渲染结果中。"""
+    from kristal.domain.graph.directory import PersonCard, PersonCodec
+
+    # 1. 防御兜底：即使上游文本带入孤立短代号 {{P21}}，encode 也绝不把它当成长代号回传
+    codec = PersonCodec(["p_a"], directory={"p_a": PersonCard("p_a", "百灵")})
+    encoded = codec.encode("{{p_a}}与{{P21}}同在深圳办公")
+    assert "{{P21}}" not in encoded and "某人" in encoded
+
+    # 2. 端到端提取 + 建卡 + 图输出：peer_relations.description 提及第三个已注册角色（如 {{P3}}）及同批新角色 {{NEW_A2}}
+    svc, clock, queue, _ = env
+    p_bailing = svc.persons.create(AS, PersonCreateRequest(name="百灵", relation_to_user="同事"))["person"]["person_id"]
+    p_nina = svc.persons.create(AS, PersonCreateRequest(name="妮娜", relation_to_user="同事"))["person"]["person_id"]
+    svc.persons.create(AS, PersonCreateRequest(name="梓瑜", relation_to_user="同事"))
+
+    base_gen = svc.ctx.pipeline.generator
+
+    class PeerExtractGen:
+        def run(self, spec, payload, trace="-"):
+            if spec.stage == "social_graph.extract":
+                # 找到人物表里百灵、妮娜、梓瑜各自的短代号
+                lines = payload["roster_text"].splitlines()
+                short_of = {}
+                for ln in lines:
+                    for nm in ("百灵", "妮娜", "梓瑜"):
+                        if nm in ln and "{{P" in ln:
+                            short_of[nm] = ln.split("{{", 1)[1].split("}}", 1)[0]
+                nina_tok = "{{" + short_of["妮娜"] + "}}"
+                return {
+                    "actors": [
+                        {
+                            "key": "A1",
+                            "target": short_of["百灵"],
+                            "name": "百灵",
+                            "aliases": [],
+                            "heard_names": [],
+                            "relation_to_user": "同事",
+                            "identity": f"驻深圳同事，与{{{{{short_of['梓瑜']}}}}}同组",
+                            "clues": [{
+                                "seg": "s1",
+                                "mode": "mentioned",
+                                "summary": f"{{{{me}}}}提到{{{{{short_of['百灵']}}}}}与{{{{NEW_A2}}}}一起推进项目。",
+                                "attributes": {"location": "深圳"},
+                                "relation_signal": f"与{{{{{short_of['妮娜']}}}}}搭档顺畅",
+                                "quotes": [],
+                                "co_persons": [short_of["妮娜"], "A2"],
+                                "peer_relations": [{
+                                    "other": nina_tok,
+                                    "type": "同项目同事",
+                                    "description": f"与{{{{{short_of['梓瑜']}}}}}、{{{{NEW_A2}}}}同在深圳办公",
+                                }],
+                                "weight": 0.8,
+                                "milestone": False,
+                            }],
+                        },
+                        {
+                            "key": "A2",
+                            "target": "new",
+                            "name": "何东",
+                            "aliases": [],
+                            "heard_names": [],
+                            "relation_to_user": "同事",
+                            "identity": "深圳客户端工程师",
+                            "clues": [{
+                                "seg": "s1",
+                                "mode": "mentioned",
+                                "summary": f"{{{{NEW_A2}}}}在深圳负责客户端研发，与{nina_tok}协作。",
+                                "attributes": {},
+                                "relation_signal": "日常协作",
+                                "quotes": [],
+                                "co_persons": [short_of["百灵"]],
+                                "peer_relations": [],
+                                "weight": 0.7,
+                                "milestone": False,
+                            }],
+                        },
+                    ]
+                }
+            if spec.stage == "social_graph.write":
+                # 模拟写卡模型把 peer_edges 里的描述引用进正文与 identity
+                edge_txt = "；".join(payload.get("peer_edges") or [])
+                return {
+                    "tie_strength": "familiar",
+                    "relation_status": "驻深圳协作同事",
+                    "identity": edge_txt or "深圳同事",
+                    "traits": "",
+                    "narrative": f"{payload['target']}是团队成员。关系边：{edge_txt}",
+                    "dynamics": f"{{{{me}}}}与{payload['target']}协作顺畅。",
+                    "shared_experiences": [{"refs": ["x1"], "text": f"讨论{payload['target']}的跨城协作安排", "milestone": False}],
+                }
+            return base_gen.run(spec, payload, trace=trace)
+
+    svc.ctx.pipeline.generator = PeerExtractGen()
+    try:
+        svc.items.write_batch(AS, ItemsBatchRequest(items=[
+            chat_item("peer-p21", "今天和妮娜聊了深圳团队百灵、梓瑜和何东的排期。", day_offset=2),
+        ]))
+        clock.advance(700)
+        queue.run_until_idle()
+
+        got = svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[p_bailing], include_clues=True))
+        card = got["memories"][0]
+        assert "{{P" not in card["content"] and "NEW_" not in card["content"]
+        assert "梓瑜" in card["content"] and "何东" in card["content"]
+        assert "{{P" not in card["data"]["identity"] and "梓瑜" in card["data"]["identity"]
+        rel_descs = [r["description"] for r in card["data"]["related_persons"]]
+        assert any("梓瑜" in d and "何东" in d and "{{" not in d for d in rel_descs)
+
+        g = svc.social_graph.graph(AS, SocialGraphViewRequest())
+        peer_edge = next(e for e in g["edges"] if e["from_person_id"] == p_bailing and e["to_person_id"] == p_nina)
+        assert "{{" not in peer_edge["description"] and "梓瑜" in peer_edge["description"] and "何东" in peer_edge["description"]
+    finally:
+        svc.ctx.pipeline.generator = base_gen
+
+
