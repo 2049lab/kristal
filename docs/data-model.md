@@ -824,7 +824,7 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | `usable` | `boolean` | 是 | 是否作为识别锚点 |
 | `reason` | `string` | 条件 | `usable` 为 `false` 时有：如“太短”“有多人说话”“没有检测到人脸” |
 | `created_at` | `time` | 是 | 添加时间 |
-| `download` | `DownloadTarget` | 条件 | 只在[样本列表](api.md#get-v1personperson_idsamples)里、样本是上传的文件（有 `ref.blob_id`）时有：`{ url, expires_at }`，同[文件下载地址](api.md#get-v1blobsblob_id) |
+| `download` | `SampleDownload` | 条件 | 只在[样本列表](api.md#get-v1personperson_idsamples)里、样本是上传的文件（有 `ref.blob_id`）时有：`{ url, expires_at, bucket, object_key }`，前两项同[文件下载地址](api.md#get-v1blobsblob_id)，后两项供同桶受信服务直接读取对象 |
 
 **SampleFrom**
 

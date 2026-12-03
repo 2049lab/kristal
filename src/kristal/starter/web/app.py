@@ -22,19 +22,19 @@ from .controllers.capture import blobs, items
 from .controllers.graph import identity, persons
 from .controllers.memory import context
 from .controllers.memory.types import life_timeline, social_graph
-from .controllers.platform import admin, config, observe, workbench
+from .controllers.platform import admin, config, observe, users, workbench
 
 
 DESCRIPTION = """Kristal 的 HTTP 接口。字段和规则以仓库里的 `docs/api.md` 为准。
 
 **根路径**：全部接口都在 `__BASE_PATH__` 之下，签名的 PATH 也包含它。
 
-**响应结构**：所有响应都是 `{code, msg, data, trace_id}`，`code` 为 0 表示成功；下面每个接口的响应模型描述的是 `data`。
+**响应结构**：所有响应都是 `{code, msg, data, __TRACE_FIELD__}`，`code` 为 0 表示成功；下面每个接口的响应模型描述的是 `data`。
 
 **认证**：默认 strict，每个请求用 app 的 AK/SK 签名（docs/api.md §1.1，`KristalClient` 会代为签名）；管理接口用
 `X-Admin-Token`（服务端配置 `KRISTAL_ADMIN_TOKEN`）。可视化只读记忆工作台位于 `__BASE_PATH__/workbench`。
 
-**链路 ID**：可传请求头 `X-Trace-Id`，服务沿用；不传由服务生成。响应头和响应体里都有，排查问题时提供它。"""
+**链路 ID**：可传请求头 `__TRACE_HEADER__`，服务沿用；不传由服务生成。响应头和响应体里都有，排查问题时提供它。"""
 
 TAGS = [{"name": n, "description": d} for n, d in [
     ("令牌", "后端用 AK/SK 换短期令牌给客户端"), ("文件", "申请上传 → PUT 到对象存储 → 通知完成；或登记已有对象"),
@@ -59,13 +59,17 @@ def _shutdown(app: FastAPI) -> None:
     app.state.runtime.stop()
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    """所有路径（接口、文档页、试用台、mock OSS、健康检查）都挂在 settings.base_path 下，网关按前缀整体转发。"""
+def create_app(settings: Settings | None = None, *, infra=None, task_queue=None) -> FastAPI:
+    """所有路径（接口、文档页、工作台、文件存储、健康检查）都挂在 settings.base_path 下，网关按前缀整体转发。
+    infra / task_queue：供外部发行版注入自定义连接池（如服务发现 Redis）与外部消息队列（TaskQueue 实现）。"""
     settings = settings or Settings()
     setup_telemetry(settings)
     base = settings.base_path
+    desc = (DESCRIPTION.replace("__BASE_PATH__", base or "/")
+            .replace("__TRACE_HEADER__", trace.HEADER)
+            .replace("__TRACE_FIELD__", trace.FIELD))
     app = FastAPI(
-        title="Kristal", version=__version__, description=DESCRIPTION.replace("__BASE_PATH__", base or "/"), openapi_tags=TAGS,
+        title="Kristal", version=__version__, description=desc, openapi_tags=TAGS,
         docs_url=f"{base}/docs", redoc_url=f"{base}/redoc", openapi_url=f"{base}/openapi.json",
         swagger_ui_parameters={"persistAuthorization": True, "displayRequestDuration": True,
                                "docExpansion": "none", "filter": True})
@@ -74,11 +78,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.warning("认证是宽松模式（KRISTAL_AUTH_MODE=relaxed）：不验签，只能用于本地开发和测试")
     elif not settings.admin_token:
         logger.warning("没有配置 KRISTAL_ADMIN_TOKEN：管理接口（注册 app、注销用户等）不可用")
-    # mock OSS 的上传、下载地址同样在前缀下
+    # 本地文件存储的上传、下载地址同样在前缀下
     service_url = settings.public_base_url.rstrip("/") + base
     # 基础设施连接：懒加载，这里不触网；按 KRISTAL_STORAGE / PIPELINE / LLM_PROVIDER 组装运行时
-    app.state.infra = build_infra(settings)
-    app.state.runtime = build_runtime(settings, app.state.infra, service_url)
+    app.state.infra = infra if infra is not None else build_infra(settings)
+    app.state.runtime = build_runtime(settings, app.state.infra, service_url, task_queue=task_queue)
     app.state.services = app.state.runtime.services
     app.router.on_startup.append(lambda: _start_worker(app))
     app.router.on_shutdown.append(lambda: _shutdown(app))
@@ -87,12 +91,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     middleware.install(app, base)
     # identity 要在 persons 之前：它的固定路径会被 /v1/person/{person_id} 吃掉
     for module in (tokens, blobs, items, context, life_timeline, social_graph, identity, persons, authorization, config,
-                   observe, admin, workbench):
+                   observe, users, admin, workbench):
         app.include_router(module.router, prefix=base)
     app.include_router(blobs.oss, prefix=base)
 
-    bench_html = (Path(__file__).parent / "static" / "workbench.html").read_text(encoding="utf-8").replace(
-        "__BASE_PATH__", base)
+    bench_html = ((Path(__file__).parent / "static" / "workbench.html").read_text(encoding="utf-8")
+                  .replace("__BASE_PATH__", base)
+                  .replace("__TRACE_HEADER__", trace.HEADER)
+                  .replace("__TRACE_FIELD__", trace.FIELD))
 
     @app.get(f"{base}/", include_in_schema=False)
     def root_redirect():

@@ -351,9 +351,13 @@ class MemoryPersonRepo(PersonRepo):
                 self.bindings[b.binding_key] = replace(b)
 
     # ---------- 注销 ----------
-    def delete_user(self, d, u):
+    def delete_user(self, d, u, remove_sample=None):
         with self.lock:
-            gone = [s for s in self.samples.values() if self._mine(s, d, u)]
+            gone = [copy.deepcopy(s) for s in self.samples.values() if self._mine(s, d, u)]
+        if remove_sample is not None:
+            for s in gone:
+                remove_sample(s)
+        with self.lock:
             for coll in (self.persons, self.samples, self.relations, self.attributions, self.snapshots,
                          self.interpretations_, self.bindings):
                 for k in [k for k, v in coll.items() if self._mine(v, d, u)]:

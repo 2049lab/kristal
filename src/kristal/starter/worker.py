@@ -28,14 +28,18 @@ from .runtime import ConfigError, Runtime, build_runtime
 SWEEP_INTERVAL_SECONDS = 60  # 【初值】
 
 
-def worker_lanes(s: Settings) -> dict[str, int]:
-    """这个进程消费哪些队列、各开多少并发；留空 = 全部四个（只部署一组实例时不漏掉任何任务）。写错就启动报错。"""
+def worker_lanes(s: Settings, available_lanes: list[str] | tuple[str, ...] | None = None) -> dict[str, int]:
+    """这个进程消费哪些队列、各开多少并发；留空 = 已启用队列的全部（默认四个；外部队列可通过 configured_lanes() 限定）。"""
     concurrency = {"rt": s.worker_concurrency_rt, "bulk": s.worker_concurrency_bulk,
                    "heavy-rt": s.worker_concurrency_heavy_rt, "heavy-bulk": s.worker_concurrency_heavy_bulk}
-    lanes = [x.strip() for x in s.worker_lanes.split(",") if x.strip()] or list(concurrency)
+    configured = list(available_lanes) if available_lanes is not None else list(concurrency)
+    lanes = [x.strip() for x in s.worker_lanes.split(",") if x.strip()] or configured
     unknown = [x for x in lanes if x not in concurrency]
-    if unknown:
+    if not lanes or unknown:
         raise ConfigError(f"KRISTAL_WORKER_LANES 只能取 {', '.join(concurrency)}（逗号分隔）：{s.worker_lanes!r}")
+    missing = [x for x in lanes if x not in configured]
+    if missing:
+        raise ConfigError(f"要消费的队列未在外部队列中配置：{missing}")
     if any(concurrency[x] < 1 for x in lanes):
         raise ConfigError("消费的队列并发至少为 1")
     return {x: concurrency[x] for x in dict.fromkeys(lanes)}
@@ -45,10 +49,11 @@ class Worker:
     """在本进程里消费任务、巡检。start() 不阻塞；stop() 停消费（等手上的任务做完一小段时间）和巡检。"""
 
     def __init__(self, s: Settings, rt: Runtime, infra):
-        if rt.plan.pipeline != "redis":
-            raise ConfigError("kristal-worker 只用于多实例部署（MySQL + Redis）；单机部署的后台处理在 kristal 进程里")
+        if rt.plan.pipeline not in ("redis", "external"):
+            raise ConfigError("Worker 只用于多实例队列部署（redis 或 external）；单机部署的后台处理在 kristal 进程内")
         self.s, self.rt, self.infra = s, rt, infra
-        self.lanes = worker_lanes(s)
+        avail = rt.queue.configured_lanes() if rt.queue is not None and hasattr(rt.queue, "configured_lanes") else None
+        self.lanes = worker_lanes(s, avail)
         self._stop = threading.Event()
         self._sweep: threading.Thread | None = None
 

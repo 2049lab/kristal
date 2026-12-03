@@ -58,6 +58,9 @@ class LocalBlobStorage(MemoryBlobStorage):
     def _path(self, blob: BlobRecord) -> Path | None:
         return self._external(blob.external_key) if blob.external_key else self._own(blob)
 
+    def location(self, blob: BlobRecord) -> dict[str, str]:
+        return {"bucket": "local", "object_key": blob.external_key or f"blobs/{blob.blob_id}"}
+
     def read(self, blob: BlobRecord) -> bytes | None:
         p = self._path(blob)
         return p.read_bytes() if p is not None and p.is_file() else None

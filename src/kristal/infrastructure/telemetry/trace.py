@@ -15,9 +15,17 @@ from typing import Any, Callable, Iterator, TypeVar
 
 T = TypeVar("T")
 
-HEADER = "X-Trace-Id"   # 请求头、响应头
-FIELD = "trace_id"     # 响应体里的字段、日志里的键
+DEFAULT_HEADER = "X-Trace-Id"
+DEFAULT_FIELD = "trace_id"
+HEADER = DEFAULT_HEADER   # 请求头、响应头（可由 Settings 覆盖）
+FIELD = DEFAULT_FIELD     # 响应体里的字段（可由 Settings 覆盖）
 _ADOPTABLE = re.compile(r"[A-Za-z0-9_.:\-]{1,128}")
+
+
+def configure(header: str = DEFAULT_HEADER, field: str = DEFAULT_FIELD) -> None:
+    global HEADER, FIELD
+    HEADER = header or DEFAULT_HEADER
+    FIELD = field or DEFAULT_FIELD
 
 
 @dataclass(frozen=True)

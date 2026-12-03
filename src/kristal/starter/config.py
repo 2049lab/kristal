@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from pathlib import Path
 from typing import Any, Literal
@@ -71,6 +72,9 @@ class Settings(BaseSettings):
     # relaxed：只认 AK、不验签，管理凭证留空时任意非空值都放行，只用于本地开发和测试
     auth_mode: Literal["relaxed", "strict"] = "strict"
     admin_token: str = ""
+    user_deletion_apps: list[str] = []  # 允许调用 POST /v1/users:delete 委托注销用户的 app_id 白名单（仅 strict 生效）
+    trace_header: str = "X-Trace-Id"    # 请求头与响应头里的链路 ID 名
+    trace_field: str = "trace_id"       # 响应 JSON 信封里的链路 ID 字段名
     timestamp_skew_seconds: int = 300
     log_dir: Path = PROJECT_ROOT / "logs"
     log_level: str = "INFO"
@@ -141,6 +145,7 @@ class Settings(BaseSettings):
     pipeline_bulk_after_hours: float = 24    # 车道分界：最新内容的发生时间距今超过它走批量车道，否则走实时车道【初值】
     pipeline_profile_delay_seconds: float = 600      # 日叙事写完多久再补写画像（同一天多次重写只写一次）【初值】
     pipeline_interpret_delay_seconds: float = 1800   # 画像写成多久再写解读（期间画像的多次更新只解读一次）【初值】
+    pipeline_erase_recheck_seconds: float = 600      # 注销后多久复查一遍，删掉在途任务写回的派生数据【初值】
     pipeline_correction_debounce_seconds: float = 120  # 人物订正后的回刷按原文防抖（多次订正只重新生成一次）【初值】
     # 写入背压（concepts §6.9）：同一用户每分钟写入条数。超过软上限照常保存、后续处理走批量车道；超过硬上限返回 429。0 = 不启用
     write_soft_per_minute: int = 200
@@ -195,6 +200,22 @@ class Settings(BaseSettings):
     def _normalize_base_path(cls, v: str) -> str:
         v = v.strip().strip("/")
         return f"/{v}" if v else ""
+
+    @field_validator("trace_header")
+    @classmethod
+    def _validate_trace_header(cls, v: str) -> str:
+        v = v.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", v):
+            raise ValueError("trace_header 只能由字母、数字、下划线和连字符组成（1–64 字符）")
+        return v
+
+    @field_validator("trace_field")
+    @classmethod
+    def _validate_trace_field(cls, v: str) -> str:
+        v = v.strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", v):
+            raise ValueError("trace_field 必须是合法 JSON 标识符（字母或下划线开头，1–64 字符）")
+        return v
 
 
 def settings_from(config_file: str | Path | None = None, **values: Any) -> Settings:

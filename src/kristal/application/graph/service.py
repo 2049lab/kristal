@@ -859,9 +859,9 @@ class PersonService:
                 if r.from_person_id in visible and r.to_person_id in visible]
 
     # ---------------- 注销 ----------------
-    def delete_user(self, d: str, u: str) -> list:
-        """删掉这个用户的全部图谱数据；返回删掉的样本（调用方删样本小文件）。"""
-        samples = self.repo.delete_user(d, u)
+    def delete_user(self, d: str, u: str, remove_sample: Callable[[Any], None] | None = None) -> list:
+        """删掉这个用户的全部图谱数据；给定 remove_sample 时先删除外部样本对象再删库行。"""
+        samples = self.repo.delete_user(d, u, remove_sample)
         self.forget(d, u)
         return samples
 

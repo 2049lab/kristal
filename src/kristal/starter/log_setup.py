@@ -70,7 +70,8 @@ def setup_library_logging(log_dir: Path, level: str, console_level: str = "WARNI
 
 
 def setup_telemetry(s: Settings) -> None:
-    """日志 + langfuse：web 和 kristal-worker 启动时各调一次。"""
+    """日志 + 链路字段配置 + langfuse：web 和 kristal-worker 启动时各调一次。"""
+    trace.configure(s.trace_header, s.trace_field)
     setup_logging(s.log_dir, s.log_level, s.log_line_max_chars, s.log_json)
     langfuse.configure(public_key=s.langfuse_public_key, secret_key=s.langfuse_secret_key.get_secret_value(),
                        host=s.langfuse_host, environment=s.langfuse_environment or "local",

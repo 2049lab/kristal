@@ -1019,6 +1019,8 @@
 <script>
 (() => {
   const BASE = "__BASE_PATH__";
+  const TRACE_HEADER = "__TRACE_HEADER__";
+  const TRACE_FIELD = "__TRACE_FIELD__";
   const $ = (id) => document.getElementById(id);
 
   const I18N = {
@@ -1339,8 +1341,8 @@
     const headers = await buildAuthHeaders(url);
     const res = await fetch(url, {headers});
     const body = await res.json().catch(() => ({}));
-    const tid = res.headers.get("X-Trace-Id") || body.trace_id || "—";
-    $("traceFoot").textContent = `trace_id=${tid} · GET /v1/workbench/${path}`;
+    const tid = res.headers.get(TRACE_HEADER) || body[TRACE_FIELD] || res.headers.get("X-Trace-Id") || body.trace_id || "—";
+    $("traceFoot").textContent = `${TRACE_FIELD}=${tid} · GET /v1/workbench/${path}`;
     if (!res.ok || body.code) {
       throw new Error(`${res.status} ${body.msg || res.statusText}`);
     }

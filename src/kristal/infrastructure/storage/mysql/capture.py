@@ -240,9 +240,12 @@ class MySQLBlobRepo:
     def delete(self, blob_id: str) -> None:
         self.db.execute(f"DELETE FROM {self.t} WHERE blob_id=%s", (blob_id,))
 
-    def delete_user(self, domain: str, user: str) -> list[BlobRecord]:
+    def delete_user(self, domain: str, user: str, remove_object=None) -> list[BlobRecord]:
         rows = [self._blob(r) for r in self.db.fetch_all(
             f"SELECT * FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))]
+        if remove_object is not None:
+            for blob in rows:
+                remove_object(blob)
         self.db.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
         return rows
 

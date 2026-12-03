@@ -224,8 +224,8 @@ class PersonRepo(ABC):
 
     # ---------- 注销 ----------
     @abstractmethod
-    def delete_user(self, d: str, u: str) -> list[SampleRecord]:
-        """删掉这个用户的全部图谱数据，返回删掉的样本（调用方删样本文件）。"""
+    def delete_user(self, d: str, u: str, remove_sample: Any = None) -> list[SampleRecord]:
+        """删掉这个用户的全部图谱数据，返回删掉的样本（给定 remove_sample 时先删除外部样本对象再删库行）。"""
 
 
 class BindingCache(ABC):

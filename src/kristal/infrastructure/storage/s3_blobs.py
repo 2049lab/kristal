@@ -23,6 +23,9 @@ class S3BlobStorage:
     def download_url(self, blob: BlobRecord) -> str:
         return self.s3.presign_get(self._key(blob))
 
+    def location(self, blob: BlobRecord) -> dict[str, str]:
+        return {"bucket": self.s3.bucket_name, "object_key": self._key(blob)}
+
     def size_of(self, blob: BlobRecord) -> int | None:
         meta = self.s3.head(self._key(blob))
         return None if meta is None else int(meta["size"])

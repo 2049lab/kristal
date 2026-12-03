@@ -383,7 +383,7 @@ class PersonAppService:
         return {"samples": out}
 
     def _sample_rows(self, domain: str, user: str, samples) -> list[dict]:
-        """样本的对外形状：上传的文件带临时下载地址（只给这个用户自己的、已就绪的文件）。"""
+        """样本的对外形状：上传的文件带临时下载地址与桶/对象键定位（只给这个用户自己的、已就绪的文件）。"""
         expires = timeutil.iso(timeutil.now() + timedelta(minutes=SAMPLE_URL_MINUTES))
         out = []
         for s in samples:
@@ -391,33 +391,43 @@ class PersonAppService:
             bid = (s.ref or {}).get("blob_id")
             b = self.ctx.blobs.get(bid) if bid else None
             if b is not None and b.status == "ready" and (b.account_domain, b.user_id) == (domain, user):
-                row["download"] = {"url": self.ctx.blob_storage.download_url(b), "expires_at": expires}
+                row["download"] = {"url": self.ctx.blob_storage.download_url(b), "expires_at": expires,
+                                   **self.ctx.blob_storage.location(b)}
             out.append(row)
         return out
 
     def samples_list(self, caller: Caller, req: SamplesListRequest) -> dict:
         """批量取锚点样本：调用方转写前一次拿到本人和周围固定角色的声纹，交给自己的 ASR 把说话人对上人物（api §8）。
-        指定 person_ids 时按请求顺序返回每个人（没有样本的给空数组）；不指定时返回这个用户下有这类样本的全部人物，本人在前。"""
+        指定 person_ids 时按请求顺序返回每个人（没有样本的给空数组）；不指定时返回这个用户下有这类样本的全部人物，本人在前。
+        按人物分页（offset / page_size），只给当页的样本签下载地址。"""
         require_scope(caller, "persons:read")
         domain, user = self._du(caller)
+        end = req.offset + req.page_size
         if req.person_ids:
             people = list({p.person_id: p for p in (self._person(domain, user, x) for x in req.person_ids)}.values())
+            total, people = len(people), people[req.offset:end]
+            mine = self._anchors(domain, user, people, req.modality)
         else:
             people = [p for p in self.repo.list(domain, user) if not p.deleted and not p.merged_into]
-        groups = self.people.with_merged(domain, user, [p.person_id for p in people])
-        owner = {x: pid for pid, xs in groups.items() for x in xs}
-        mine: dict[str, list] = {p.person_id: [] for p in people}
-        for s in self.repo.samples_of(domain, user, list(owner)):
-            if s.kind == "anchor" and (not req.modality or s.modality in req.modality) and s.person_id in owner:
-                mine[owner[s.person_id]].append(s)
-        if not req.person_ids:
+            mine = self._anchors(domain, user, people, req.modality)
             people = sorted((p for p in people if mine[p.person_id]),
-                            key=lambda p: (p.person_type != "user", p.name or "", p.person_id))[:200]
+                            key=lambda p: (p.person_type != "user", p.name or "", p.person_id))
+            total, people = len(people), people[req.offset:end]
         out = [{"person_id": p.person_id, "person_type": p.person_type, "name": p.name, "relation_to_user": p.relation_to_user,
                 "samples": self._sample_rows(domain, user, sorted(mine[p.person_id], key=lambda s: s.created_at))}
                for p in people]
         audit(self.ctx, caller, "persons.samples", "allow", [p.person_id for p in people])
-        return {"persons": out}
+        return {"persons": out, "total": total, "next_offset": end if end < total else None}
+
+    def _anchors(self, domain: str, user: str, people: list[PersonRecord], modality: list[str] | None) -> dict[str, list]:
+        """每个人物（连同并进来的人物）的锚点样本。"""
+        groups = self.people.with_merged(domain, user, [p.person_id for p in people])
+        owner = {x: pid for pid, xs in groups.items() for x in xs}
+        mine: dict[str, list] = {p.person_id: [] for p in people}
+        for s in self.repo.samples_of(domain, user, list(owner)):
+            if s.kind == "anchor" and (not modality or s.modality in modality) and s.person_id in owner:
+                mine[owner[s.person_id]].append(s)
+        return mine
 
     def delete_sample(self, caller: Caller, person_id: str, sample_id: str) -> None:
         require_scope(caller, "persons:write")

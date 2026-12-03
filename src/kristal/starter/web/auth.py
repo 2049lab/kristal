@@ -9,7 +9,7 @@ from fastapi.security import APIKeyHeader, HTTPBearer
 
 from kristal.api.common import Caller
 from kristal.application.container import Services
-from kristal.domain.errors import forbidden, unauthorized
+from kristal.domain.errors import forbidden, invalid_request, unauthorized
 from kristal.infrastructure import signing
 from kristal.infrastructure.telemetry import trace
 
@@ -115,3 +115,24 @@ async def workbench_auth(request: Request, svc: Services = Depends(services), cf
         request.state.app_id, request.state.user_id = c.app_id, request.query_params.get("user_id") or "-"
         return c.account_domain, c.app_id
     raise unauthorized("invalid_signature", "记忆工作台需要第一方 AK/SK 签名或 X-Admin-Token")
+
+
+async def user_deleter(request: Request, svc: Services = Depends(services), cfg: Settings = Depends(settings),
+                       _ak: str | None = Security(APP_KEY), _user: str | None = Security(USER_ID)) -> Caller:
+    """用户注销（docs/api.md `POST /v1/users:delete`）：只认完整签名的 AK/SK，只给配置里开通了注销的 app；
+    relaxed 模式下 X-User-Id 不受签名保护，不开放。不走 caller()：不能顺手给要注销的用户建 me 人物。"""
+    if cfg.auth_mode != "strict":
+        raise forbidden("用户注销只在 strict 签名模式下开放")
+    if not request.headers.get("X-App-Key"):
+        raise unauthorized("invalid_signature", "用户注销只认 AK/SK 签名")
+    c = await _aksk(request, svc, cfg)
+    app = svc.ctx.app(c.app_id)
+    if app is None or app.status != "active":
+        raise forbidden("app 已停用")
+    if c.app_id not in cfg.user_deletion_apps:
+        raise forbidden("这个 app 没有开通用户注销")
+    if not c.user_id:
+        raise invalid_request("要注销哪个用户：请带 X-User-Id")
+    request.state.app_id, request.state.user_id = c.app_id, c.user_id
+    trace.annotate(user=f"{c.account_domain}:{c.user_id}")
+    return c
