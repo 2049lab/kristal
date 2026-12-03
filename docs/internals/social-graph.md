@@ -47,10 +47,12 @@ T2 段闭合
    - 对齐已有角色：结合读音模糊匹配（`phonetic.sounds_like`，“张散 / 张伞” → “张三”）、关系唯一性与上下文语义（“傻逼老板” → 唯一老板 `p_张三`）。新出现的同音错字写入 `spoken_names`，稳定简称/称呼写入 `aliases`。
    - 新建角色护栏：代码校验模型输出的 `name`（非泛称，`real_name` 通过）、`relation_to_user`、`identity` 三项均非空才创建 `source = memory` 人物。
 2. **跨角色查重合并（`social_graph.tidy`）**：
-   - 当累计新建 `source = memory` 角色或距上次整理满足条件时触发；仅允许合并至少一方为 `source = memory`（双方均为 `user` 确认的不同人物永不自动合并）。
-   - 经 `PersonService.merge(..., by_service=True)` 合并后，同步将源人物的 `kristal_social_clues` 改挂到目标人物（同一段重名线索合并保留权重更高的一条），清理源人物旧记忆，标脏目标 `person:<id>` 重建。
+   - 触发入口有两路：① `social_graph.extract` 提取新线索达到阈值或间隔到期；② 外部通过 `POST /v1/person` 或 `PATCH /v1/person/{id}` 赋名/改名且与同用户其他可见角色出现同名或同音碰撞时，防抖投递 `social_graph.tidy`（无需等待下一段录音）。
+   - 候选挑选优先保送存在同名/同音碰撞的角色对（防止未携带 `last_seen_ms` 的纯声纹节点在超 40 人时被截断），并向模型提供每个候选人的媒体样本数、是否为刚补标姓名的纯样本空壳节点、以及与其他候选人的**同场对话段/原文共现证据**。
+   - 安全边界：两个原本各自具备独立关系/背景的 `source = user` 角色永不自动合并；允许 `memory / imported / inferred` 节点并入 `user` 节点，也允许刚由未知样本簇补标姓名的纯样本空壳节点（无线索、无关系描述）与唯一无冲突同名角色合流。
+   - 经 `PersonService.merge(..., by_service=True)` 合并后，同步迁移样本、说话人归属重定向与 `kristal_social_clues`，清理被合并方旧记忆并标脏目标 `person:<id>` 重建。
 3. **外部手动操作联动**：
-   - 用户通过 `/v1/person/{id}:merge` 手动合并人物或 `DELETE /v1/person/{id}` 删除人物时，经回调同步迁移或清理线索台账并标脏对应 `person:<id>`。
+   - 用户通过 `/v1/person/{id}:merge` 手动合并人物或 `DELETE /v1/person/{id}` 删除人物时，经回调同步迁移或清理线索台账并标脏对应 `person:<id>`；客户端在“未知声纹认领”交互中若让用户直接点选已有角色并调用 `:merge`，可实现零延迟确定性合流。
 
 ---
 

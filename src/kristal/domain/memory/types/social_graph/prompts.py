@@ -194,10 +194,10 @@ def _mock_extract(p: dict[str, Any]) -> dict[str, Any]:
     for s in p.get("segments") or []:
         text = f"{s.get('summary', '')}\n{s.get('text', '')}"
         matched_shorts: set[str] = set()
-        # 1. 段里已带短代号 {{P1}} 的在场人物
+        # 1. 段里已带短代号 {{P1}} 的已具名在场人物
         for r in roster:
             tok = "{{" + r["short"] + "}}"
-            if tok in text:
+            if tok in text and r.get("name"):
                 matched_shorts.add(r["short"])
                 act = ensure_actor(r["short"], r["short"], r.get("name"), r.get("relation") or "熟识的人",
                                    r.get("description") or f"{{{{me}}}}认识的{r.get('relation') or '同伴'}")
@@ -404,22 +404,37 @@ def write_spec(target_token: str) -> PromptSpec:
 EDIT_SOCIAL = edit_spec("social_graph.write", TASTE)
 
 
-TIDY_SYSTEM = """【社交图谱角色查重与整理】
-你在帮用户检查社交图谱里的角色列表，找出因为语音转写同音字、简称外号、或前后分批提到而被误建成两个节点的同一个人。
+TIDY_SYSTEM = """【社交图谱角色查重与声纹节点合流】
+你在帮用户整理社交图谱里的角色列表，找出因为语音转写同音字、简称外号、前后分批提到、或“声纹/说话人补标节点与对话提取角色分头创建”而形成的同一个人。
 
-【判断标准：宁可漏合，绝不乱合】
-1. 只有同时满足下面两条才合并：
-   - 称呼能对上：名字读音相同或高度相近（如“梓瑜 / 子瑜”“王凯 / 王楷”），或者一个是本名另一个是日常简称/职务称呼；
-   - 身份关系吻合：在用户生活里的角色、圈层、做事背景一致，没有任何互斥之处（比如一个是家人、一个是公司同事，哪怕同名也绝不是同一个人）。
-2. 保护用户手动确认的角色：两个标着 source=user 的角色绝不合并；如果一个是 user、一个是 memory，必须把 memory 作为 drop 并进 user（into）。如果两个都是 memory，保留名字更准确、信息更完整的那一个作为 into。
+【判断标准：有据合流，绝不串人】
+1. 场景一：两个都有身份关系/概述的节点查重
+   - 必须同时满足：① 称呼能对上（读音相同/相近，如“梓瑜 / 子瑜”，或本名与日常简称/外号）；② 身份关系、圈层与做事背景吻合且无任何互斥（一个是家人、一个是同事，哪怕同名也绝不是同一个人）。
+2. 场景二：刚补标姓名的“声纹/说话人空壳节点”与同名角色合流（高频重点场景）
+   - 录音转写中常见这种情况：声纹服务先为未知声音注册了一个仅有声纹样本/发言归属的节点，用户事后听音把它补标成了“张三”（此时该节点显示【纯样本/说话人补标节点】，尚无关系和概述）；与此同时，对话文本里提到了“张三”，已建有带关系和概述的角色。
+   - 只要称呼相同或同音，且满足下列任一条件即可果断合并：① 两者有“同场对话共现”记录（同一段录音里既作为说话人出现、又在对白中被提起，这是同一人的强证据）；或 ② 整个候选列表中没有第二个不同身份的同名/同音角色造成歧义。
+   - 若列表中同时存在两个不同圈层的同名角色（如“同事张三”和“表哥张三”），且声纹空壳节点没有任何同场共现证据指向其中哪一个，则保持不合并，留给用户手动指定。
+3. 合并方向（drop → into）与保护铁律：
+   - 两个各自拥有独立关系或背景概述的 `source=user` 角色绝不合并；
+   - `source=memory / imported / inferred` 与 `source=user` 合并时，必须把非 `user` 节点作为 `drop` 并进 `user`（`into`），以保留用户确认的节点及其声纹样本；
+   - 如果一方是有关系背景的 `source=user` 角色、另一方是尚无关系背景的【纯样本/说话人补标节点】，把纯样本壳作为 `drop` 并进信息完整的 `user` 角色（`into`），样本会自动迁移过去；
+   - 如果两边都是 `memory`，保留名字更准确、信息更完整的一方作为 `into`。
 
 只输出一个 JSON 对象：
 {"merges": [{"drop": "{{P2}}", "into": "{{P1}}", "reason": "简短说明为什么确定是同一个人"}]}"""
 
 
 def _render_tidy(p: dict[str, Any]) -> str:
-    lines = [f"- {x['tok']}（来源：{x['source']}）名字：{x['name'] or '无'}；别名：{','.join(x['aliases']) or '无'}；"
-             f"关系：{x['relation'] or '无'}；概述：{x['summary'] or '无'}" for x in p.get("candidates") or []]
+    lines = []
+    for x in p.get("candidates") or []:
+        smp = ",".join(f"{k}={v}" for k, v in (x.get("samples") or {}).items()) or "无"
+        shell_tag = "【纯样本/说话人补标节点】" if x.get("sample_shell") else ""
+        co_txt = f"；同场对话共现：{','.join(x['co_peers'])}" if x.get("co_peers") else ""
+        lines.append(
+            f"- {x['tok']}（来源：{x['source']}，样本：{smp}，线索：{x.get('clue_count', 0)} 条）{shell_tag}"
+            f"名字：{x['name'] or '无'}；别名：{','.join(x['aliases']) or '无'}；"
+            f"关系：{x['relation'] or '无'}；概述：{x['summary'] or '无'}{co_txt}"
+        )
     return "【待核对的角色列表】\n" + ("\n".join(lines) or "（无）")
 
 
@@ -438,8 +453,13 @@ def _parse_tidy(out: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
             continue
         if drop in used or into in used:
             continue
-        if valid[drop]["source"] == "user":
-            continue
+        d_cand, i_cand = valid[drop], valid[into]
+        # 两个各有独立关系背景的 user 角色绝不自动合并；若模型把方向写反，自动纠正为保留非空壳的 user
+        if d_cand["source"] == "user" and not d_cand.get("sample_shell"):
+            if i_cand["source"] != "user" or i_cand.get("sample_shell"):
+                drop, into = into, drop
+            else:
+                continue
         used.update({drop, into})
         merges.append({"drop": drop, "into": into, "reason": str(r.get("reason") or "")[:200]})
     return {"merges": merges}
@@ -453,13 +473,35 @@ def _mock_tidy(p: dict[str, Any]) -> dict[str, Any]:
         for b in cands[i + 1:]:
             if a["short"] in used or b["short"] in used:
                 continue
-            if a["source"] == "user" and b["source"] == "user":
+            if not (a.get("name") and b.get("name") and sounds_like(a["name"], [b["name"]])):
                 continue
-            if a.get("name") and b.get("name") and sounds_like(a["name"], [b["name"]]) \
-                    and not relations_conflict(a.get("relation"), b.get("relation")):
-                into, drop = (a, b) if b["source"] != "user" else (b, a)
-                used.update({into["short"], drop["short"]})
-                merges.append({"drop": drop["short"], "into": into["short"], "reason": "同音同关系合并"})
+            if relations_conflict(a.get("relation"), b.get("relation")):
+                continue
+            # 两个各有独立关系背景的 user 角色不合并
+            a_rich_user = a["source"] == "user" and not a.get("sample_shell")
+            b_rich_user = b["source"] == "user" and not b.get("sample_shell")
+            if a_rich_user and b_rich_user:
+                continue
+            # 若存在多个不同身份的同名候选，纯样本壳只在有同场共现时才合并
+            others_same = [
+                x for x in cands
+                if x["short"] not in (a["short"], b["short"]) and x.get("name") and sounds_like(a["name"], [x["name"]])
+                and not x.get("sample_shell")
+            ]
+            if others_same and (a.get("sample_shell") or b.get("sample_shell")):
+                co_ok = b["tok"] in (a.get("co_peers") or []) or a["tok"] in (b.get("co_peers") or [])
+                if not co_ok:
+                    continue
+            if b["source"] != "user":
+                into, drop = a, b
+            elif a["source"] != "user":
+                into, drop = b, a
+            elif b.get("sample_shell"):
+                into, drop = a, b
+            else:
+                into, drop = b, a
+            used.update({into["short"], drop["short"]})
+            merges.append({"drop": drop["short"], "into": into["short"], "reason": "同音/声纹补标合流"})
     return {"merges": merges}
 
 

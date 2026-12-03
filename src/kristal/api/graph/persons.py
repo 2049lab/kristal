@@ -31,6 +31,7 @@ class SampleInput(Model):
 
 class PersonCreateRequest(Model):
     person_type: Literal["human", "agent", "user"] = "human"
+    source: Literal["user", "imported"] | None = None
     name: str | None = None
     aliases: list[str] = Field(default_factory=list)
     # 名字常被听成的写法、英文名（如 Gran、格蓝）：ASR 把名字写错时按读音匹配人物；名字的拼音服务端自己算，不用给

@@ -80,6 +80,7 @@ class PipelineRuntime:
         if self.social_graph is not None and getattr(self.ctx, "people", None) is not None:
             self.ctx.people.on_person_merged(self._on_person_merged)
             self.ctx.people.on_person_deleted(self._on_person_deleted)
+            self.ctx.people.on_person_named(self._on_person_named)
         self.ctx.pipeline = self
 
     def _on_person_merged(self, d: str, u: str, src_id: str, dst_id: str, trace: str) -> None:
@@ -102,6 +103,19 @@ class PipelineRuntime:
         unit = person_unit(person_id)
         self.dirty.mark(d, u, "social_graph", {unit: rev})
         self.submit_build(d, u, "social_graph", unit, Lane.BULK, trace, reason="regenerated")
+
+    def _on_person_named(self, d: str, u: str, person_id: str, trace: str) -> None:
+        model = self.models.get("social_graph")
+        if self.social_graph is None or model is None:
+            return
+        humans = self.ctx.people.visible_humans(d, u)
+        target = next((p for p in humans if p.person_id == person_id), None)
+        if target is None or not target.all_names:
+            return
+        if any(o.person_id != person_id and any(o.matches_name(n) or o.sounds_like(n) for n in target.all_names)
+               for o in humans):
+            delay = min(15.0, max(1.0, float(model.extract_delay)))
+            self.submit_followup(TaskName.SOCIAL_TIDY, d, u, Lane.RT, trace, delay=delay)
 
     def register_handlers(self, handlers) -> None:
         """组合根挂上别的子域的任务（同一个分发器、同一套去重、锁、失败计数）。"""

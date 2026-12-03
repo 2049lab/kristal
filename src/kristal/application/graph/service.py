@@ -79,6 +79,7 @@ class PersonService:
         self._identity_changed = identity_changed or (lambda d, u, persons, trace: None)
         self._merged_hooks: list[Callable[[str, str, str, str, str], None]] = []
         self._deleted_hooks: list[Callable[[str, str, str, str], None]] = []
+        self._named_hooks: list[Callable[[str, str, str, str], None]] = []
         self.binding_cache = binding_cache
         self._me_seen: dict[tuple[str, str], float] = {}
         self._me_lock = threading.Lock()
@@ -100,6 +101,14 @@ class PersonService:
 
     def notify_person_deleted(self, d: str, u: str, person_id: str, trace: str = "-") -> None:
         for fn in self._deleted_hooks:
+            fn(d, u, person_id, trace)
+
+    def on_person_named(self, fn: Callable[[str, str, str, str], None]) -> None:
+        """人物赋名或改名回调 fn(domain, user, person_id, trace)：用于触发声纹补标节点与记忆角色的查重合流。"""
+        self._named_hooks.append(fn)
+
+    def notify_person_named(self, d: str, u: str, person_id: str, trace: str = "-") -> None:
+        for fn in self._named_hooks:
             fn(d, u, person_id, trace)
 
     # ---------------- 本人 ----------------
@@ -657,7 +666,7 @@ class PersonService:
                 break
         self.repo.delete_snapshots(d, u, gone.person_id)
         self.repo.delete_interpretations(d, u, gone.person_id)
-        if rows and not by_service:
+        if rows and (not by_service or gone.source in ("user", "imported")):
             self.repo.assign_attributions(d, u, [_restamp(a, ts) for a in rows], keep.person_id)
         # 只重写写错了的：同段的两人（被写成两个人）；合并进本人（他做的事变成了用户自己的经历）
         rewrite = a_segs if keep.person_type == "user" else (a_segs & b_segs)
@@ -857,6 +866,26 @@ class PersonService:
         visible = {p.person_id for p in self.repo.list(d, u) if p.visible}
         return [r for r in self.repo.relations_of(d, u)
                 if r.from_person_id in visible and r.to_person_id in visible]
+
+    def sample_counts_of(self, d: str, u: str, person_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        """批量统计每个人物各模态样本数（供跨子域整理与消歧使用，不暴露底层仓储）。"""
+        out: dict[str, dict[str, int]] = {pid: {} for pid in person_ids}
+        if not person_ids:
+            return out
+        for s in self.repo.samples_of(d, u, list(person_ids)):
+            if s.person_id in out:
+                out[s.person_id][s.modality] = out[s.person_id].get(s.modality, 0) + 1
+        return out
+
+    def segment_sets_of(self, d: str, u: str, person_ids: Sequence[str]) -> dict[str, set[str]]:
+        """批量查询每个人物在观察层出场过的有效段 ID 集合（供同场对话共现判定）。"""
+        out: dict[str, set[str]] = {pid: set() for pid in person_ids}
+        if not person_ids:
+            return out
+        for r in self.repo.segments_of_persons(d, u, list(person_ids)):
+            if r.person_id in out:
+                out[r.person_id].add(r.segment_id)
+        return out
 
     # ---------------- 注销 ----------------
     def delete_user(self, d: str, u: str, remove_sample: Callable[[Any], None] | None = None) -> list:
