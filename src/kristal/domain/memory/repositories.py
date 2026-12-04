@@ -42,6 +42,9 @@ class DirtyRepo(Protocol):
               stamp: int | None = None) -> bool:
         """只删 revision 仍等于本次的那条（给了 stamp 时戳也要相等）：重建期间又被标脏的，留给下一次。"""
 
+    def of_user(self, account_domain: str, user_id: str, memory_type: str | None = None) -> dict[str, int]:
+        """返回该用户在指定 memory_type（为空则全部类型，键为 unit）下当前所有待重建的 unit -> revision。"""
+
 
 @dataclass(frozen=True)
 class SourceItem:

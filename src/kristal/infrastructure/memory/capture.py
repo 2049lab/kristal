@@ -133,6 +133,12 @@ class MemoryItemRepo:
             return [copy.deepcopy(i) for i in self._mine(domain, user) if i.observation_id == observation_id and (
                 i.received_version < i.version or i.processing.get(Stage.SEGMENTING) == StageStatus.RUNNING)]
 
+    def unsettled_of_user(self, domain: str, user: str) -> list[ItemRecord]:
+        with self._lock:
+            return [copy.deepcopy(i) for i in self._mine(domain, user) if (
+                i.received_version < i.version
+                or i.processing.get(Stage.SEGMENTING) in (StageStatus.PENDING, StageStatus.RUNNING))]
+
 
 class MemoryBlobRepo:
     def __init__(self) -> None:

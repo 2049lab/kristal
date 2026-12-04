@@ -69,13 +69,14 @@ class PipelineRuntime:
     def __post_init__(self) -> None:
         self.reader = RepoMemoryReader(self)
         # 生产链路自己的四段 + 向量索引；别的子域（人物）的任务由组合根经 register_handlers 挂进来，运行时不认识它们
+        from ..memory.flush import FlushMemories
         from ..memory.types.life_timeline.assign import AssignEvents
         from ..memory.types.life_timeline.tidy import TidyEvents
         from ..memory.types.social_graph.extract import ExtractSocialGraph
         from ..memory.types.social_graph.tidy import TidySocialGraph
         for h in (ItemProcess(self), SegmentObservation(self), ConsumeRevisions(self), BuildUnit(self),
                   IndexMemory(self), AssignEvents(self), TidyEvents(self),
-                  ExtractSocialGraph(self), TidySocialGraph(self)):
+                  ExtractSocialGraph(self), TidySocialGraph(self), FlushMemories(self)):
             self.dispatcher.register(h)
         if self.social_graph is not None and getattr(self.ctx, "people", None) is not None:
             self.ctx.people.on_person_merged(self._on_person_merged)

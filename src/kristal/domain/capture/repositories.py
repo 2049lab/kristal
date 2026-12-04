@@ -71,6 +71,9 @@ class ItemRepo(Protocol):
     def unsettled(self, account_domain: str, user_id: str, observation_id: str) -> list[ItemRecord]:
         """这条素材线上还没有结论的原文：unreceived 的，加上分段状态还是 running 的。T2 每次把它们全部调谐一遍。"""
 
+    def unsettled_of_user(self, account_domain: str, user_id: str) -> list[ItemRecord]:
+        """这个用户名下分段状态尚处于 pending / running 或 received_version < version 的全部原文。"""
+
 
 class BlobRepo(Protocol):
     def get(self, blob_id: str) -> BlobRecord | None: ...

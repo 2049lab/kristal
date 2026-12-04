@@ -412,6 +412,16 @@ class MySQLDirtyRepo:
         return bool(self.db.execute(f"DELETE FROM {self.t} WHERE unit_key=%s AND revision=%s AND updated_ms=%s",
                                     (key, revision, stamp)))
 
+    def of_user(self, domain: str, user: str, memory_type: str | None = None) -> dict[str, int]:
+        if memory_type is None:
+            rows = self.db.fetch_all(
+                f"SELECT unit, revision FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
+        else:
+            rows = self.db.fetch_all(
+                f"SELECT unit, revision FROM {self.t} WHERE account_domain=%s AND user_id=%s AND memory_type=%s",
+                (domain, user, memory_type))
+        return {r["unit"]: int(r["revision"]) for r in rows}
+
     def stale(self, shard: int, before_ms: int, limit: int) -> list[tuple[str, str, str, str]]:
         return [(r["account_domain"], r["user_id"], r["memory_type"], r["unit"]) for r in self.db.fetch_all(
             f"SELECT account_domain, user_id, memory_type, unit FROM {self.t} WHERE shard=%s AND updated_ms < %s "

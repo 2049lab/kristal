@@ -275,6 +275,14 @@ class MemoryDirtyRepo:
                 return True
             return False
 
+    def of_user(self, domain: str, user: str, memory_type: str | None = None) -> dict[str, int]:
+        with self._lock:
+            return {
+                u: rev
+                for (d, usr, mt, u), (rev, _) in self._d.items()
+                if d == domain and usr == user and (memory_type is None or mt == memory_type)
+            }
+
     def stale(self, before: float) -> list[tuple[str, str, str, str]]:
         with self._lock:
             return [k for k, (_, t) in self._d.items() if t < before]

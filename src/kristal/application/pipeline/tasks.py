@@ -38,6 +38,7 @@ class TaskName:
     TIDY = "life_timeline.tidy"      # 整理事件线：用户
     SOCIAL_EXTRACT = "social_graph.extract"  # 提取社交线索与角色消歧：用户
     SOCIAL_TIDY = "social_graph.tidy"        # 跨角色查重合并整理：用户
+    FLUSH = "memory.flush"                   # 强制追平刷新指定类型的记忆生产：用户
     ERASE_RECHECK = "user.erase_recheck"     # 用户注销后延迟复查：清理在途任务写回的残留数据
 
 
@@ -48,6 +49,7 @@ FLOWS = {
     TaskName.DESCRIBE: "外貌声音描述", TaskName.PROFILE: "人物画像", TaskName.INTERPRET: "画像解读", TaskName.SWEEP: "巡检",
     TaskName.ASSIGN: "归事件", TaskName.TIDY: "整理事件线",
     TaskName.SOCIAL_EXTRACT: "提取社交图谱", TaskName.SOCIAL_TIDY: "整理社交图谱",
+    TaskName.FLUSH: "强制刷新记忆",
     TaskName.ERASE_RECHECK: "注销复查",
 }
 
@@ -171,6 +173,32 @@ class Dispatcher:
              (f"，另 {len(merged)} 张已有在途的、合并进去（后续处理按 trace_id={into} 查）" if merged else ""),
              tasks=[t.to_body() for t in claimed], merged=merged)
         return len(claimed)
+
+    def run_inline(self, task: Task) -> None:
+        """在当前 worker 线程同步执行子任务（供 memory.flush 串行推进各阶段）：遵守同一把分布式对象锁，锁忙时抛 LockBusy 由调用方等待。"""
+        handler = self.handlers.get(task.name)
+        if handler is None:
+            return
+        lock = None
+        stop_renew = threading.Event()
+        key = handler.lock_key(task)
+        try:
+            if key is not None:
+                lock = self.locker.acquire(key, self.config.lock_ttl)
+                if lock is None:
+                    raise LockBusy(key)
+                self._keep_alive(lock, key, stop_renew)
+            fp = handler.fingerprint(task)
+            done_key = f"{task.name}:{task.dedup}:{fp}" if fp else None
+            if done_key and self.dedup.done(done_key):
+                return
+            handler.run(task)
+            if done_key:
+                self.dedup.mark_done(done_key, self.config.done_ttl)
+        finally:
+            stop_renew.set()
+            if lock is not None:
+                lock.release()
 
     def handle(self, task: Task) -> None:
         """执行一张便签：先把链路 ID、流程名、用户绑进上下文（旧便签没有链路 ID 时新生成一个）。"""
