@@ -1228,6 +1228,52 @@ TimeRange 的两端都是时刻：必须带时区（`Z` 或 `±HH:MM`），不�
 | 相关度 | 带 `query` 时每条记忆带 `score`（0–1，只用于排序，不同请求之间不可比）；精排不可用时按各类型召回的顺序，不带 `score` |
 | 延迟 | 不带 `query`：几十到一两百毫秒。带 `query`：要调模型，典型 2–4 秒，最长约 12 秒 `【初值】`；理解问题、语义检索、精排任何一步超时或失败都退回更简单的做法（按组合规则的默认参数、按时间读），结果仍然完整、权限照常 |
 | 分页 | 没有分页：要更多就调大 `limit` 或缩小时间范围 |
+
+### `POST /v1/memories:flush`
+异步强制追平刷新指定类型的记忆生产：当客户端刚写完转写/对话、不想等待默认静默与防抖延迟时调用。
+- 若该用户当前素材已全部闭合、指定 `memory_types` 的消费游标已追平最新段且无待构建脏单元，则**不重复生产**，直接返回 `status: "done"` 与 `already_up_to_date: true`（0 次模型调用）；
+- 若存在未闭合尾部缓冲或滞后游标，则投递后台协调任务立即闭合切段、追平前置提取/归事件游标并生成最新记忆与向量索引，返回 `status: "running"` 与 `flush_id`。
+
+**认证**：令牌或 AK/SK（`items:write` 或 `memories:read`），带用户。审计 `memories.flush`。
+
+**请求**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `memory_types` | `string[]` | 否 | 要刷新的记忆类型枚举（如 `["social_graph"]`、`["life_timeline"]`）；不传或空数组默认刷新全部已启用记忆类型 |
+
+```json
+{ "memory_types": ["social_graph"] }
+```
+
+**响应**（HTTP 202）：`MemoryFlushOut`（字段同 `GET /v1/memories/flushes/{flush_id}`）。
+
+### `GET /v1/memories/flushes/{flush_id}`
+查询异步强制刷新的进度与产出结果。
+
+**认证**：令牌或 AK/SK（`items:write` 或 `memories:read`），带用户（跨用户访问返回 404）。
+
+**响应**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `flush_id` | `string` | 是 | 刷新单号 `fls_...` |
+| `status` | `enum` | 是 | `running` / `done` / `failed` |
+| `already_up_to_date` | `boolean` | 是 | 触发时是否原本就已是最新进度（无需生产） |
+| `memory_types` | `string[]` | 是 | 本次刷新的记忆类型列表 |
+| `stage` | `enum` | 是 | `queued` / `segmenting` / `extracting` / `building` / `indexing` / `done` / `failed` |
+| `progress` | `object` | 是 | `{ "target_revision": int, "closed_segments": int, "built_units": { "<memory_type>": string[] } }` |
+| `error` | `string` | 否 | `failed` 时的错误信息 |
+| `created_at`、`updated_at` | `time` | 是 | 创建时间与最后状态更新时间 |
+
+```json
+{
+  "flush_id": "fls_1001", "status": "done", "already_up_to_date": false,
+  "memory_types": ["social_graph"], "stage": "done",
+  "progress": { "target_revision": 12, "closed_segments": 1, "built_units": { "social_graph": ["person:p_9"] } },
+  "error": null, "created_at": "2026-12-04T15:30:00+08:00", "updated_at": "2026-12-04T15:30:18+08:00"
+}
+```
 | 权限 | 每条记忆各自按配料表判断，组合规则不影响权限。`withheld` 不按记忆类型分组，按需要确认的数据类别分组；一条记忆有几类需要确认时，在每一组里都计入。某一类有记忆被挡住时，这一类的 `complete` 为 `false` |
 | 新鲜度 | 包是读取时现组装的，不缓存；新素材进来后，叙事有短暂的生成延迟（[规则](concepts.md#69-什么时候生成)） |
 | Segment | `include_segments` 为 `true` 时，`segments` 只含读取方能读的；读不到的 Segment 不单独进 `withheld`（它们对应的记忆已经在里面） |

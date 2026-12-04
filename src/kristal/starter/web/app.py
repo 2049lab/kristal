@@ -20,7 +20,7 @@ from . import middleware
 from .controllers.access import authorization, tokens
 from .controllers.capture import blobs, items
 from .controllers.graph import identity, persons
-from .controllers.memory import context
+from .controllers.memory import context, flush
 from .controllers.memory.types import life_timeline, social_graph
 from .controllers.platform import admin, config, observe, users, workbench
 
@@ -90,7 +90,7 @@ def create_app(settings: Settings | None = None, *, infra=None, task_queue=None)
     app.router.on_shutdown.append(langfuse.shutdown)
     middleware.install(app, base)
     # identity 要在 persons 之前：它的固定路径会被 /v1/person/{person_id} 吃掉
-    for module in (tokens, blobs, items, context, life_timeline, social_graph, identity, persons, authorization, config,
+    for module in (tokens, blobs, items, context, flush, life_timeline, social_graph, identity, persons, authorization, config,
                    observe, users, admin, workbench):
         app.include_router(module.router, prefix=base)
     app.include_router(blobs.oss, prefix=base)

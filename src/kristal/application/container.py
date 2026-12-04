@@ -25,6 +25,7 @@ from .capture.items import ItemAppService
 from .graph.identity import IdentityAppService
 from .graph.persons import PersonAppService
 from .memory.context import ContextAppService
+from .memory.flush import MemoryFlushAppService
 from .memory.read import MemoryReadService
 from .memory.retrieval import Retrieval
 from .memory.types.life_timeline.events import LifeEventsAppService
@@ -54,6 +55,7 @@ class Services:
     life_events: LifeEventsAppService
     social_graph: SocialGraphAppService
     workbench: WorkbenchAppService
+    memory_flush: MemoryFlushAppService | None = None
 
 
 def memory_context(public_base_url: str) -> AppContext:
@@ -88,7 +90,7 @@ def assemble(ctx: AppContext, memory_models=None) -> Services:
     return Services(ctx, TokenAppService(ctx), BlobAppService(ctx), ItemAppService(ctx), authorization, config,
                     ObserveAppService(ctx), AdminAppService(ctx, config), PersonAppService(ctx),
                     IdentityAppService(ctx), context, life_timeline, LifeEventsAppService(ctx, models, reader),
-                    social_graph, WorkbenchAppService(ctx, models))
+                    social_graph, WorkbenchAppService(ctx, models), MemoryFlushAppService(ctx, models))
 
 
 def default_registries(generator, segmentation=None, debounce_seconds: float | None = None,

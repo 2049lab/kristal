@@ -108,7 +108,12 @@ class SegmentObservation(TaskHandler):
                  work=list(work.values()))
 
         # 5. 切段；和被替代的段完全一样的草稿不重新生成（重切了但没变：省一次模型调用，段保持不变）
-        plan = profile.segmentation.plan(list(work.values()), TailState(obs.last_arrival_at), now)
+        force_close = bool(a.get("force_close"))
+        if force_close and work:
+            horizon = max((now, *(x.end for x in work.values()))) + timedelta(days=30)
+            plan = profile.segmentation.plan(list(work.values()), TailState(None), horizon)
+        else:
+            plan = profile.segmentation.plan(list(work.values()), TailState(obs.last_arrival_at), now)
         if plan.tail and superseded:
             # 重切的是中间的段：后面还有没受影响的闭合段时，这一截不是真正的尾部，立即闭合，
             # 否则会先作废旧段、等静默期过了才补上新段（中间缺一段，日叙事还会多写一版）

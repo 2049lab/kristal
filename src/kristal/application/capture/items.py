@@ -481,7 +481,7 @@ class ItemAppService:
 
     def deletion_status(self, caller: Caller | None, deletion_id: str) -> dict:
         d = self.ctx.deletions.get(deletion_id)
-        if d is None or (caller is not None and (d.get("_app_id") != caller.app_id)):
+        if d is None or d.get("_kind") is not None or (caller is not None and (d.get("_app_id") != caller.app_id)):
             raise not_found("删除任务不存在")
         if caller is not None and not caller.is_aksk:
             raise forbidden("只接受 AK/SK 调用")
