@@ -30,7 +30,7 @@ from ..pipeline.tasks import LockBusy, TaskHandler, TaskName
 from ..support import AppContext, audit, now_iso, require_scope, require_user
 
 ACTIVE_STALE_SECONDS = 1800  # 运行中刷新单超过 30 分钟视为过期，允许重新发起【初值】
-SYNC_LOCK_WAIT_SECONDS = 60.0
+SYNC_LOCK_WAIT_SECONDS = 660.0  # 真实强模型单单元生成（style + write + revise 含重试）可达 1~3 分钟，锁等待需覆盖单次模型超时窗口
 
 
 def _active_ptr_id(domain: str, user: str, mts: list[str]) -> str:
@@ -208,9 +208,10 @@ class FlushMemories(TaskHandler):
         self.rt.ctx.deletions.save(cur)
         return cur
 
-    def _exec_sync(self, subtask: Task) -> None:
+    def _exec_sync(self, subtask: Task, wait_seconds: float | None = None) -> None:
         disp = self.rt.dispatcher
-        deadline = time.monotonic() + SYNC_LOCK_WAIT_SECONDS
+        limit = SYNC_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds
+        deadline = time.monotonic() + limit
         while True:
             try:
                 disp.run_inline(subtask)
@@ -218,7 +219,7 @@ class FlushMemories(TaskHandler):
             except LockBusy:
                 if time.monotonic() >= deadline:
                     raise
-                time.sleep(0.25)
+                time.sleep(0.5)
 
     def run(self, task: Task) -> None:
         rt = self.rt
@@ -365,7 +366,7 @@ class FlushMemories(TaskHandler):
             ctx.add_change(d, u, set(), {"type": "memory.flushed", "flush_id": fid, "memory_types": mts}, "memories")
             step("强制刷新完成", f"刷新单 {fid} 已追平至 revision={target_rev}，新闭合 {closed_segs} 段，构建单元 {built_units}",
                  flush_id=fid, target_revision=target_rev, closed_segments=closed_segs, built_units=built_units)
-        except RateLimited:
+        except (RateLimited, LockBusy):
             raise
         except Exception as e:
             self._save_state(fid, status="failed", stage="failed", error=f"{type(e).__name__}: {e}")
