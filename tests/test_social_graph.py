@@ -596,13 +596,13 @@ def test_peer_relations_single_edge_incremental_append_and_no_generic_downgrade(
                                                         "description": "共同制定12月达标指标，在集中攻坚彩显路线上意见一致"}],
                                     "weight": 0.85, "milestone": True}]},
                     ]}
-                # 第 3 批：模型偶发吐出泛词“同事”和已包含的重复短句 → 代码应防降级且不重复追加
+                # 第 3 批：模型偶发吐出截短子串“搭档”和已包含的重复短句 → 代码应防退化且不重复追加
                 return {"actors": [
                     {"key": "a1", "target": s_bl, "name": "百灵", "aliases": [], "heard_names": [],
                      "relation_to_user": "同事", "identity": "深圳团队成员",
                      "clues": [{"seg": "s1", "mode": "direct", "summary": f"{{{{{s_bl}}}}}参加例会。",
                                 "attributes": {}, "relation_signal": "", "quotes": [], "co_persons": [s_nn],
-                                "peer_relations": [{"other": "{{" + s_nn + "}}", "type": "同事",
+                                "peer_relations": [{"other": "{{" + s_nn + "}}", "type": "搭档",
                                                     "description": "同在深圳办公"}],
                                 "weight": 0.4, "milestone": False}]},
                 ]}
@@ -642,18 +642,19 @@ def test_peer_relations_single_edge_incremental_append_and_no_generic_downgrade(
         svc.ctx.pipeline.generator = base_gen
 
 
-def test_asr_unnamed_with_default_friend_relation_stays_imported_and_evolves(env):
-    """回归：ASR 调 POST /v1/person 注册未知声纹时带了默认 relation_to_user='朋友'：
-    1. 入库必须记为 source='imported'（不能误判为 user 锁死）；
-    2. 对话提取认出身份时，不仅能补写 name 和 description，还能将占位泛词 '朋友' 升级为真实具体关系（如 '直属上级'）；
-    3. 多人局事后用户只 PATCH 补了名字（未改默认 '朋友'），后台 tidy 将记忆节点并入时，也能用记忆节点的具体关系升级默认 '朋友'。"""
+def test_asr_unnamed_with_arbitrary_default_relation_stays_imported_and_evolves(env):
+    """回归：ASR 调 POST /v1/person 注册未知声纹时无论传任何任意默认 relation_to_user（绝不依赖硬编码词表）：
+    1. 无真实名字的纯样本簇一律记为 source='imported' 且不持久化未识别态的默认关系占位词；
+    2. 对话提取认出身份时，自动写入真实 name、relation_to_user、description；
+    3. 事后用户只 PATCH 补名字时，后台 tidy 将记忆节点并入并自动继承真实关系；若用户 PATCH 显式指定了关系则优先保留用户指定关系。"""
     svc, clock, queue, _ = env
-    # 链路 A：extract 直接对齐升级
+    # 链路 A：传入任意非常规占位字符串（如 "arbitrary_asr_default_rel"），验证无硬编码词表依赖
     asr_a = svc.persons.create(AS, PersonCreateRequest(
-        relation_to_user="朋友",
+        relation_to_user="arbitrary_asr_default_rel",
         samples=[SampleInput(modality="voice", ref={"blob_id": "blob_voice_me"})],
     ))["person"]
     assert asr_a["source"] == "imported"
+    assert asr_a.get("relation_to_user") is None
     updated_a = svc.ctx.people.upsert_memory_person(
         "demo", "u_alice", person_id=asr_a["person_id"], name="周总监",
         relation_to_user="直属上级", identity="负责硬件研发的部门总监", prefer_new_name=True,
@@ -663,9 +664,9 @@ def test_asr_unnamed_with_default_friend_relation_stays_imported_and_evolves(env
     assert updated_a.relation_to_user == "直属上级"
     assert updated_a.description == "负责硬件研发的部门总监"
 
-    # 链路 B：用户事后只 PATCH 填了名字，tidy 将具体关系的 memory 节点合并进来
+    # 链路 B：传入任意占位字符串（如 "待确认访客"），用户事后只 PATCH 填了名字，tidy 合并自动继承真实关系
     asr_b = svc.persons.create(AS, PersonCreateRequest(
-        relation_to_user="朋友",
+        relation_to_user="待确认访客",
         samples=[SampleInput(modality="voice", ref={"blob_id": "blob_voice_me"})],
     ))["person"]
     mem_b = svc.ctx.people.upsert_memory_person(
