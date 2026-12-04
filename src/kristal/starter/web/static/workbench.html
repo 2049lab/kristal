@@ -655,6 +655,42 @@
     cursor: copy;
   }
   .card-id:hover { color: var(--accent); border-color: var(--accent-border); }
+  .card-time {
+    font: 11px/1.2 var(--mono);
+    color: var(--muted);
+    padding: 3px 7px;
+    border-radius: 5px;
+    background: var(--surface-alt);
+    border: 1px dashed var(--line);
+    white-space: nowrap;
+  }
+  .id-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+    transition: all .15s ease;
+  }
+  .id-toggle:hover { border-color: var(--line-strong); color: var(--ink); }
+  .id-toggle.on {
+    background: var(--obsidian);
+    border-color: var(--obsidian);
+    color: var(--obsidian-ink);
+  }
+  .id-toggle em {
+    font-style: normal;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    opacity: 0.78;
+  }
   .card-bd {
     border-top: 1px solid var(--line);
     padding: 16px 20px 20px;
@@ -1066,6 +1102,10 @@
       transcriptTitle: "展开段内清洗原文",
       synced: "流水线已追平",
       syncing: "后台消费中",
+      onlyIdentified: "仅看有身份角色",
+      showUnnamed: "含未命名声纹簇",
+      hiddenUnnamed: "已折叠未命名",
+      updatedAt: "更新于",
     },
     en: {
       brandSub: "Memory Workbench · Read-Only Explorer",
@@ -1109,6 +1149,10 @@
       transcriptTitle: "View Rendered Transcript",
       synced: "Pipeline Synced",
       syncing: "Processing",
+      onlyIdentified: "Identified Only",
+      showUnnamed: "Include Unnamed",
+      hiddenUnnamed: "unnamed hidden",
+      updatedAt: "Updated",
     }
   };
 
@@ -1126,6 +1170,7 @@
     loadedItems: [],
     sgData: null,
     sgTieFilter: "all",
+    onlyIdentified: localStorage.getItem("kristal.wb.onlyId") !== "0",
     sgSelectedPid: null,
     sgZoom: 1,
     sgPan: {x: 0, y: 0},
@@ -1560,15 +1605,35 @@
         ["familiar", t("familiar")],
         ["distant", t("distant")],
       ];
-      box.innerHTML = `<div class="subpills">` + ties.map(([k, name]) =>
+      const allHumans = state.sgData ? (state.sgData.nodes || []).filter((n) => !n.is_user) : [];
+      const unnamedCnt = allHumans.filter((n) => n.has_identity === false).length;
+      const toggleLabel = `${state.onlyIdentified ? "✓ " : ""}${esc(t("onlyIdentified"))}${unnamedCnt ? ` <em>(${esc(t("hiddenUnnamed"))} ${unnamedCnt})</em>` : ""}`;
+      box.innerHTML = `<div style="display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap"><div class="subpills">` + ties.map(([k, name]) =>
         `<span class="subpill ${state.sgTieFilter === k ? "on" : ""}" data-tie="${k}">${esc(name)}</span>`
-      ).join("") + `</div>`;
+      ).join("") + `</div><button type="button" class="id-toggle ${state.onlyIdentified ? "on" : ""}" id="onlyIdBtn">${toggleLabel}</button></div>`;
       box.querySelector(".subpills").onclick = (e) => {
         const p = e.target.closest(".subpill[data-tie]");
         if (!p) return;
         state.sgTieFilter = p.dataset.tie;
         renderSubBar();
         renderSocialWorkspace();
+        renderFilteredList();
+      };
+      $("onlyIdBtn").onclick = () => {
+        state.onlyIdentified = !state.onlyIdentified;
+        localStorage.setItem("kristal.wb.onlyId", state.onlyIdentified ? "1" : "0");
+        renderSubBar();
+        renderSocialWorkspace();
+        renderFilteredList();
+      };
+    } else if (state.tab === "persons") {
+      const unnamedCnt = state.loadedItems.filter((it) => it.meta && it.meta.has_identity === false).length;
+      const toggleLabel = `${state.onlyIdentified ? "✓ " : ""}${esc(t("onlyIdentified"))}${unnamedCnt ? ` <em>(${esc(t("hiddenUnnamed"))} ${unnamedCnt})</em>` : ""}`;
+      box.innerHTML = `<button type="button" class="id-toggle ${state.onlyIdentified ? "on" : ""}" id="onlyIdBtn">${toggleLabel}</button>`;
+      $("onlyIdBtn").onclick = () => {
+        state.onlyIdentified = !state.onlyIdentified;
+        localStorage.setItem("kristal.wb.onlyId", state.onlyIdentified ? "1" : "0");
+        renderSubBar();
         renderFilteredList();
       };
     } else {
@@ -1594,7 +1659,8 @@
       `<span class="badge mono">v${esc(m.version)} · rev #${esc(m.built_revision)}</span>`,
       `<span class="badge">${esc(m.sources_count)} segments</span>`,
       `<span class="badge mono">vis:${esc(m.visibility)}</span>`,
-    ];
+      m.updated_at ? `<span class="badge mono">${esc(t("updatedAt"))} ${esc(m.updated_at)}</span>` : "",
+    ].filter(Boolean);
     if (m.mood) pills.push(`<span class="badge amber">${esc(m.mood)}</span>`);
     if (m.impact !== null && m.impact !== undefined) pills.push(`<span class="badge core">Impact ${esc(m.impact)}</span>`);
     for (const th of m.themes || []) pills.push(`<span class="badge close"># ${esc(th)}</span>`);
@@ -1636,6 +1702,7 @@
       `<span class="badge mono">${esc(m.clue_count)} clues</span>`,
       m.first_day ? `<span class="badge mono">${esc(m.first_day)} → ${esc(m.last_day)}</span>` : "",
       `<span class="badge mono">vis:${esc(m.visibility)}</span>`,
+      m.updated_at ? `<span class="badge mono">${esc(t("updatedAt"))} ${esc(m.updated_at)}</span>` : "",
     ].filter(Boolean);
     if (m.aliases && m.aliases.length) {
       pills.push(`<span class="badge">别名: ${esc(m.aliases.join(" / "))}</span>`);
@@ -1710,6 +1777,7 @@
         <span class="badge ${m.status === "active" ? "ok" : "amber"}">${esc(m.status_label)}${m.outcome_label ? " · " + esc(m.outcome_label) : ""}</span>
         <span class="badge mono">${esc(m.days)} days · ${esc(m.first_when)} → ${esc(m.last_when)}</span>
         <span class="badge mono">attention ${pct}%</span>
+        ${m.updated_at ? `<span class="badge mono">${esc(t("updatedAt"))} ${esc(m.updated_at)}</span>` : ""}
       </div>
       ${m.summary ? `<div class="callout">${esc(m.summary)}</div>` : ""}
       ${(m.entries || []).length ? `
@@ -1736,6 +1804,8 @@
       m.relation_to_user ? `<span class="badge close">${esc(m.relation_to_user)}</span>` : "",
       m.merged_into ? `<span class="badge amber">已合并 → ${esc(m.merged_into)}</span>` : "",
       m.deleted ? `<span class="badge core">已软删除</span>` : "",
+      m.person_updated_at ? `<span class="badge mono">人物更新 ${esc(m.person_updated_at)}</span>` : "",
+      (m.profile_updated_at && m.profile_updated_at !== "—") ? `<span class="badge mono">画像更新 ${esc(m.profile_updated_at)}</span>` : "",
     ].filter(Boolean);
     if (m.aliases && m.aliases.length) pills.push(`<span class="badge">别名: ${esc(m.aliases.join(" / "))}</span>`);
     if (m.spoken_names && m.spoken_names.length) pills.push(`<span class="badge mono">同音词: ${esc(m.spoken_names.join(" / "))}</span>`);
@@ -1802,7 +1872,7 @@
 
     const interpHtml = (m.interpretations || []).filter((x) => x.value).map((x) => `
       <div class="info-box" style="margin-top:12px">
-        <h5>第二层解读 · ${esc(x.label)} <span>依据 ${esc(x.based_on || "—")}</span></h5>
+        <h5>第二层解读 · ${esc(x.label)} <span>依据 ${esc(x.based_on || "—")} · ${esc(t("updatedAt"))} ${esc(x.updated_at || "—")}</span></h5>
         ${x.note ? `<div class="callout">${esc(x.note_label)}：${esc(x.note)}</div>` : ""}
         <p>${esc(x.value)}</p>
       </div>
@@ -1825,6 +1895,7 @@
       `<span class="badge mono">app:${esc(m.owner_app_id)}</span>`,
       `<span class="badge ${m.visibility === "once" || m.visibility === "private" ? "core" : "familiar"}">vis:${esc(m.visibility)}</span>`,
       `<span class="badge mono">rev #${esc(m.revision)}</span>`,
+      m.updated_at ? `<span class="badge mono">${esc(t("updatedAt"))} ${esc(m.updated_at)}</span>` : "",
       m.superseded ? `<span class="badge amber">已被替代 Superseded</span>` : "",
     ].filter(Boolean);
     for (const tg of m.tags || []) pills.push(`<span class="badge close"># ${esc(tg)}</span>`);
@@ -1865,6 +1936,9 @@
     el.dataset.itemId = item.id;
     if (item.meta && item.meta.person_id) el.dataset.personId = item.meta.person_id;
 
+    const updBadge = (item.meta && item.meta.updated_at && item.meta.updated_at !== "—")
+      ? `<span class="card-time" title="${esc(t("updatedAt"))}">${esc(t("updatedAt"))} ${esc(item.meta.updated_at)}</span>`
+      : "";
     el.innerHTML = `
       <div class="card-hd">
         <svg class="card-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -1874,6 +1948,7 @@
           <span class="card-title">${esc(item.title)}</span>
           <span class="card-sub">${esc(item.subtitle || "")}</span>
         </div>
+        ${updBadge}
         <span class="card-id" title="Click to copy ID">${esc(item.id)}</span>
       </div>
       <div class="card-bd">
@@ -1952,13 +2027,17 @@
       wrap.innerHTML = "";
       return;
     }
+    const visibleNodes = sg.nodes.filter((n) => n.is_user || (!state.onlyIdentified || n.has_identity !== false));
+    const visibleIds = new Set(visibleNodes.map((n) => n.person_id));
+    const visibleEdges = sg.edges.filter((e) => visibleIds.has(e.from_person_id) && visibleIds.has(e.to_person_id));
+    const hiddenUnnamed = sg.nodes.length - visibleNodes.length;
     wrap.style.display = "block";
     wrap.innerHTML = `
       <div class="sg-workspace">
         <div class="sg-canvas-card">
           <div class="sg-canvas-hd">
             <span style="font-weight:700;font-size:13.5px">Ego-Centric Social Network · 人际圈层图谱</span>
-            <span class="badge mono">${sg.nodes.length} nodes · ${sg.edges.length} edges</span>
+            <span class="badge mono">${visibleNodes.length} nodes · ${visibleEdges.length} edges${hiddenUnnamed > 0 ? ` · ${esc(t("hiddenUnnamed"))} ${hiddenUnnamed}` : ""}</span>
           </div>
           <div class="sg-canvas-wrap" id="sgCanvasWrap">
             <svg class="sg-svg" id="sgSvg" viewBox="-320 -270 640 540"></svg>
@@ -1999,7 +2078,9 @@
     };
     window.onmouseup = () => { dragging = false; };
 
-    const humans = sg.nodes.filter((n) => !n.is_user && (state.sgTieFilter === "all" || n.tie_strength === state.sgTieFilter));
+    const humans = sg.nodes.filter((n) => !n.is_user
+      && (!state.onlyIdentified || n.has_identity !== false)
+      && (state.sgTieFilter === "all" || n.tie_strength === state.sgTieFilter));
     if (!state.sgSelectedPid || !humans.some((n) => n.person_id === state.sgSelectedPid)) {
       state.sgSelectedPid = humans.length ? humans[0].person_id : null;
     }
@@ -2018,7 +2099,9 @@
     const mutedColor = isDark ? "#8b93a7" : "#6e7482";
 
     const meNode = sg.nodes.find((n) => n.is_user) || sg.nodes[0];
-    const others = sg.nodes.filter((n) => !n.is_user && (state.sgTieFilter === "all" || n.tie_strength === state.sgTieFilter));
+    const others = sg.nodes.filter((n) => !n.is_user
+      && (!state.onlyIdentified || n.has_identity !== false)
+      && (state.sgTieFilter === "all" || n.tie_strength === state.sgTieFilter));
     const pos = new Map();
     if (meNode) pos.set(meNode.person_id, {x: 0, y: 0, node: meNode});
 
@@ -2074,17 +2157,19 @@
 
     const nodesSvg = [...pos.values()].map(({x, y, node}) => {
       const isMe = node.is_user;
+      const isUnnamed = !isMe && node.has_identity === false;
       const isSel = node.person_id === sel;
-      const fill = isMe ? (isDark ? "#f3f4f6" : "#111318") : (TIE_COLORS[node.tie_strength] || TIE_COLORS.familiar);
-      const r = isMe ? 20 : Math.min(18, 11 + Math.sqrt(node.clue_count || 1) * 1.8);
+      const fill = isMe ? (isDark ? "#f3f4f6" : "#111318") : (isUnnamed ? mutedColor : (TIE_COLORS[node.tie_strength] || TIE_COLORS.familiar));
+      const r = isMe ? 20 : (isUnnamed ? 8.5 : Math.min(18, 11 + Math.sqrt(node.clue_count || 1) * 1.8));
       const textFill = isMe ? (isDark ? "#0b0d11" : "#ffffff") : "#ffffff";
-      const shortChar = isMe ? "ME" : [...(node.name || "?")][0];
+      const shortChar = isMe ? "ME" : (isUnnamed ? "?" : [...(node.name || "?")][0]);
+      const nodeOpacity = isUnnamed && !isSel ? 0.48 : 1;
       return `
-        <g class="sg-node" data-pid="${esc(node.person_id)}" transform="translate(${x},${y})" style="cursor:pointer">
+        <g class="sg-node" data-pid="${esc(node.person_id)}" transform="translate(${x},${y})" opacity="${nodeOpacity}" style="cursor:pointer">
           ${isSel ? `<circle r="${r + 6}" fill="none" stroke="${fill}" stroke-width="2" opacity="0.45"/>` : ""}
-          <circle r="${r}" fill="${fill}" stroke="${isDark ? "#13161e" : "#ffffff"}" stroke-width="2.2"/>
-          <text y="4" text-anchor="middle" fill="${textFill}" font-size="${isMe ? 10 : 11}" font-weight="700">${esc(shortChar)}</text>
-          <text y="${r + 14}" text-anchor="middle" fill="${labelColor}" font-size="12" font-weight="${isSel ? 700 : 600}">${esc(node.name || node.person_id)}</text>
+          <circle r="${r}" fill="${fill}" stroke="${isDark ? "#13161e" : "#ffffff"}" stroke-width="${isUnnamed ? 1.5 : 2.2}" ${isUnnamed ? 'stroke-dasharray="3 2"' : ""}/>
+          <text y="4" text-anchor="middle" fill="${textFill}" font-size="${isMe ? 10 : (isUnnamed ? 9 : 11)}" font-weight="700">${esc(shortChar)}</text>
+          <text y="${r + 14}" text-anchor="middle" fill="${isUnnamed ? mutedColor : labelColor}" font-size="${isUnnamed ? 10.5 : 12}" font-weight="${isSel ? 700 : 600}">${esc(node.name || node.person_id)}</text>
           ${!isMe && node.relation_to_user ? `<text y="${r + 27}" text-anchor="middle" fill="${mutedColor}" font-size="10.5">${esc(node.relation_to_user)}</text>` : ""}
         </g>
       `;
@@ -2139,9 +2224,10 @@
       box.innerHTML = `
         <div style="padding:18px">
           <h3 style="margin:0 0 6px">${esc(node.name)}</h3>
-          <div style="display:flex;gap:6px;margin-bottom:12px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
             <span class="badge">${esc(node.source)}</span>
             ${node.relation_to_user ? `<span class="badge close">${esc(node.relation_to_user)}</span>` : ""}
+            ${node.updated_at ? `<span class="badge mono">${esc(t("updatedAt"))} ${esc(node.updated_at)}</span>` : ""}
           </div>
           <p style="color:var(--muted);font-size:13.5px">${esc(node.summary || "该人物由外部/手动登记，尚无自动提取的社交记忆卡片。")}</p>
         </div>
@@ -2151,6 +2237,9 @@
 
   /* ---- Data Loading & Filtering ---- */
   function matchesFilter(item, kw) {
+    if (state.onlyIdentified && item.meta && item.meta.has_identity === false) {
+      return false;
+    }
     if (state.tab === "social_graph" && state.sgTieFilter !== "all") {
       if (!item.meta || item.meta.tie_strength !== state.sgTieFilter) return false;
     }
@@ -2190,6 +2279,7 @@
         state.sgData = sg;
         state.loadedItems = sg.items || [];
         state.cursor = null;
+        renderSubBar();
         renderSocialWorkspace();
         renderFilteredList();
         $("moreBtn").style.display = "none";
@@ -2227,6 +2317,7 @@
 
       state.loadedItems = reset ? (page.items || []) : [...state.loadedItems, ...(page.items || [])];
       state.cursor = page.next_cursor || null;
+      if (state.tab === "persons") renderSubBar();
       renderFilteredList();
       $("moreBtn").style.display = state.cursor ? "inline-flex" : "none";
     } catch (e) {
