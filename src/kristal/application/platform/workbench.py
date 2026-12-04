@@ -24,7 +24,7 @@ from kristal.api.platform.workbench import (
 from kristal.domain import timeutil
 from kristal.domain.errors import invalid_request
 from kristal.domain.graph import profile as prof
-from kristal.domain.graph.directory import ME
+from kristal.domain.graph.directory import ME, real_name
 from kristal.domain.graph.persons import ANONYMOUS, render
 from kristal.domain.memory.base import ProfileSubject
 from kristal.domain.memory.external import ExternalMemoryModel
@@ -97,6 +97,24 @@ def _when(ms: int | None, offset: str = timeutil.DEFAULT_OFFSET) -> str:
     if not ms:
         return "—"
     return datetime.fromtimestamp(ms / 1000, timeutil.tz(offset)).strftime("%Y-%m-%d %H:%M")
+
+
+def _when_sec(ms: int | None, offset: str = timeutil.DEFAULT_OFFSET) -> str:
+    if not ms:
+        return "—"
+    return datetime.fromtimestamp(ms / 1000, timeutil.tz(offset)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _fmt_iso(v: str | None, offset: str = timeutil.DEFAULT_OFFSET) -> str:
+    if not v:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(v)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timeutil.tz(offset))
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return v[:19].replace("T", " ")
 
 
 def _lines(*parts: str) -> str:
@@ -246,7 +264,8 @@ class WorkbenchAppService:
         lv_name = LEVEL_NAMES.get(r.level, r.level or r.unit)
         title = show(x.get("title")) or r.unit
         start_s, end_s = _when(_ms(r.start_at), off), _when(_ms(r.end_at), off)
-        head = f"**{lv_name}** · `{r.unit}` · 第 {r.version} 版 · {start_s} 到 {end_s} · 更新于 {_short(r.updated_at)}"
+        upd_s = _fmt_iso(r.updated_at, off)
+        head = f"**{lv_name}** · `{r.unit}` · 第 {r.version} 版 · {start_s} 到 {end_s} · 更新于 {upd_s}"
         beats_list = [show(b.get("text")) for b in (x.get("beats") or []) if isinstance(b, dict) and b.get("text")]
         moments_list = [show(b.get("text")) for b in (x.get("moments") or []) if isinstance(b, dict) and b.get("text")]
         state_list = [
@@ -296,7 +315,7 @@ class WorkbenchAppService:
             "visibility": r.visibility,
             "start_when": start_s,
             "end_when": end_s,
-            "updated_at": _short(r.updated_at),
+            "updated_at": upd_s,
             "logline": show(x.get("logline")) if x.get("logline") else "",
             "summary": show(x.get("summary")) if x.get("summary") else "",
             "narrative": narrative,
@@ -381,12 +400,14 @@ class WorkbenchAppService:
                 "quotes": list(c.quotes),
                 "weight": round(c.weight, 2),
                 "milestone": bool(c.milestone),
+                "updated_at": _when_sec(c.created_ms, off),
             }
             for c in clues_by_pid.get(pid, [])
         ]
         clue_count = int(x.get("clue_count") or len(clues_out))
         first_day = str(x.get("first_day") or "")
         last_day = str(x.get("last_day") or "")
+        upd_s = _fmt_iso(r.updated_at, off)
 
         shared_md = "\n".join(
             f"- {'[关键节点] ' if s['milestone'] else ''}{s['day']}：{s['text']}" for s in shared
@@ -402,7 +423,7 @@ class WorkbenchAppService:
         )
         head = (f"**{tie_label}** · 与用户的关系：{rel}"
                 + (f" · 阶段：{rel_status}" if rel_status else "")
-                + f" · 线索 {clue_count} 条 · {first_day or '—'} 至 {last_day or '—'} · 第 {r.version} 版")
+                + f" · 线索 {clue_count} 条 · {first_day or '—'} 至 {last_day or '—'} · 第 {r.version} 版 · 更新于 {upd_s}")
         text = _lines(
             f"### {name}" + (f"（别名：{'、'.join(aliases)}）" if aliases else ""),
             head,
@@ -437,7 +458,8 @@ class WorkbenchAppService:
             "visibility": r.visibility,
             "version": r.version,
             "sources_count": len(r.sources),
-            "updated_at": _short(r.updated_at),
+            "updated_at": upd_s,
+            "has_identity": True,
         }
         return WorkbenchItem(
             id=r.memory_id,
@@ -455,15 +477,16 @@ class WorkbenchAppService:
             ns = str(d.get("namespace") or r.unit)
             units = d.get("units") or {}
             ext_ids = sorted({eid for u in units.values() if isinstance(u, dict) for eid in (u.get("ids") or [])})
+            upd_s = _fmt_iso(r.updated_at, off)
             unit_lines = [
-                f"- `{ref}` · 段 `{u.get('seg', '—')}` · {_short(u.get('at'))} · 外部记忆 {len(u.get('ids') or [])} 条"
+                f"- `{ref}` · 段 `{u.get('seg', '—')}` · {_fmt_iso(u.get('at'), off)} · 外部记忆 {len(u.get('ids') or [])} 条"
                 for ref, u in list(units.items())[:40] if isinstance(u, dict)
             ]
             title = f"{r.memory_type} 命名空间 · {ns}"
             text = _lines(
                 f"### {title}",
                 f"**外部记忆框架 `{r.memory_type}`** · 单元 `{r.unit}` · 已同步 {len(units)} 个输入单元 · "
-                f"关联 {len(ext_ids)} 条外部记忆 ID · revision {d.get('revision', r.built_revision)}",
+                f"关联 {len(ext_ids)} 条外部记忆 ID · revision {d.get('revision', r.built_revision)} · 更新于 {upd_s}",
                 "**最近同步单元**\n" + "\n".join(unit_lines) if unit_lines else "（暂无同步单元）",
             )
             meta = {
@@ -476,7 +499,7 @@ class WorkbenchAppService:
                 "external_ids": ext_ids[:100],
                 "visibility": r.visibility,
                 "version": r.version,
-                "updated_at": _short(r.updated_at),
+                "updated_at": upd_s,
             }
             return WorkbenchItem(
                 id=r.memory_id,
@@ -490,6 +513,7 @@ class WorkbenchAppService:
         presented = model.present(r, show) if model is not None else clean(r.data)
         body = show(r.content_template)
         title = str((presented or {}).get("title") or (presented or {}).get("name") or r.unit)
+        upd_s = _fmt_iso(r.updated_at, off)
         kv_lines = [
             f"- **{k}**：{json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v}"
             for k, v in (presented or {}).items() if v not in (None, "", [], {})
@@ -497,7 +521,7 @@ class WorkbenchAppService:
         text = _lines(
             f"### {title}",
             f"**`{r.memory_type}`** · `{r.unit}`" + (f" · 层级 `{r.level}`" if r.level else "")
-            + f" · 第 {r.version} 版 · {_when(_ms(r.start_at), off)} 到 {_when(_ms(r.end_at), off)}",
+            + f" · 第 {r.version} 版 · {_when(_ms(r.start_at), off)} 到 {_when(_ms(r.end_at), off)} · 更新于 {upd_s}",
             body,
             "**结构化字段**\n" + "\n".join(kv_lines) if kv_lines else "",
         )
@@ -511,7 +535,7 @@ class WorkbenchAppService:
             "visibility": r.visibility,
             "version": r.version,
             "sources_count": len(r.sources),
-            "updated_at": _short(r.updated_at),
+            "updated_at": upd_s,
         }
         return WorkbenchItem(
             id=r.memory_id,
@@ -540,14 +564,20 @@ class WorkbenchAppService:
             "person_id": me_id,
             "is_user": True,
             "name": (me.name if me and me.name else None) or "我（用户本人）",
+            "named": True,
+            "has_identity": True,
             "aliases": list(me.aliases) if me else [],
             "source": me.source if me else "user",
-            "updated_at": me.updated_at if me else "",
+            "updated_at": _fmt_iso(me.updated_at, off) if me else "—",
         }]
         kept_pids = {me_id}
         humans = [p for p in people.values() if p.person_type == "human" and not p.deleted and not p.merged_into]
 
+        def _human_has_identity(p: Any) -> bool:
+            return bool(real_name(p.name) or p.person_id in by_pid or p.relation_to_user or p.description)
+
         for p in sorted(humans, key=lambda x: (
+            0 if _human_has_identity(x) else 1,
             TIE_ORDER.get(TieStrength(by_pid[x.person_id].data["tie_strength"]), 2)
             if x.person_id in by_pid and by_pid[x.person_id].data.get("tie_strength") in tuple(TieStrength) else 3,
             x.created_at,
@@ -555,11 +585,15 @@ class WorkbenchAppService:
         )):
             m = by_pid.get(p.person_id)
             kept_pids.add(p.person_id)
-            tie = str(m.data.get("tie_strength") or "familiar") if m else None
+            named = bool(real_name(p.name))
+            has_identity = _human_has_identity(p)
+            tie = str(m.data.get("tie_strength") or "familiar") if m else ("familiar" if has_identity else "distant")
             node: dict[str, Any] = {
                 "person_id": p.person_id,
                 "is_user": False,
                 "name": p.name or "（未命名）",
+                "named": named,
+                "has_identity": has_identity,
                 "aliases": list(p.aliases),
                 "spoken_names": list(p.spoken_names),
                 "relation_to_user": (m.data.get("relation_to_user") if m else None) or p.relation_to_user or "",
@@ -573,7 +607,7 @@ class WorkbenchAppService:
                 "clue_count": int(m.data.get("clue_count", 0)) if m else 0,
                 "memory_id": m.memory_id if m else None,
                 "visibility": m.visibility if m else None,
-                "updated_at": m.updated_at if m else p.updated_at,
+                "updated_at": _fmt_iso(m.updated_at if m else p.updated_at, off),
             }
             nodes.append(node)
 
@@ -677,9 +711,11 @@ class WorkbenchAppService:
         rows_md = "\n".join(f"- {x['day']} {x['fact']}" for x in entry_list)
         summary = show((card.data or {}).get("summary")) if card else ""
         first_when, last_when = _when(e.first_ms, off), _when(e.last_ms, off)
+        upd_ms = max(int(getattr(e, "updated_ms", 0) or 0), _iso_ms(card.updated_at if card else None))
+        upd_s = _when_sec(upd_ms, off)
         text = _lines(
             f"### {e.title}",
-            f"**{kind}** · {state} · 涉及 {e.days} 天：{first_when} 到 {last_when} · 关注度 {e.attention:.2f}",
+            f"**{kind}** · {state} · 涉及 {e.days} 天：{first_when} 到 {last_when} · 关注度 {e.attention:.2f} · 更新于 {upd_s}",
             f"**梗概**：{summary}" if summary else "（还没有梗概）",
             "**记录**\n" + rows_md if rows_md else "",
         )
@@ -697,6 +733,7 @@ class WorkbenchAppService:
             "attention": round(float(e.attention), 2),
             "first_when": first_when,
             "last_when": last_when,
+            "updated_at": upd_s,
             "summary": summary,
             "entries": entry_list,
         }
@@ -714,17 +751,20 @@ class WorkbenchAppService:
         people = self._people(d, u)
         page_rows, nxt = _page(list(people.values()), _person_ms, lambda p: p.person_id, limit, cursor)
         show = self._renderer(d, u, people)
+        off = self._offset(d, u)
         interp = {
             p.person_id: self.ctx.people.current_interpretation(d, u, p.person_id)
             for p in page_rows if p.person_type == "user" and self.ctx.people
         }
         return WorkbenchPage(
-            items=[self._person_item(p, show, interp.get(p.person_id)) for p in page_rows],
+            items=[self._person_item(p, show, interp.get(p.person_id), off) for p in page_rows],
             next_cursor=nxt,
         )
 
-    def _person_item(self, p: Any, show: Callable[[str | None], str], interp: Any = None) -> WorkbenchItem:
+    def _person_item(self, p: Any, show: Callable[[str | None], str], interp: Any = None,
+                     off: str = timeutil.DEFAULT_OFFSET) -> WorkbenchItem:
         name = p.name or ("用户本人（Me）" if p.person_type == "user" else "（尚未命名）")
+        has_identity = bool(p.person_type == "user" or real_name(p.name) or p.relation_to_user or p.description)
         values = prof.values_of(p.profile)
         at = {k: (x.get("updated_at") or "") for k, x in (p.profile or {}).items() if isinstance(x, dict)}
         dims_list: list[dict[str, Any]] = []
@@ -734,7 +774,7 @@ class WorkbenchAppService:
             if not v or k == prof.META:
                 continue
             label = prof.BY_KEY[k].label if k in prof.BY_KEY else SECTION_NAMES.get(k, k)
-            upd = _short(at.get(k))
+            upd = _fmt_iso(at.get(k), off)
             if isinstance(v, dict) and "score" in v:
                 stress_out = {"score": v["score"], "level": v.get("level", ""), "updated_at": upd}
             elif isinstance(v, dict) and "type" in v and "axes" in v:
@@ -764,11 +804,13 @@ class WorkbenchAppService:
                 })
 
         dims_md = "\n\n".join(
-            f"**{prof.BY_KEY[k].label if k in prof.BY_KEY else SECTION_NAMES.get(k, k)}**（{_short(at.get(k))}）："
+            f"**{prof.BY_KEY[k].label if k in prof.BY_KEY else SECTION_NAMES.get(k, k)}**（{_fmt_iso(at.get(k), off)}）："
             f"{show(v) if isinstance(v, str) else _item(v, show)}"
             for k, v in values.items() if v and k != prof.META
         )
         prof_at = _profile_at(p)
+        prof_upd_s = _fmt_iso(prof_at, off) if prof_at else "—"
+        person_upd_s = _fmt_iso(p.updated_at, off)
         signs_list = [
             {
                 "day": s.get("day", ""),
@@ -780,29 +822,31 @@ class WorkbenchAppService:
         ]
         signs_md = "\n".join(f"- {s['day']}（{s['kind_label']}）{s['what']}" for s in signs_list)
         flags = [x for x in ("已合并到 " + p.merged_into if p.merged_into else "", "已删除" if p.deleted else "") if x]
-        interp_list = _interpretation_items(interp, show) if interp else []
+        interp_list = _interpretation_items(interp, show, off) if interp else []
 
         text = _lines(
             f"### {name}",
             f"**{p.person_type}** · 来源：{PERSON_SOURCE_NAMES.get(p.source, p.source)} · "
-            f"和用户的关系：{p.relation_to_user or '—'} · 画像更新于 {_short(prof_at)} · "
-            f"人物更新于 {_short(p.updated_at)}" + (" · " + " · ".join(flags) if flags else ""),
+            f"和用户的关系：{p.relation_to_user or '—'} · 画像更新于 {prof_upd_s} · "
+            f"人物更新于 {person_upd_s}" + (" · " + " · ".join(flags) if flags else ""),
             f"**别名**：{'、'.join(p.aliases)}" if p.aliases else "",
             f"**描述**：{p.description}" if p.description else "",
             f"**外貌**：{p.appearance}" if p.appearance else "",
             f"**声音**：{p.voice_traits}" if p.voice_traits else "",
             "#### 人生快照\n\n" + dims_md if dims_md else ("（还没有画像）" if p.person_type == "user" else ""),
             "**信号**\n" + signs_md if signs_md else "",
-            _interpretation_text(interp, show) if interp else "",
+            _interpretation_text(interp, show, off) if interp else "",
         )
         raw = clean(p)
         if interp:
             raw["interpretation"] = clean(interp)
+        latest_upd = prof_upd_s if (prof_at and _iso_ms(prof_at) > _iso_ms(p.updated_at)) else person_upd_s
         meta = {
             "kind": "person",
             "person_type": p.person_type,
             "source": p.source,
             "source_label": PERSON_SOURCE_NAMES.get(p.source, p.source),
+            "has_identity": has_identity,
             "aliases": list(p.aliases),
             "spoken_names": list(p.spoken_names),
             "relation_to_user": p.relation_to_user or "",
@@ -812,8 +856,9 @@ class WorkbenchAppService:
             "merged_into": p.merged_into or "",
             "deleted": bool(p.deleted),
             "confirmed": bool(p.confirmed),
-            "profile_updated_at": _short(prof_at),
-            "updated_at": _short(p.updated_at),
+            "profile_updated_at": prof_upd_s,
+            "person_updated_at": person_upd_s,
+            "updated_at": latest_upd,
             "stress_index": stress_out,
             "mbti": mbti_out,
             "dimensions": dims_list,
@@ -824,7 +869,7 @@ class WorkbenchAppService:
         if p.relation_to_user:
             sub_parts.append(p.relation_to_user)
         if prof_at:
-            sub_parts.append(f"画像 {_short(prof_at)}")
+            sub_parts.append(f"画像 {prof_upd_s}")
         if flags:
             sub_parts.extend(flags)
         return WorkbenchItem(id=p.person_id, title=name, subtitle=" · ".join(sub_parts), text=text, meta=meta, raw=raw)
@@ -868,9 +913,10 @@ class WorkbenchAppService:
         mood = show(u.get("mood")) if u.get("mood") else ""
         transcript = show(s.text) if s.text else ""
         tags = list(s.tags or [])
+        upd_s = _fmt_iso(s.created_at, s.utc_offset)
         text = _lines(
             f"### {title}",
-            f"**{s.kind}/{s.subtype}** · {when} · 写入方 `{s.owner_app_id}` · 密级 `{s.visibility}`"
+            f"**{s.kind}/{s.subtype}** · {when} · 写入方 `{s.owner_app_id}` · 密级 `{s.visibility}` · 入库于 {upd_s}"
             + (" · 已被替代" if s.superseded else ""),
             f"**场景**：{scene}" if scene else "",
             f"**总结**：{summary}" if summary else "",
@@ -884,6 +930,7 @@ class WorkbenchAppService:
             "item_kind": f"{s.kind}/{s.subtype}",
             "when": when,
             "utc_offset": s.utc_offset,
+            "updated_at": upd_s,
             "owner_app_id": s.owner_app_id,
             "visibility": str(s.visibility),
             "revision": s.revision,
@@ -913,7 +960,8 @@ def _iso_ms(v: str | None) -> int:
         return 0
 
 
-def _interpretation_items(r: Any, show: Callable[[str | None], str]) -> list[dict[str, Any]]:
+def _interpretation_items(r: Any, show: Callable[[str | None], str],
+                          off: str = timeutil.DEFAULT_OFFSET) -> list[dict[str, Any]]:
     from kristal.domain.graph.interpretation.registry import PIECES
     out = []
     for x in PIECES:
@@ -925,7 +973,7 @@ def _interpretation_items(r: Any, show: Callable[[str | None], str]) -> list[dic
             "key": x.key,
             "label": x.label,
             "based_on": e.get("based_on") or "",
-            "updated_at": _short(e.get("updated_at")),
+            "updated_at": _fmt_iso(e.get("updated_at"), off),
             "note_label": note_label,
             "note": show(e["note"]) if note_label and e.get("note") else "",
             "value": show(e["value"]) if e.get("value") else "",
@@ -933,20 +981,17 @@ def _interpretation_items(r: Any, show: Callable[[str | None], str]) -> list[dic
     return out
 
 
-def _interpretation_text(r: Any, show: Callable[[str | None], str]) -> str:
+def _interpretation_text(r: Any, show: Callable[[str | None], str],
+                         off: str = timeutil.DEFAULT_OFFSET) -> str:
     from kristal.domain.graph.interpretation.registry import PIECES
     parts = ["#### 画像的解读（每一项最近一次写出内容的那一版）"]
     for x in PIECES:
         e = r.get(x.key) or {}
         note = {"parallel": "岔口", "letter": "引用"}.get(x.key)
-        head = f"**{x.label}**（依据 {e.get('based_on') or '—'}，写于 {_short(e.get('updated_at'))}"
+        head = f"**{x.label}**（依据 {e.get('based_on') or '—'}，写于 {_fmt_iso(e.get('updated_at'), off)}"
         head += f"；{note}：{show(e['note'])}）" if note and e.get("note") else "）"
         parts.append(head + "：\n\n" + (show(e["value"]) if e.get("value") else "（还没写出过）"))
     return "\n\n".join(parts)
-
-
-def _short(v: str | None) -> str:
-    return v[:16].replace("T", " ") if v else "—"
 
 
 def _profile_at(p: Any) -> str:
@@ -955,7 +1000,11 @@ def _profile_at(p: Any) -> str:
 
 def _person_ms(p: Any) -> int:
     base = max(_iso_ms(p.updated_at), _iso_ms(_profile_at(p) or None))
-    return (10**15 + base) if p.person_type == "user" else base
+    if p.person_type == "user":
+        return 2 * 10**15 + base
+    if real_name(p.name) or p.relation_to_user or p.description:
+        return 10**15 + base
+    return base
 
 
 def _cast_name(c: dict, show: Callable[[str | None], str]) -> str:

@@ -58,12 +58,31 @@ def test_workbench_overview_pages_and_read_only(tmp_path):
         all_people = c.get("/v1/workbench/persons", params={"user_id": "u_alice", "limit": 100}, headers=WB).json()["items"]
         assert len(all_people) == ov["persons"]
 
-        # 各分类与兼容参数检查
-        for path in ("memories", "events", "segments"):
+        # 各分类与兼容参数检查（含全部模块 updated_at 字段完整性）
+        for path in ("memories", "events", "segments", "persons"):
             page = c.get(f"/v1/workbench/{path}", params={"user_id": "u_alice"}, headers=WB).json()
-            assert all(x["text"] and isinstance(x["raw"], dict) and isinstance(x["meta"], dict) for x in page["items"])
+            assert all(
+                x["text"] and isinstance(x["raw"], dict) and isinstance(x["meta"], dict) and x["meta"].get("updated_at")
+                for x in page["items"]
+            )
         sg = c.get("/v1/workbench/social_graph", params={"user_id": "u_alice"}, headers=WB).json()
         assert isinstance(sg["nodes"], list) and isinstance(sg["edges"], list) and any(n["is_user"] for n in sg["nodes"])
+
+        # 验证 ASR 未命名声纹节点 has_identity=False 排在末尾，且前端内置默认开启 onlyIdentified 开关
+        unnamed = c.post("/v1/person", headers={**WB, "X-User-Id": "u_alice"}, json={
+            "samples": [{"modality": "voice", "ref": {"blob_id": "blob_voice_me"}}],
+        }).json()["person"]
+        sg_after = c.get("/v1/workbench/social_graph", params={"user_id": "u_alice"}, headers=WB).json()
+        non_user_nodes = [n for n in sg_after["nodes"] if not n["is_user"]]
+        assert non_user_nodes[-1]["person_id"] == unnamed["person_id"]
+        assert non_user_nodes[-1]["has_identity"] is False and non_user_nodes[-1]["tie_strength"] == "distant"
+        assert all(n["has_identity"] is True for n in non_user_nodes[:-1] if n.get("name") != "（未命名）")
+        p_after = c.get("/v1/workbench/persons", params={"user_id": "u_alice", "limit": 100}, headers=WB).json()["items"]
+        flags_order = [x["meta"]["has_identity"] for x in p_after]
+        assert flags_order == sorted(flags_order, reverse=True)
+        assert any(x["id"] == unnamed["person_id"] and x["meta"]["has_identity"] is False for x in p_after)
+        wb_html = c.get("/workbench").text
+        assert "onlyIdentified" in wb_html and "onlyIdBtn" in wb_html
 
         # 兼容旧参数名 facet=day，同时拦截非法 memory_type / level / cursor
         assert c.get("/v1/workbench/memories", params={"user_id": "u_alice", "facet": "day"}, headers=WB).status_code == 200
