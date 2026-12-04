@@ -628,13 +628,10 @@ class PersonService:
         else:
             keep.aliases = list(dict.fromkeys([*keep.aliases, *names]))
             keep.spoken_names = list(dict.fromkeys([*keep.spoken_names, *gone.spoken_names]))
-        from kristal.domain.graph.persons import ANCHOR_LIMIT, GENERIC_REL_TYPES
+        from kristal.domain.graph.persons import ANCHOR_LIMIT
         for k in ("description", "relation_to_user"):
             if not getattr(keep, k) and getattr(gone, k):
                 setattr(keep, k, getattr(gone, k))
-        if (keep.relation_to_user in GENERIC_REL_TYPES and gone.relation_to_user
-                and gone.relation_to_user not in GENERIC_REL_TYPES):
-            keep.relation_to_user = gone.relation_to_user
         for k in ("appearance", "voice_traits"):
             if not getattr(keep, k) and getattr(gone, k):
                 setattr(keep, k, getattr(gone, k))
@@ -764,11 +761,7 @@ class PersonService:
                 if new_heard:
                     cur.spoken_names = list(dict.fromkeys([*cur.spoken_names, *new_heard]))[:SPOKEN_NAMES_LIMIT]
                     changed = True
-                from kristal.domain.graph.persons import GENERIC_REL_TYPES
-                if relation_to_user and (
-                    not cur.relation_to_user
-                    or (not is_user_src and (cur.source == "inferred" or cur.relation_to_user in GENERIC_REL_TYPES))
-                ):
+                if relation_to_user and (not cur.relation_to_user or not is_user_src):
                     cur.relation_to_user = relation_to_user[:64]
                     changed = True
                 if identity and not cur.description:

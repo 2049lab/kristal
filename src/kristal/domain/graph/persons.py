@@ -231,7 +231,6 @@ def to_template(text: str, persons: list[PersonRecord]) -> str:
     return text
 
 
-GENERIC_REL_TYPES = frozenset({"同事", "朋友", "熟人", "同伴", "搭档", "合作", "认识", "熟识的人"})
 MAX_REL_DESC_PARTS = 5      # 单条 memory 关系边最多保留几句增量说明【初值】
 MAX_REL_DESC_CHARS = 300    # 单条 memory 关系边说明总字符上限【初值】
 _PUNCT_STRIP = " \t\r\n。；;，,！!？?"
@@ -275,11 +274,11 @@ def append_relation_desc(existing: str | None, delta: str | None,
 
 def choose_relation_type(old_from: str, old_to: str, old_type: str,
                          new_from: str, new_to: str, new_type: str) -> tuple[str, str, str]:
-    """选择更新后的 (from_id, to_id, type)：已有具体关系词时不被笼统泛词降级，更新具体词时同步对齐方向。"""
+    """选择更新后的 (from_id, to_id, type)：若新词只是旧具体关系词的截短子串（如“同项目同事”→“同事”）则保留原具体词，否则随新定位更新。"""
     nt = (new_type or "").strip()[:64]
     if not nt:
         return old_from, old_to, old_type
-    if old_type and old_type not in GENERIC_REL_TYPES and nt in GENERIC_REL_TYPES:
+    if old_type and nt in old_type and len(nt) < len(old_type):
         return old_from, old_to, old_type
     return new_from, new_to, nt
 

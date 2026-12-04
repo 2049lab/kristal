@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "0.1.6"
+__version__ = "0.1.7"
 __all__ = ["Kristal", "KristalClient", "KristalError", "__version__"]
 
 

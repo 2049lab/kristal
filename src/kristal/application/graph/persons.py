@@ -174,12 +174,12 @@ class PersonAppService:
         if not (req.name or req.description or req.samples):
             raise invalid_request("名字、描述、样本至少给一样")
         ts = now_iso()
-        src = req.source or (
-            "imported" if real_name(req.name) is None and not req.description and req.samples
-            else "user"
-        )
+        unnamed_sample_only = bool(real_name(req.name) is None and not req.description and req.samples)
+        src = req.source or ("imported" if unnamed_sample_only else "user")
+        # 未知说话人纯样本簇尚无身份，忽略调用方请求体可能附带的任意默认关系占位值，留待对话提取或用户确认填入真实关系
+        rel_to_user = None if (unnamed_sample_only and src == "imported") else req.relation_to_user
         p = PersonRecord(self.ctx.ids.next("p"), domain, user, req.person_type, src, ts, ts, name=req.name,
-                         aliases=list(req.aliases), description=req.description, relation_to_user=req.relation_to_user,
+                         aliases=list(req.aliases), description=req.description, relation_to_user=rel_to_user,
                          spoken_names=list(req.spoken_names))
         self._apply_fields(p, req.model_dump(include={"appearance", "voice_traits"}, exclude_none=True))
         samples = [self._sample(domain, user, p.person_id, s) for s in req.samples]

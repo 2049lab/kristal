@@ -72,13 +72,10 @@ class TidySocialGraph(TaskHandler):
                 clue_segs[c.person_id].add(c.segment_id)
         person_segs = people.segment_sets_of(d, u, pids)
         active_segs = {pid: clue_segs[pid] | person_segs[pid] for pid in pids}
-        from kristal.domain.graph.persons import GENERIC_REL_TYPES
         shell_ids = {
             p.person_id for p in humans
             if (sample_counts[p.person_id] or person_segs[p.person_id])
-            and not clue_segs[p.person_id]
-            and (not p.relation_to_user or p.relation_to_user in GENERIC_REL_TYPES)
-            and not p.description
+            and not clue_segs[p.person_id] and not p.relation_to_user and not p.description
         }
         if not any(p.source != "user" or p.person_id in shell_ids for p in humans):
             repo.mark_tidied(d, u, batch_id, now_ms)
