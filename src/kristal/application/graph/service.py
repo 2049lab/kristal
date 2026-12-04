@@ -628,9 +628,13 @@ class PersonService:
         else:
             keep.aliases = list(dict.fromkeys([*keep.aliases, *names]))
             keep.spoken_names = list(dict.fromkeys([*keep.spoken_names, *gone.spoken_names]))
+        from kristal.domain.graph.persons import ANCHOR_LIMIT, GENERIC_REL_TYPES
         for k in ("description", "relation_to_user"):
             if not getattr(keep, k) and getattr(gone, k):
                 setattr(keep, k, getattr(gone, k))
+        if (keep.relation_to_user in GENERIC_REL_TYPES and gone.relation_to_user
+                and gone.relation_to_user not in GENERIC_REL_TYPES):
+            keep.relation_to_user = gone.relation_to_user
         for k in ("appearance", "voice_traits"):
             if not getattr(keep, k) and getattr(gone, k):
                 setattr(keep, k, getattr(gone, k))
@@ -645,7 +649,6 @@ class PersonService:
         keep.updated_at = ts
         self.repo.save(keep)
         # 样本改挂到保留的人；锚点超出上限的，质量最低的降为观察样本（不删）
-        from kristal.domain.graph.persons import ANCHOR_LIMIT
         moved = self.repo.samples_of(d, u, [gone.person_id])
         for s in moved:
             s.person_id = keep.person_id
@@ -761,7 +764,11 @@ class PersonService:
                 if new_heard:
                     cur.spoken_names = list(dict.fromkeys([*cur.spoken_names, *new_heard]))[:SPOKEN_NAMES_LIMIT]
                     changed = True
-                if relation_to_user and (not cur.relation_to_user or (not is_user_src and cur.source == "inferred")):
+                from kristal.domain.graph.persons import GENERIC_REL_TYPES
+                if relation_to_user and (
+                    not cur.relation_to_user
+                    or (not is_user_src and (cur.source == "inferred" or cur.relation_to_user in GENERIC_REL_TYPES))
+                ):
                     cur.relation_to_user = relation_to_user[:64]
                     changed = True
                 if identity and not cur.description:
