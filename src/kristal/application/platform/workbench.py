@@ -574,7 +574,7 @@ class WorkbenchAppService:
         humans = [p for p in people.values() if p.person_type == "human" and not p.deleted and not p.merged_into]
 
         def _human_has_identity(p: Any) -> bool:
-            return bool(real_name(p.name) or p.person_id in by_pid or p.relation_to_user or p.description)
+            return bool(real_name(p.name) or p.person_id in by_pid or p.description)
 
         for p in sorted(humans, key=lambda x: (
             0 if _human_has_identity(x) else 1,
@@ -764,7 +764,7 @@ class WorkbenchAppService:
     def _person_item(self, p: Any, show: Callable[[str | None], str], interp: Any = None,
                      off: str = timeutil.DEFAULT_OFFSET) -> WorkbenchItem:
         name = p.name or ("用户本人（Me）" if p.person_type == "user" else "（尚未命名）")
-        has_identity = bool(p.person_type == "user" or real_name(p.name) or p.relation_to_user or p.description)
+        has_identity = bool(p.person_type == "user" or real_name(p.name) or p.description)
         values = prof.values_of(p.profile)
         at = {k: (x.get("updated_at") or "") for k, x in (p.profile or {}).items() if isinstance(x, dict)}
         dims_list: list[dict[str, Any]] = []
@@ -1002,7 +1002,7 @@ def _person_ms(p: Any) -> int:
     base = max(_iso_ms(p.updated_at), _iso_ms(_profile_at(p) or None))
     if p.person_type == "user":
         return 2 * 10**15 + base
-    if real_name(p.name) or p.relation_to_user or p.description:
+    if real_name(p.name) or p.description:
         return 10**15 + base
     return base
 

@@ -175,7 +175,7 @@ class PersonAppService:
             raise invalid_request("名字、描述、样本至少给一样")
         ts = now_iso()
         src = req.source or (
-            "imported" if real_name(req.name) is None and not req.description and not req.relation_to_user and req.samples
+            "imported" if real_name(req.name) is None and not req.description and req.samples
             else "user"
         )
         p = PersonRecord(self.ctx.ids.next("p"), domain, user, req.person_type, src, ts, ts, name=req.name,

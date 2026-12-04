@@ -68,10 +68,12 @@ def test_workbench_overview_pages_and_read_only(tmp_path):
         sg = c.get("/v1/workbench/social_graph", params={"user_id": "u_alice"}, headers=WB).json()
         assert isinstance(sg["nodes"], list) and isinstance(sg["edges"], list) and any(n["is_user"] for n in sg["nodes"])
 
-        # 验证 ASR 未命名声纹节点 has_identity=False 排在末尾，且前端内置默认开启 onlyIdentified 开关
+        # 验证 ASR 未命名声纹节点（即使顺手带了默认 relation_to_user="朋友"）仍标为 source=imported 且 has_identity=False
         unnamed = c.post("/v1/person", headers={**WB, "X-User-Id": "u_alice"}, json={
+            "relation_to_user": "朋友",
             "samples": [{"modality": "voice", "ref": {"blob_id": "blob_voice_me"}}],
         }).json()["person"]
+        assert unnamed["source"] == "imported"
         sg_after = c.get("/v1/workbench/social_graph", params={"user_id": "u_alice"}, headers=WB).json()
         non_user_nodes = [n for n in sg_after["nodes"] if not n["is_user"]]
         assert non_user_nodes[-1]["person_id"] == unnamed["person_id"]
