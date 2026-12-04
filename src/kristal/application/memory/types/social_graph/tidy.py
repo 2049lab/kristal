@@ -75,7 +75,7 @@ class TidySocialGraph(TaskHandler):
         shell_ids = {
             p.person_id for p in humans
             if (sample_counts[p.person_id] or person_segs[p.person_id])
-            and not clue_segs[p.person_id] and not p.relation_to_user and not p.description
+            and not clue_segs[p.person_id] and not p.description
         }
         if not any(p.source != "user" or p.person_id in shell_ids for p in humans):
             repo.mark_tidied(d, u, batch_id, now_ms)
