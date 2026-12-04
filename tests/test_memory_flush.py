@@ -201,3 +201,35 @@ def test_sql_repos_support_memory_flush(tmp_path):
     finally:
         rt_bundle.stop()
         db.close()
+
+
+def test_flush_waits_for_long_running_concurrent_build_lock(sg_env):
+    """验证当另一个 worker 已率先持有某单元的 build 锁执行长耗时大模型调用时，flush 会耐心等待该单元完成后无损收拢结果，不误报 failed。"""
+    import threading
+    svc, _, queue, _ = sg_env
+    caller = Caller("assistant", "demo", "u_lock_wait", None, "aksk")
+    at = "2026-12-01T15:00:00+08:00"
+    svc.items.write_batch(caller, ItemsBatchRequest(items=[{
+        "schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "transcript.ambient",
+        "external_id": "lock-wait-1", "thread_id": "th-lock-wait", "occurred_at": at,
+        "payload": {"messages": [
+            {"id": "m1", "role": "user", "at": at, "content": [{"type": "text", "text": "我好朋友陈默在腾讯负责云原生网络。"}]},
+        ]},
+    }]))
+    rt = svc.ctx.pipeline
+    held = rt.dispatcher.locker.acquire("build:demo:u_lock_wait:life_timeline:day:2026-12-01", 30)
+    assert held is not None
+
+    def release_later():
+        time.sleep(1.2)
+        held.release()
+
+    t = threading.Thread(target=release_later, daemon=True)
+    t.start()
+    res = svc.memory_flush.flush(caller, MemoryFlushRequest(memory_types=["life_timeline"]))
+    queue.run_until_idle()
+    t.join()
+    done = svc.memory_flush.get_flush(caller, res["flush_id"])
+    assert done["status"] == "done"
+    assert "day:2026-12-01" in done["progress"]["built_units"]["life_timeline"]
+
