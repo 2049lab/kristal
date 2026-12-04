@@ -77,10 +77,7 @@ class MemoryFlushAppService:
 
     def _needs_flush(self, rt: Any, domain: str, user: str, mts: list[str]) -> tuple[bool, int]:
         latest_rev = rt.segments.latest_revision(domain, user)
-        if rt.observations.open_of_user(domain, user):
-            return True, latest_rev
-        unsettled = self.ctx.items.unsettled_of_user(domain, user)
-        if any(i.received_version < i.version or i.processing.get(Stage.SEGMENTING) == StageStatus.PENDING for i in unsettled):
+        if rt.observations.open_of_user(domain, user) or self.ctx.items.unsettled_of_user(domain, user):
             return True, latest_rev
         for mt in mts:
             model = rt.models.get(mt)
@@ -249,10 +246,7 @@ class FlushMemories(TaskHandler):
             })
             for oid in open_oids:
                 for _ in range(25):
-                    obs = rt.observations.get(d, u, oid)
-                    unsettled_obs = [i for i in ctx.items.unsettled(d, u, oid) if i.received_version < i.version]
-                    if (obs is None or not obs.pending) and not unsettled_obs:
-                        break
+                    # 先通过同一把 obs:{oid} 锁推进一次强制闭合：即使首个 T2 仍在途中尚未提交 pending，拿锁后读取的也是它刚提交的最新状态
                     self._exec_sync(Task(
                         TaskName.SEGMENT,
                         {"account_domain": d, "user_id": u, "observation_id": oid, "force_close": True},
@@ -260,6 +254,9 @@ class FlushMemories(TaskHandler):
                         lane=Lane.RT,
                         trace=task.trace,
                     ))
+                    obs = rt.observations.get(d, u, oid)
+                    if (obs is None or not obs.pending) and not ctx.items.unsettled(d, u, oid):
+                        break
 
             target_rev = rt.segments.latest_revision(d, u)
             closed_segs = max(0, target_rev - rev_before)
