@@ -643,18 +643,18 @@ def test_peer_relations_single_edge_incremental_append_and_no_generic_downgrade(
 
 
 def test_asr_unnamed_with_arbitrary_default_relation_stays_imported_and_evolves(env):
-    """回归：ASR 调 POST /v1/person 注册未知声纹时无论传任何任意默认 relation_to_user（绝不依赖硬编码词表）：
-    1. 无真实名字的纯样本簇一律记为 source='imported' 且不持久化未识别态的默认关系占位词；
-    2. 对话提取认出身份时，自动写入真实 name、relation_to_user、description；
-    3. 事后用户只 PATCH 补名字时，后台 tidy 将记忆节点并入并自动继承真实关系；若用户 PATCH 显式指定了关系则优先保留用户指定关系。"""
+    """回归：ASR 调 POST /v1/person 注册未知声纹时原样保留调用方传入的默认 relation_to_user（绝不抹空、绝不硬编码词表），且框架支持自动订正：
+    1. 入库记为 source='imported'，同时原样保留调用方传入的 relation_to_user；
+    2. 对话提取认出身份时，自动订正更新 name、relation_to_user、description；
+    3. 事后用户只 PATCH 补名字时，后台 tidy 将有完整线索/描述的记忆节点并入并自动订正关系词。"""
     svc, clock, queue, _ = env
-    # 链路 A：传入任意非常规占位字符串（如 "arbitrary_asr_default_rel"），验证无硬编码词表依赖
+    # 链路 A：传入任意关系词（如 "arbitrary_asr_default_rel"），原样保留且可由 extract 自动订正
     asr_a = svc.persons.create(AS, PersonCreateRequest(
         relation_to_user="arbitrary_asr_default_rel",
         samples=[SampleInput(modality="voice", ref={"blob_id": "blob_voice_me"})],
     ))["person"]
     assert asr_a["source"] == "imported"
-    assert asr_a.get("relation_to_user") is None
+    assert asr_a["relation_to_user"] == "arbitrary_asr_default_rel"
     updated_a = svc.ctx.people.upsert_memory_person(
         "demo", "u_alice", person_id=asr_a["person_id"], name="周总监",
         relation_to_user="直属上级", identity="负责硬件研发的部门总监", prefer_new_name=True,
@@ -664,11 +664,12 @@ def test_asr_unnamed_with_arbitrary_default_relation_stays_imported_and_evolves(
     assert updated_a.relation_to_user == "直属上级"
     assert updated_a.description == "负责硬件研发的部门总监"
 
-    # 链路 B：传入任意占位字符串（如 "待确认访客"），用户事后只 PATCH 填了名字，tidy 合并自动继承真实关系
+    # 链路 B：传入任意关系词（如 "待确认访客"），原样保留；用户事后只 PATCH 填了名字，tidy 合并自动订正为真实关系
     asr_b = svc.persons.create(AS, PersonCreateRequest(
         relation_to_user="待确认访客",
         samples=[SampleInput(modality="voice", ref={"blob_id": "blob_voice_me"})],
     ))["person"]
+    assert asr_b["relation_to_user"] == "待确认访客"
     mem_b = svc.ctx.people.upsert_memory_person(
         "demo", "u_alice", person_id=None, name="苏晴",
         relation_to_user="前同事", identity="在美团负责推荐策略的前同事",

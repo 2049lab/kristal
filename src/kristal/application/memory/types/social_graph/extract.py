@@ -132,9 +132,11 @@ class ExtractSocialGraph(TaskHandler):
     def _extract(self, d: str, u: str, segs: list[Segment], now_ms: int,
                  trace: str) -> tuple[list[SocialClue], set[str], int]:
         people = self.rt.ctx.people
-        humans = sorted(people.visible_humans(d, u), key=lambda p: -(p.last_seen_ms or 0))[:MAX_ROSTER_FOR_EXTRACT]
-        me = people.ensure_me(d, u)
         seg_codes = [c for s in segs for c in s.persons if c and c != ME]
+        seg_set = set(seg_codes)
+        humans = sorted(people.visible_humans(d, u),
+                        key=lambda p: (0 if p.person_id in seg_set else 1, -(p.last_seen_ms or 0)))[:MAX_ROSTER_FOR_EXTRACT]
+        me = people.ensure_me(d, u)
         all_codes = list(dict.fromkeys([ME, *[p.person_id for p in humans], *seg_codes]))
         cards = people.cards(d, u, all_codes)
         # 给已知人物附上拼音提示，方便模型做同音错字对齐
