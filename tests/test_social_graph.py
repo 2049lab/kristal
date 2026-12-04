@@ -13,7 +13,7 @@ from kristal import Kristal
 from kristal.api.access.authorization import ApproveRequest, TicketGrant, TicketReadRequest
 from kristal.api.capture.items import ItemsBatchRequest
 from kristal.api.common import Caller
-from kristal.api.graph.persons import MergeRequest, PersonCreateRequest, PersonPatchRequest
+from kristal.api.graph.persons import MergeRequest, PersonCreateRequest, PersonPatchRequest, ResolveRequest, SampleInput
 from kristal.api.memory.context import ContextQueryRequest
 from kristal.api.memory.types.social_graph import (
     SocialGraphGetRequest,
@@ -640,6 +640,49 @@ def test_peer_relations_single_edge_incremental_append_and_no_generic_downgrade(
         assert len(g_peer) == 1 and "；" in g_peer[0]["description"]
     finally:
         svc.ctx.pipeline.generator = base_gen
+
+
+def test_asr_unnamed_with_default_friend_relation_stays_imported_and_evolves(env):
+    """回归：ASR 调 POST /v1/person 注册未知声纹时带了默认 relation_to_user='朋友'：
+    1. 入库必须记为 source='imported'（不能误判为 user 锁死）；
+    2. 对话提取认出身份时，不仅能补写 name 和 description，还能将占位泛词 '朋友' 升级为真实具体关系（如 '直属上级'）；
+    3. 多人局事后用户只 PATCH 补了名字（未改默认 '朋友'），后台 tidy 将记忆节点并入时，也能用记忆节点的具体关系升级默认 '朋友'。"""
+    svc, clock, queue, _ = env
+    # 链路 A：extract 直接对齐升级
+    asr_a = svc.persons.create(AS, PersonCreateRequest(
+        relation_to_user="朋友",
+        samples=[SampleInput(modality="voice", ref={"blob_id": "blob_voice_me"})],
+    ))["person"]
+    assert asr_a["source"] == "imported"
+    updated_a = svc.ctx.people.upsert_memory_person(
+        "demo", "u_alice", person_id=asr_a["person_id"], name="周总监",
+        relation_to_user="直属上级", identity="负责硬件研发的部门总监", prefer_new_name=True,
+    )
+    assert updated_a.source == "imported"
+    assert updated_a.name == "周总监"
+    assert updated_a.relation_to_user == "直属上级"
+    assert updated_a.description == "负责硬件研发的部门总监"
+
+    # 链路 B：用户事后只 PATCH 填了名字，tidy 将具体关系的 memory 节点合并进来
+    asr_b = svc.persons.create(AS, PersonCreateRequest(
+        relation_to_user="朋友",
+        samples=[SampleInput(modality="voice", ref={"blob_id": "blob_voice_me"})],
+    ))["person"]
+    mem_b = svc.ctx.people.upsert_memory_person(
+        "demo", "u_alice", person_id=None, name="苏晴",
+        relation_to_user="前同事", identity="在美团负责推荐策略的前同事",
+    )
+    svc.persons.patch(AS, asr_b["person_id"], PersonPatchRequest(name="苏晴"))
+    clock.advance(20)
+    queue.run_until_idle()
+    final_b = svc.persons.get(AS, asr_b["person_id"])["person"]
+    assert final_b["source"] == "user"
+    assert final_b["name"] == "苏晴"
+    assert final_b["relation_to_user"] == "前同事"
+    assert final_b["description"] == "在美团负责推荐策略的前同事"
+    resolved = svc.persons.resolve(AS, ResolveRequest(person_ids=[mem_b.person_id]))["persons"][mem_b.person_id]
+    assert resolved["status"] == "merged" and resolved["person_id"] == asr_b["person_id"]
+
 
 
 
