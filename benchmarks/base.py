@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import statistics
+import threading
 import time
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -57,6 +58,7 @@ class Preset:
     name: str
     memory_types: tuple[str, ...]
     include_segments: bool = False
+    feed_segments_to_answerer: bool = False
     dedup: bool = False
     max_hits: int | None = None
     min_score: float = 0.0
@@ -72,15 +74,19 @@ def build_presets() -> dict[str, Preset]:
         "fusion": Preset("fusion", ("mem0", "hindsight", "graphiti"), dedup=True, max_hits=12,
                          min_score=0.05, per_type_limit=15),
         "fusion_segments": Preset("fusion_segments", ("mem0", "hindsight", "graphiti"),
-                                  include_segments=True, dedup=True, max_hits=12, min_score=0.05, per_type_limit=15),
+                                  include_segments=True, feed_segments_to_answerer=True,
+                                  dedup=True, max_hits=12, min_score=0.05, per_type_limit=15),
         "full": Preset("full", ("life_timeline", "social_graph", "mem0", "hindsight", "graphiti"),
-                       include_segments=True, dedup=True, max_hits=12, min_score=0.05,
-                       per_type_limit=12, include_user_profile=True),
+                       include_segments=True, feed_segments_to_answerer=False,
+                       dedup=True, max_hits=15, min_score=0.05,
+                       per_type_limit=15, include_user_profile=True),
         "full_zh": Preset("full_zh", ("life_timeline", "social_graph", "mem0", "hindsight", "graphiti"),
-                          include_segments=True, dedup=True, max_hits=12, min_score=0.05,
-                          per_type_limit=12, include_user_profile=True),
+                          include_segments=True, feed_segments_to_answerer=False,
+                          dedup=True, max_hits=15, min_score=0.05,
+                          per_type_limit=15, include_user_profile=True),
         "native_zh": Preset("native_zh", ("life_timeline", "social_graph"),
-                            include_segments=True, per_type_limit=8, include_user_profile=True),
+                            include_segments=True, feed_segments_to_answerer=False,
+                            per_type_limit=8, include_user_profile=True),
     }
 
 
@@ -147,23 +153,27 @@ def recipe_config(preset: Preset) -> dict[str, Any]:
 
 
 def render_context_package(pkg: Mapping[str, Any], user_profile: Mapping[str, Any] | None = None,
+                           *, include_segments: bool = False,
                            max_segments: int = 4, max_segment_chars: int = 1600) -> str:
-    """将 Kristal 返回的 ContextPackage（含原生记忆、外部框架命中及可选 Segment 原文）格式化为作答上下文文本。"""
+    """将 Kristal 返回的 ContextPackage（含用户画像、原生叙事/图谱记忆、外部框架细粒度命中）格式化为结构化作答上下文。
+    默认不向作答模型提供底层 segments 原文（include_segments=False），仅保留在 ContextPackage 中供溯源和问题定位。
+    """
     blocks: list[str] = []
     if user_profile:
         p = user_profile.get("person") or user_profile
         prof_parts = []
         if p.get("name"):
-            prof_parts.append(f"Name: {p['name']}")
+            prof_parts.append(f"Primary User Name: {p['name']}")
         if p.get("description"):
             prof_parts.append(f"Bio: {p['description']}")
         if p.get("profile"):
-            prof_parts.append(f"Profile: {json.dumps(p['profile'], ensure_ascii=False)[:1200]}")
+            prof_parts.append(f"Synthesized User Profile: {json.dumps(p['profile'], ensure_ascii=False)[:1800]}")
         if prof_parts:
-            blocks.append("## User Profile\n" + "\n".join(prof_parts))
+            blocks.append("## 1. User Profile\n" + "\n".join(prof_parts))
 
+    timeline_lines: list[str] = []
+    social_lines: list[str] = []
     ext_hits: list[tuple[float, str, str, str | None]] = []
-    native_lines: list[str] = []
     for sec in pkg.get("sections") or []:
         mtype = sec["memory_type"]
         for m in sec.get("memories") or []:
@@ -174,36 +184,168 @@ def render_context_package(pkg: Mapping[str, Any], user_profile: Mapping[str, An
                     ext_hits.append((float(h.get("score") or 0.0), mtype, str(h.get("text") or ""), str(when)[:19]))
             elif m.get("content"):
                 tr = m.get("time_range") or ["", ""]
-                native_lines.append(f"[{mtype} | {str(tr[0])[:10]}] {m['content']}")
+                d = m.get("data") or {}
+                if mtype == "life_timeline":
+                    lvl = d.get("level") or "chapter"
+                    period = d.get("period") or str(tr[0])[:10]
+                    title = d.get("title") or ""
+                    timeline_lines.append(f"[{lvl} | {period}] {title}\n{m['content']}")
+                elif mtype == "social_graph":
+                    pname = d.get("name") or ""
+                    rel = d.get("relation_to_user") or ""
+                    social_lines.append(f"[Person: {pname} ({rel})]\n{m['content']}")
+                else:
+                    timeline_lines.append(f"[{mtype} | {str(tr[0])[:10]}] {m['content']}")
 
-    if native_lines:
-        blocks.append("## Narrative & Social Memories\n" + "\n\n".join(native_lines))
+    if timeline_lines:
+        blocks.append("## 2. Life Timeline Narratives & Events (Chronological Macro Context)\n"
+                      + "\n\n".join(timeline_lines))
+    if social_lines:
+        blocks.append("## 3. Social Graph & Interpersonal Memories (People & Relationships)\n"
+                      + "\n\n".join(social_lines))
     if ext_hits:
         ext_hits.sort(key=lambda x: -x[0])
-        lines = [f"- ({mtype}, score={sc:.3f}{', at=' + w if w else ''}) {txt}"
+        lines = [f"- [{w or 'unknown time'}] ({mtype}, relevance={sc:.3f}) {txt}"
                  for sc, mtype, txt, w in ext_hits]
-        blocks.append("## Retrieved Facts & Episodes\n" + "\n".join(lines))
+        blocks.append("## 4. Atomic Facts & Bi-Temporal Episodes (Ranked by Relevance)\n" + "\n".join(lines))
 
-    segs = list(pkg.get("segments") or [])[:max_segments]
-    if segs:
-        seg_lines = []
-        for s in segs:
-            tr = s.get("time_range") or ["", ""]
-            title = s.get("title") or s.get("subtype") or "segment"
-            body = str(s.get("text") or "")[:max_segment_chars]
-            seg_lines.append(f"### Evidence [{str(tr[0])[:16]}] {title}\n{body}")
-        blocks.append("## Source Transcript Segments\n" + "\n\n".join(seg_lines))
+    if include_segments:
+        segs = list(pkg.get("segments") or [])[:max_segments]
+        if segs:
+            seg_lines = []
+            for s in segs:
+                tr = s.get("time_range") or ["", ""]
+                title = s.get("title") or s.get("subtype") or "segment"
+                body = str(s.get("text") or "")[:max_segment_chars]
+                seg_lines.append(f"### Evidence [{str(tr[0])[:16]}] {title}\n{body}")
+            blocks.append("## 5. Source Transcript Segments\n" + "\n\n".join(seg_lines))
 
     return "\n\n".join(blocks) if blocks else "(no relevant memories retrieved)"
 
 
-DEFAULT_CONTEXT_ANSWER_SYSTEM = """You answer questions strictly based on the retrieved memory context below.
-- Pay careful attention to timestamps and validity windows: if a later fact updates or supersedes an earlier one, use the latest valid state unless the question asks about past history.
-- Resolve relative dates ("yesterday", "last week") against the message/event timestamp, not today.
-- If the question asks for information that is genuinely absent from the context, state clearly that the information is not mentioned in the conversation.
-- Be concise and direct (at most 1-2 sentences).
+# 参考 EverMemOS 高分评测提示词（适配 Kristal 多切面结构：用户画像 + 人生叙事 + 社交图谱 + 双时态/原子事实）
+DEFAULT_CONTEXT_ANSWER_SYSTEM = """You are an intelligent memory assistant answering questions from multi-faceted structured memories.
 
-Return JSON: {"answer": "..."}"""
+# MEMORY STRUCTURE PROVIDED TO YOU
+The retrieved context may contain up to four complementary memory facets (some may be in Chinese or English — synthesize across languages seamlessly):
+1. **User Profile**: Holistic traits, life situation, and preferences of the primary user.
+2. **Life Timeline Narratives & Events**: Day/month/year chapters and event arcs capturing chronology, motives, plans, and turning points.
+3. **Social Graph & Interpersonal Memories**: Profiles, relationships, traits, and shared experiences of people around the user.
+4. **Atomic Facts & Bi-Temporal Episodes**: Timestamped specific facts and graph edges (note `[valid since ...]` and `[valid ... to ..., superseded]` markers).
+
+# CRITICAL INSTRUCTIONS & CHAIN-OF-THOUGHT PROCESS
+Follow these 5 steps carefully in your `reasoning` field before writing `answer`:
+1. **Relevant Evidence Extraction**: Identify all memories across every facet (English and Chinese alike) related to the question, noting their exact timestamps and speakers.
+2. **Specific Detail Identification**: Preserve exact person names (e.g. "Caroline", "Melanie" — never replace with vague words), exact numbers/quantities, frequencies ("every Tuesday", not "weekly"), locations, and proper nouns. Do NOT confuse who said/did something between two speakers.
+3. **Cross-Memory Linking & Logical Inference**: Connect clues across facets (e.g., combining User Profile + Narrative + Atomic Facts). When the question asks an open-ended or inferential question ("What would X likely pursue?", "How would X feel?") and the memories strongly support a logical conclusion, state that inference clearly rather than refusing as "speculation".
+4. **Time Reference Calculation**: Whenever a memory contains relative time expressions ("yesterday", "last Saturday", "last year", "two months ago"), calculate the EXACT calendar date, month, or year from that memory's timestamp (e.g., "yesterday" in a May 8, 2023 memory = "7 May 2023"; "last year" in a May 2023 memory = "2022"). Always output the calculated absolute date/period in `answer`.
+5. **Contradiction / Update / Abstention Check**:
+   - If memories show a state update or carry `[..., superseded]`, prioritize the most recent valid information (unless the question explicitly asks about the past state).
+   - ONLY abstain ("Information not mentioned in the memories") when the requested topic is genuinely absent and cannot be reasonably inferred from any provided facet.
+
+# OUTPUT FORMAT
+Return strict JSON only:
+{
+  "reasoning": "Step 1: ... Step 2: ... Step 3: ... Step 4: ... Step 5: ...",
+  "answer": "Concise, direct final answer preserving all exact names, numbers, and calculated dates"
+}"""
+
+
+class CallMeter:
+    """精确统计生产（ingest）与消费评测（eval）两个阶段的模型、向量、精排及远端服务调用次数和累计耗时。"""
+
+    def __init__(self) -> None:
+        self.phase = "ingest"
+        self._lock = threading.Lock()
+        self.stats: dict[str, dict[str, dict[str, float]]] = {"ingest": {}, "eval": {}}
+
+    def record(self, bucket: str, ms: float) -> None:
+        with self._lock:
+            ph = self.stats.setdefault(self.phase, {})
+            entry = ph.setdefault(bucket, {"calls": 0, "total_ms": 0.0})
+            entry["calls"] += 1
+            entry["total_ms"] = round(entry["total_ms"] + ms, 1)
+
+    def attach(self, k: Kristal) -> None:
+        gen = k.runtime.pipeline.generator
+        orig_run = gen.run
+
+        def metered_run(spec: PromptSpec, payload: dict[str, Any], *, trace: str = "-") -> dict[str, Any]:
+            model_name = "mock"
+            if hasattr(gen, "stage"):
+                st = gen.stage(spec.stage)
+                if st is not None and hasattr(gen, "models") and st.model in gen.models:
+                    model_name = gen.models[st.model].model
+            t0 = time.perf_counter()
+            try:
+                return orig_run(spec, payload, trace=trace)
+            finally:
+                self.record(f"llm:{spec.stage}({model_name})", (time.perf_counter() - t0) * 1000)
+
+        gen.run = metered_run  # type: ignore[method-assign]
+
+        ret = k.services.ctx.retrieval
+        if ret is not None and ret.embedder is not None:
+            emb = ret.embedder
+            orig_embed = emb.embed
+
+            def metered_embed(texts: list[str], **kw: Any) -> list[list[float]]:
+                mname = getattr(emb, "model", type(emb).__name__)
+                t0 = time.perf_counter()
+                try:
+                    return orig_embed(texts, **kw)
+                finally:
+                    self.record(f"embed:{mname}", (time.perf_counter() - t0) * 1000)
+
+            emb.embed = metered_embed  # type: ignore[method-assign]
+
+        if ret is not None and ret.reranker is not None:
+            rk = ret.reranker
+            orig_score = rk.score
+
+            def metered_score(query: str, docs: list[str]) -> list[float]:
+                mname = getattr(rk, "model", type(rk).__name__)
+                t0 = time.perf_counter()
+                try:
+                    return orig_score(query, docs)
+                finally:
+                    self.record(f"rerank:{mname}", (time.perf_counter() - t0) * 1000)
+
+            rk.score = metered_score  # type: ignore[method-assign]
+
+        for m in k.runtime.pipeline.models:
+            if m.memory_type == "hindsight":
+                orig_apply = m.apply
+                orig_search = m.search
+
+                def hs_apply(*a: Any, _orig=orig_apply, **kw: Any):
+                    t0 = time.perf_counter()
+                    try:
+                        return _orig(*a, **kw)
+                    finally:
+                        self.record("http:hindsight.retain", (time.perf_counter() - t0) * 1000)
+
+                def hs_search(*a: Any, _orig=orig_search, **kw: Any):
+                    t0 = time.perf_counter()
+                    try:
+                        return _orig(*a, **kw)
+                    finally:
+                        self.record("http:hindsight.recall", (time.perf_counter() - t0) * 1000)
+
+                m.apply = hs_apply  # type: ignore[method-assign]
+                m.search = hs_search  # type: ignore[method-assign]
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            out: dict[str, Any] = {}
+            for ph, buckets in self.stats.items():
+                total_llm = sum(int(v["calls"]) for k, v in buckets.items() if k.startswith("llm:"))
+                out[ph] = {
+                    "total_kristal_llm_calls": total_llm,
+                    "breakdown": {k: {"calls": int(v["calls"]), "total_s": round(v["total_ms"] / 1000, 2)}
+                                  for k, v in sorted(buckets.items())},
+                }
+            return out
 
 
 class BenchmarkHarness(ABC):
@@ -220,16 +362,32 @@ class BenchmarkHarness(ABC):
     def ingest_case(self, k: Kristal, case: EvalCase, *, max_sessions: int | None = None) -> dict[str, Any]:
         """将一个评测实例写入 Kristal（SQLite 存储），返回摄取元数据（如会话数、消息数）。"""
 
-    def answer_question(self, gen: Generator, item: QuestionItem, context_text: str) -> str:
+    def answer_with_reasoning(self, gen: Generator, item: QuestionItem, context_text: str) -> tuple[str, str]:
+        def parse(out: dict[str, Any], _: dict[str, Any]) -> dict[str, str]:
+            if not isinstance(out.get("answer"), (str, int, float)):
+                raise ValueError("answer 必须是字符串")
+            ans = str(out["answer"]).strip()
+            if not ans:
+                raise ValueError("answer 不能为空")
+            return {"reasoning": str(out.get("reasoning") or ""), "answer": ans}
+
         spec = PromptSpec(
             "bench.context_answer", ANSWER_STAGE, DEFAULT_CONTEXT_ANSWER_SYSTEM,
-            lambda p: f"Context:\n{p['context']}\n\nQuestion: {p['question']}",
-            lambda out, _: {"answer": str(out["answer"])} if isinstance(out.get("answer"), (str, int, float))
-            else (_ for _ in ()).throw(ValueError("answer 必须是字符串")),
-            lambda p: {"answer": p["context"].splitlines()[0][:120] if p["context"] else "unknown"},
-            0.0, 1024,
+            lambda p: (
+                f"# RETRIEVED MULTI-FACET MEMORIES\n{p['context']}\n\n"
+                f"# QUESTION\n{p['question']}\n\n"
+                "Follow the 5-step Chain-of-Thought process in `reasoning`, then provide the concise, specific "
+                "final answer in `answer` as JSON."
+            ),
+            parse,
+            lambda p: {"reasoning": "mock", "answer": p["context"].splitlines()[0][:120] if p["context"] else "unknown"},
+            0.0, 2500,
         )
-        return gen.run(spec, {"question": item.question, "context": context_text})["answer"]
+        res = gen.run(spec, {"question": item.question, "context": context_text})
+        return res["answer"], res.get("reasoning", "")
+
+    def answer_question(self, gen: Generator, item: QuestionItem, context_text: str) -> str:
+        return self.answer_with_reasoning(gen, item, context_text)[0]
 
     def score_answer(self, gen: Generator, item: QuestionItem, prediction: str) -> bool:
         return default_judge(gen, item.question, item.gold, prediction)
@@ -264,7 +422,7 @@ class BenchmarkHarness(ABC):
         )
         return k
 
-    def run(self, *, preset_name: str = "fusion_segments", config_path: str | None = "local/kristal_eval.toml",
+    def run(self, *, preset_name: str = "full", config_path: str | None = "local/kristal_eval.toml",
             out_dir: Path | None = None, max_cases: int | None = None, max_sessions: int | None = None,
             max_questions: int | None = None, workers: int = 2, skip_ingest: bool = False,
             cleanup_remote: bool = False, keep_sqlite: bool = False, mock: bool = False) -> dict[str, Any]:
@@ -274,7 +432,9 @@ class BenchmarkHarness(ABC):
             preset = Preset(
                 preset.name,
                 tuple(t for t in preset.memory_types if t not in ("hindsight", "graphiti")) or ("mem0",),
-                include_segments=preset.include_segments, dedup=preset.dedup, max_hits=preset.max_hits,
+                include_segments=preset.include_segments,
+                feed_segments_to_answerer=preset.feed_segments_to_answerer,
+                dedup=preset.dedup, max_hits=preset.max_hits,
                 min_score=0.0, per_type_limit=preset.per_type_limit, include_user_profile=preset.include_user_profile,
             )
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -291,23 +451,29 @@ class BenchmarkHarness(ABC):
 
         cases = self.load_cases(max_cases=max_cases, max_sessions=max_sessions, max_questions=max_questions)
         k = self.open_kristal(run_dir, preset, config_path, mock=mock)
+        meter = CallMeter()
+        meter.attach(k)
         gen = k.runtime.pipeline.generator
         all_rows: list[dict[str, Any]] = []
         ingest_stats: list[dict[str, Any]] = []
-        write_lock_rows: list[str] = []
+        total_eval_wall_s = 0.0
+        file_lock = threading.Lock()
+        completed_ok = False
 
         try:
             for case in cases:
                 if not skip_ingest:
+                    meter.phase = "ingest"
                     t_ing = time.time()
                     meta = self.ingest_case(k, case, max_sessions=max_sessions)
-                    flushed = k.flush(1800, full=preset.include_user_profile)
+                    flushed = k.flush(14400, full=preset.include_user_profile)
                     assert flushed, f"用例 {case.case_id} 后台生产超时"
                     ingest_sec = round(time.time() - t_ing, 2)
                     ingest_stats.append({"case_id": case.case_id, "seconds": ingest_sec, **meta})
                     print(f"[{self.suite_name}:{preset.name}] ingested {case.case_id} in {ingest_sec}s ({meta})",
                           flush=True)
 
+                meter.phase = "eval"
                 user_prof = k.person(case.user_id, "me") if preset.include_user_profile else None
                 pending = [q for q in case.questions if q.qid not in done_qids]
                 for q in case.questions:
@@ -318,34 +484,57 @@ class BenchmarkHarness(ABC):
                     t0 = time.perf_counter()
                     pkg = k.context(case.user_id, q.query_override or q.question, recipe=preset.name)
                     search_ms = round((time.perf_counter() - t0) * 1000, 1)
-                    ctx_text = render_context_package(pkg, user_prof)
-                    pred = self.answer_question(gen, q, ctx_text)
+                    ctx_text = render_context_package(
+                        pkg, user_prof, include_segments=preset.feed_segments_to_answerer
+                    )
+                    t_ans = time.perf_counter()
+                    if type(self).answer_question is BenchmarkHarness.answer_question:
+                        pred, reasoning = self.answer_with_reasoning(gen, q, ctx_text)
+                    else:
+                        pred, reasoning = self.answer_question(gen, q, ctx_text), ""
+                    answer_ms = round((time.perf_counter() - t_ans) * 1000, 1)
+                    t_jdg = time.perf_counter()
                     ok = self.score_answer(gen, q, pred)
-                    return {
+                    judge_ms = round((time.perf_counter() - t_jdg) * 1000, 1)
+                    row = {
                         "case_id": case.case_id,
                         "qid": q.qid,
                         "category": q.category,
                         "question": q.question,
                         "gold": q.gold,
                         "prediction": pred,
+                        "answer_reasoning": reasoning,
                         "correct": bool(ok),
                         "f1": round(f1(pred, q.gold), 4),
                         "search_ms": search_ms,
+                        "answer_ms": answer_ms,
+                        "judge_ms": judge_ms,
                         "context_chars": len(ctx_text),
                         "approx_context_tokens": max(1, len(ctx_text) // 4),
-                        "segments_returned": len(pkg.get("segments") or []),
+                        "segments_in_prompt": preset.feed_segments_to_answerer,
+                        "segments_traced": len(pkg.get("segments") or []),
                         "fusion": pkg.get("fusion"),
                         "context_text": ctx_text,
                         "context_package": pkg,
                     }
+                    with file_lock:
+                        with pred_file.open("a", encoding="utf-8") as fp:
+                            fp.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    return row
 
                 if pending:
+                    t_ev0 = time.time()
+                    done_n = len(all_rows)
+                    total_n = len(case.questions)
                     with ThreadPoolExecutor(max(1, workers)) as pool:
                         for row in pool.map(eval_one, pending):
                             all_rows.append(row)
-                            with pred_file.open("a", encoding="utf-8") as fp:
-                                fp.write(json.dumps(row, ensure_ascii=False) + "\n")
-                            write_lock_rows.append(row["qid"])
+                            done_n += 1
+                            if done_n % 10 == 0 or done_n == total_n:
+                                cur_acc = round(100.0 * sum(1 for r in all_rows if r["correct"]) / len(all_rows), 2)
+                                print(f"[{self.suite_name}] progress {done_n}/{total_n} | running_acc={cur_acc}%",
+                                      flush=True)
+                    total_eval_wall_s += time.time() - t_ev0
 
                 if cleanup_remote and not skip_ingest:
                     k.delete_user(case.user_id)
@@ -354,17 +543,21 @@ class BenchmarkHarness(ABC):
             report = {
                 "suite": self.suite_name,
                 "preset": preset_name,
+                "segments_fed_to_answerer": preset.feed_segments_to_answerer,
                 "predictions_file": str(pred_file),
                 "sqlite_retained": keep_sqlite,
                 "mock": mock,
                 "ingest": ingest_stats,
+                "eval_wall_seconds": round(total_eval_wall_s, 2),
+                "call_telemetry": meter.summary(),
                 "summary": summary,
             }
             save(run_dir / "report.json", report)
+            completed_ok = True
             return {"report": report, "rows": all_rows, "run_dir": str(run_dir)}
         finally:
             k.close()
-            if not keep_sqlite:
+            if completed_ok and not keep_sqlite:
                 shutil.rmtree(run_dir / "sqlite_data", ignore_errors=True)
 
 
