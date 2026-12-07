@@ -73,6 +73,9 @@ def build_presets() -> dict[str, Preset]:
                          min_score=0.05, per_type_limit=15),
         "fusion_segments": Preset("fusion_segments", ("mem0", "hindsight", "graphiti"),
                                   include_segments=True, dedup=True, max_hits=12, min_score=0.05, per_type_limit=15),
+        "full": Preset("full", ("life_timeline", "social_graph", "mem0", "hindsight", "graphiti"),
+                       include_segments=True, dedup=True, max_hits=12, min_score=0.05,
+                       per_type_limit=12, include_user_profile=True),
         "full_zh": Preset("full_zh", ("life_timeline", "social_graph", "mem0", "hindsight", "graphiti"),
                           include_segments=True, dedup=True, max_hits=12, min_score=0.05,
                           per_type_limit=12, include_user_profile=True),
@@ -238,12 +241,14 @@ class BenchmarkHarness(ABC):
         db_dir.mkdir(parents=True, exist_ok=True)
         extra_kw: dict[str, Any] = {
             "storage": "sqlite",
-            "pipeline_silence_seconds": 2,
-            "pipeline_debounce_seconds": 1,
-            "pipeline_assign_delay_seconds": 2,
-            "pipeline_event_debounce_seconds": 2,
-            "pipeline_social_delay_seconds": 1,
-            "pipeline_profile_delay_seconds": 2,
+            "pipeline_silence_seconds": 0.5,
+            "pipeline_debounce_seconds": 0.5,
+            "pipeline_assign_delay_seconds": 0.5,
+            "pipeline_event_debounce_seconds": 0.5,
+            "pipeline_story_debounce_seconds": 0.5,
+            "pipeline_social_delay_seconds": 0.5,
+            "pipeline_profile_delay_seconds": 0.5,
+            "pipeline_interpret_delay_seconds": 0.5,
         }
         if mock:
             extra_kw["llm_provider"] = "mock"
@@ -395,7 +400,7 @@ def summarize_eval_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"overall": calc(rows), "by_category": {k: calc(v) for k, v in sorted(by_cat.items())}}
 
 
-def standard_cli(harness: BenchmarkHarness, default_preset: str = "fusion_segments") -> None:
+def standard_cli(harness: BenchmarkHarness, default_preset: str = "full") -> None:
     ap = argparse.ArgumentParser(description=f"Kristal benchmark runner for {harness.suite_name}")
     ap.add_argument("--preset", default=default_preset, choices=sorted(PRESETS))
     ap.add_argument("--config", default="local/kristal_eval.toml")
