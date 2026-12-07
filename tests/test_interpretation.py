@@ -199,6 +199,7 @@ def test_prompts_keep_the_output_protocol():
         example = json.loads(system[system.rfind("{"):system.rfind("}") + 1])
         assert list(example) == fields[piece.key], piece.key
         assert "反巴纳姆" in system and "\"你\"" in system and "——" not in system, piece.key
+        assert "kristal" not in system.lower(), f"{piece.key} 不能写死平台品牌名，避免污染下游调用方"
         assert piece.spec().parse({"text": ""}, {})["text"] == "", "text 可以是空串：证据不足"
 
 
