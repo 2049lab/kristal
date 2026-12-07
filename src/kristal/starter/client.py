@@ -65,9 +65,9 @@ class KristalClient:
 
     def context(self, user_id: str, query: str | None = None, *, conversation=None, recipe: str | None = None,
                 memory_types: list[str] | None = None, time_range: Mapping[str, str] | None = None,
-                purpose: str | None = None) -> dict[str, Any]:
+                include_segments: bool | None = None, purpose: str | None = None) -> dict[str, Any]:
         body = {k: v for k, v in {"query": query, "recipe": recipe, "memory_types": memory_types,
-                                  "time_range": time_range,
+                                  "time_range": time_range, "include_segments": include_segments,
                                   "conversation": [dict(t) for t in conversation] if conversation else None,
                                   "access": {"purpose": purpose} if purpose else None}.items() if v is not None}
         return self._call("POST", "/v1/context:query", user_id, body)

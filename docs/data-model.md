@@ -736,6 +736,7 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | `recipe` | `string` | 是 | 用的是哪套组合规则 |
 | `sections` | [ContextSection](#contextsection)`[]` | 是 | 每种记忆类型一组，按这次使用的记忆类型的顺序排列；被请求的类型即使没有内容也返回一个空组 |
 | `segments` | [Segment](#segment)`[]` | 条件 | 组合规则的 `include_segments` 为 `true` 时有：各组记忆引用到的、读取方能读的 Segment，带多模态附件，去重 |
+| `fusion` | `object` | 条件 | 带 `query` 且组合规则开启了 `dedup` 或 `max_hits` 时返回：跨记忆切面的去重与全局筛选统计（`raw_hits`、`lexical_merged`、`semantic_merged`、`guardrail_kept`、`selected_hits`、`by_type`、`merged_pairs`） |
 | `generated_at` | `time` | 是 | 组装时间 |
 
 响应外层另有 `complete` 和 `withheld`（[读取响应](api.md#15-读取响应)）。`withheld` 不分组：票据按数据类别发，一张票据可能同时放行几种记忆。
@@ -1126,6 +1127,8 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | `memory_types` | `enum[]` | 否 | 默认用哪些记忆类型，按顺序组装；不配时用全部记忆类型（按平台的类型顺序）。请求里的 `memory_types` 优先于它 |
 | `types` | `map<string, TypeRecipe>` | 否 | 每种记忆的条数和参数，键是 `memory_type`；没配的类型用该类型的默认值 |
 | `include_segments` | `boolean` | 否 | 是否附上记忆引用到的 Segment（带多模态附件），默认 `false` |
+| `dedup` | `boolean` | 否 | 带 `query` 时是否对多外部记忆类型的命中执行跨渠道混合去重（字面切片 + 多语言向量余弦 + 数字/极性护栏），默认 `false` |
+| `max_hits` | `integer` | 否 | 带 `query` 时跨全部外部记忆类型全局保留的最高分命中总条数上限（1–200）；不配时仅按各类型的 `limit` 独立截断 |
 
 平台的默认规则 `default` 是 `{}`：全部记忆类型、各用默认值。
 

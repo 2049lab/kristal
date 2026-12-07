@@ -44,9 +44,10 @@ class NoOptions(BaseModel):
 
 
 class ExternalParams(BaseModel):
-    """组合规则里外部记忆类型的参数：目前没有。"""
+    """组合规则里外部记忆类型的参数：min_score 过滤精排得分低于阈值的无关命中（按需采用）。"""
 
     model_config = ConfigDict(extra="forbid")
+    min_score: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -80,13 +81,14 @@ class ExternalChange:
 
 @dataclass(frozen=True)
 class ExternalHit:
-    """外部框架的一条检索结果：文字、分数、来自哪些单元（基类据此对到段）、框架特有的字段。"""
+    """外部框架的一条检索结果：文字、分数、来自哪些单元或外部文档/事件 ID（基类据此对到段）、框架特有的字段。"""
 
     text: str
     score: float = 0.0
     refs: tuple[str, ...] = ()
     id: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+    source_ids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -133,13 +135,28 @@ def _text(content: Sequence[Mapping[str, Any]]) -> str:
     return " ".join(p for p in parts if p).strip()
 
 
+def _speaker_label(speaker: str | None, role: str | None, card: PersonCard | None) -> str:
+    if card is not None:
+        if card.name:
+            return card.name
+        if card.aliases:
+            return card.aliases[0]
+        if card.relation_to_user:
+            return card.relation_to_user
+    if speaker == ME:
+        return USER_LABEL
+    if speaker and not str(speaker).startswith("p_"):
+        return str(speaker)
+    return "参会者" if role == "participant" else (USER_LABEL if role == "user" else "")
+
+
 def units_of(segment: Segment, persons: Mapping[str, PersonCard]) -> list[ExternalUnit]:
     """一个段 → 单元（按 entries，一条消息、一句话一个）。"""
     out = []
     for e in segment.entries:
         speaker = e.get("speaker")
         card = persons.get(speaker) if speaker else None
-        name = (card.name if card and card.name else None) or (USER_LABEL if speaker == ME else str(speaker or ""))
+        name = _speaker_label(speaker, e.get("role"), card)
         out.append(ExternalUnit(unit_ref(e), segment.segment_id, timeutil.parse(e["at"]), segment.utc_offset, speaker,
                                 name, e.get("role"), _text(e.get("content") or []), tuple(e.get("content") or []),
                                 _rev(e)))
@@ -221,12 +238,13 @@ class ExternalMemoryModel(MemoryModel):
         return False
 
     def to_messages(self, unit: ExternalUnit) -> list[dict[str, Any]]:
-        """一个单元 → 外部框架的消息。默认：用户、助手按角色；写明是谁说的（用户本人知道名字时也写，抽出的事实主语明确），
+        """一个单元 → 外部框架的消息。默认：用户、助手按角色；写明是谁说的（用户本人知道名字时也写，多人转写的参会者始终保留称呼），
         都带上当地时间。"""
         when = f"{timeutil.local(unit.at, unit.utc_offset):%Y-%m-%d %H:%M}"
         if unit.role == "assistant":
             return [{"role": "assistant", "content": unit.text}]
-        who = "" if unit.role == "user" and unit.speaker_name == USER_LABEL else f"{unit.speaker_name}："
+        hide = (unit.role == "user" and unit.speaker_name == USER_LABEL) or not unit.speaker_name
+        who = "" if hide else f"{unit.speaker_name}："
         return [{"role": "user", "content": f"[{when}] {who}{unit.text}"}]
 
     def namespace_of(self, key: UserKey, label_id: str) -> str:
@@ -366,8 +384,20 @@ class ExternalMemoryModel(MemoryModel):
             units = rec.data.get("units") or {}
             if not hits:
                 continue
-            payload = [{"text": h.text, "score": h.score, "id": h.id, "data": h.data,
-                        "segments": list(dict.fromkeys(units[r]["seg"] for r in h.refs if r in units))} for h in hits]
+            by_ext: dict[str, list[str]] = {}
+            for info in units.values():
+                seg = info.get("seg")
+                if seg:
+                    for eid in info.get("ids") or ():
+                        by_ext.setdefault(eid, []).append(seg)
+            payload = []
+            for h in hits:
+                segs = [units[r]["seg"] for r in h.refs if r in units]
+                for eid in (h.id, *h.source_ids):
+                    if eid and eid in by_ext:
+                        segs.extend(by_ext[eid])
+                payload.append({"text": h.text, "score": h.score, "id": h.id, "data": h.data,
+                                "segments": list(dict.fromkeys(segs))})
             scored.append((max(h.score for h in hits), rec.memory_id, json.dumps(payload, ensure_ascii=False)))
         scored.sort(key=lambda x: -x[0])
         return [Candidate(mid, i + 1, score, hint) for i, (score, mid, hint) in enumerate(scored)]
@@ -375,15 +405,75 @@ class ExternalMemoryModel(MemoryModel):
     def units_of_labels(self, label_ids: Sequence[str]) -> list[str]:
         return [UNIT_PREFIX + lid for lid in label_ids]
 
-    def materialize(self, record: MemoryRecord, hint: str) -> MemoryRecord:
-        hits = json.loads(hint) if hint else []
+    @staticmethod
+    def _pack_hits(record: MemoryRecord, hits: Sequence[dict[str, Any]]) -> MemoryRecord:
         segs = list(dict.fromkeys(s for h in hits for s in h.get("segments") or []))
         return replace(record, content_template="\n".join(h["text"] for h in hits),
-                       data={"namespace": record.data.get("namespace"), "hits": hits},
+                       data={"namespace": record.data.get("namespace"), "hits": list(hits)},
                        sources=[(s, 1.0) for s in segs])
+
+    @staticmethod
+    def _flatten_hits(candidates: Sequence[Candidate], records: Mapping[str, MemoryRecord],
+                      pool: int) -> list[tuple[str, dict[str, Any]]]:
+        flat: list[tuple[str, dict[str, Any]]] = []
+        for c in candidates:
+            if c.memory_id not in records:
+                continue
+            for h in (json.loads(c.hint) if c.hint else []):
+                flat.append((c.memory_id, h))
+                if len(flat) >= pool:
+                    return flat
+        return flat
+
+    def materialize(self, record: MemoryRecord, hint: str) -> MemoryRecord:
+        return self._pack_hits(record, json.loads(hint) if hint else [])
 
     def rerank_text(self, record: MemoryRecord, render: Callable[[str], str], hint: str = "") -> str:
         return "\n".join(h["text"] for h in (json.loads(hint) if hint else []))[:800]
+
+    def rerank_documents(self, candidates: Sequence[Candidate], records: Mapping[str, MemoryRecord],
+                         renderer_of: Callable[[MemoryRecord], Callable[[str], str]], pool: int) -> list[str]:
+        return [(str(h.get("text") or "") or " ")[:800] for _, h in self._flatten_hits(candidates, records, pool)]
+
+    def select_candidates(self, candidates: Sequence[Candidate], records: Mapping[str, MemoryRecord],
+                          rerank_scores: Sequence[float] | None, limit: int, *, has_query: bool,
+                          pool: int, params: BaseModel | None = None) -> tuple[list[MemoryRecord], dict[str, float]]:
+        """把各命名空间展开的单条命中按精排分（或外部框架原始分）统一排序、阈值过滤、去重、截断到 limit 条，再收敛回记录。"""
+        if not has_query:
+            return [], {}
+        flat = self._flatten_hits(candidates, records, pool)
+        if not flat:
+            return [], {}
+        floor = float(getattr(params, "min_score", 0.0) or 0.0) if rerank_scores is not None else 0.0
+        if rerank_scores is not None:
+            ranked = sorted(
+                ((float(s), idx, mid, {**h, "score": round(float(s), 4),
+                                       "data": {**(h.get("data") or {}), "retrieval_score": h.get("score")}})
+                 for idx, ((mid, h), s) in enumerate(zip(flat, rerank_scores)) if float(s) >= floor),
+                key=lambda x: (-x[0], x[1]))
+        else:
+            ranked = sorted(
+                ((float(h.get("score") or 0.0), idx, mid, h) for idx, (mid, h) in enumerate(flat)),
+                key=lambda x: (-x[0], x[1]))
+        seen: set[str] = set()
+        kept: dict[str, list[dict[str, Any]]] = {}
+        best: dict[str, float] = {}
+        count = 0
+        for sc, _, mid, h in ranked:
+            norm = " ".join(str(h.get("text") or "").split())
+            if norm and norm in seen:
+                continue
+            if norm:
+                seen.add(norm)
+            kept.setdefault(mid, []).append(h)
+            if mid not in best or sc > best[mid]:
+                best[mid] = sc
+            count += 1
+            if count >= limit:
+                break
+        mids = sorted(kept, key=lambda mid: -best[mid])
+        out = [self._pack_hits(records[mid], kept[mid]) for mid in mids]
+        return out, ({mid: best[mid] for mid in mids} if rerank_scores is not None else {})
 
     def present(self, record: MemoryRecord, render: Callable[[str], str]) -> dict[str, Any]:
         return {"hits": record.data.get("hits", [])}
