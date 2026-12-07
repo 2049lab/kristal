@@ -87,7 +87,8 @@ def judge(gen: Generator, question: str, gold: str, generated: str) -> bool:
 
 def _tokens(s: str) -> list[str]:
     s = str(s).lower()
-    s = "".join(ch for ch in s if ch not in string.punctuation)
+    s = re.sub(r"([\u4e00-\u9fff])", r" \1 ", s)
+    s = "".join(ch for ch in s if ch not in string.punctuation and ch not in "，。！？、；：“”‘’（）《》【】")
     s = re.sub(r"\b(a|an|the|and)\b", " ", s)
     return s.split()
 
