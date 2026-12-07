@@ -276,12 +276,19 @@ def _sql_context(plan: Plan, s: Settings, infra: Infra, db, public_url: str) -> 
                        nonces=RedisNonceRepo(r), binding_cache=RedisBindingCache(r))
 
 
-def extra_models(s: Settings, generator: Generator | None = None, embedder: Any = None, shared: bool = False) -> list:
+def extra_models(s: Settings, generator: Generator | None = None, embedder: Any = None, shared: bool = False,
+                 reranker: Any = None) -> list:
     """配置里写了的外部记忆框架（[memory_types.<名字>]）：只在写了时才导入它的适配器（适配器在启用时才导入框架本身）。"""
     out = []
     if "mem0" in s.memory_types:
         from kristal.infrastructure.memory_frameworks.mem0 import Mem0Model
-        out.append(Mem0Model(s.data_path / "mem0", generator, embedder, shared))
+        out.append(Mem0Model(s.data_path / "mem0", generator, embedder, shared, secret=env_value))
+    if "hindsight" in s.memory_types:
+        from kristal.infrastructure.memory_frameworks.hindsight import HindsightModel
+        out.append(HindsightModel(secret=env_value))
+    if "graphiti" in s.memory_types:
+        from kristal.infrastructure.memory_frameworks.graphiti import GraphitiModel
+        out.append(GraphitiModel(generator, embedder, reranker, secret=env_value))
     return out
 
 
@@ -352,7 +359,10 @@ def build_retrieval(plan: Plan, s: Settings, infra: Infra, generator: Generator,
         vectors = SqlVectorIndex(db)
     logger.info("检索已组装 embedding={} rerank={} vectors={}", type(embedder).__name__, type(reranker).__name__,
                 type(vectors).__name__)
-    return Retrieval(generator, embedder, vectors, reranker)
+    embed_timeout = float(getattr(embedder, "query_timeout", 2.0)) if embedder is not None else 2.0
+    rerank_ep = getattr(getattr(reranker, "http", None), "ep", None)
+    rerank_timeout = float(rerank_ep.timeout_seconds) if rerank_ep is not None else 2.0
+    return Retrieval(generator, embedder, vectors, reranker, embed_timeout=embed_timeout, rerank_timeout=rerank_timeout)
 
 
 def _sql_repos(db):
@@ -363,8 +373,9 @@ def _sql_repos(db):
 def _external(plan: Plan, s: Settings, ctx: AppContext, generator: Generator) -> list:
     """这次运行用的外部记忆框架：模型和向量用 Kristal 的；多实例部署时要求共享存储。"""
     try:
-        models = extra_models(s, generator, ctx.retrieval.embedder if ctx.retrieval else None,
-                              shared=plan.deployment == "cluster")
+        emb = ctx.retrieval.embedder if ctx.retrieval else None
+        rk = ctx.retrieval.reranker if ctx.retrieval else None
+        models = extra_models(s, generator, emb, shared=plan.deployment == "cluster", reranker=rk)
         default_registries(None, memory_types=memory_type_overrides(s), extra_models=models)   # 在这里校验，报错带上原因
     except ValueError as e:
         raise ConfigError(str(e)) from None

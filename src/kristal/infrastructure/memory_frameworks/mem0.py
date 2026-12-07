@@ -17,14 +17,18 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Literal, Sequence
+from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
 
 from kristal.domain import timeutil
 from kristal.domain.memory.external import ExternalChange, ExternalHit, ExternalMemoryModel, ExternalUnit, Ledger
 from kristal.domain.ports import Embedder, GenerationError, Generator, PromptSpec
 from kristal.infrastructure.telemetry.logs import step
+
+from .http import FrameworkHttpClient, HttpServiceEndpoint, resolve_secret
 
 STAGE = "mem0.extract"
 VERSION = "2.2.1"
@@ -36,9 +40,10 @@ os.environ.setdefault("MEM0_DIR", str(Path(os.environ.get("KRISTAL_DATA_DIR") or
 
 
 class Mem0Options(BaseModel):
-    """[memory_types.mem0.options]。"""
+    """[memory_types.mem0.options]。支持进程内本地库（local，默认）和远端 HTTP 服务（http）两种形态。"""
 
     model_config = ConfigDict(extra="forbid")
+    mode: Literal["local", "http"] = "local"
     infer: bool = True                    # False：不调模型、每条消息原样存成一条记忆（测试、对照实验用）
     top_k: int = 20
     search_threshold: float = 0.1
@@ -49,6 +54,16 @@ class Mem0Options(BaseModel):
     history_db_path: str = ""             # 不配：{data_dir}/mem0/history.db
     custom_instructions: str = ""         # 交给 mem0 的抽取说明（附加在 Kristal 默认的说明之后）
     same_language: bool = True            # 要求按消息的语言记录（mem0 默认用英文记）
+    # HTTP 远端服务模式参数（mode = "http" 时生效）
+    base_url: str = ""
+    api_style: Literal["oss", "platform"] = "oss"
+    api_key_env: str = ""
+    auth_header: str = "bearer"
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+    write_timeout_seconds: float = 120.0
+    search_timeout_seconds: float = 15.0
+    max_retries: int = 2
+    concurrency: int = 4
 
 
 def _new_messages(prompt: str) -> list[str]:
@@ -114,25 +129,52 @@ class Mem0Model(ExternalMemoryModel):
     stages = (STAGE,)
 
     def __init__(self, data_dir: Path, generator: Generator | None = None, embedder: Embedder | None = None,
-                 shared: bool = False):
+                 shared: bool = False, secret: Callable[[str], str | None] = os.environ.get,
+                 http_client: httpx.Client | None = None):
         super().__init__()
         self.data_dir = Path(data_dir)
         self.generator, self.embedder, self.shared = generator, embedder, shared
+        self._secret = secret
+        self._injected_http = http_client
         self._memory: Any = None
+        self._http: FrameworkHttpClient | None = None
         self._lock = threading.Lock()
 
     def configure(self, options) -> None:
         super().configure(options)
+        o: Mem0Options = self.options  # type: ignore[assignment]
+        if o.mode == "http":
+            if not o.base_url.strip():
+                raise ValueError('mem0 配置为 mode="http" 时必须提供非空的 base_url')
+            resolve_secret(o.api_key_env, self._secret, required=bool(o.api_key_env),
+                           where="memory_types.mem0.options")
+            self.stages = ()
+            return
+        self.stages = (STAGE,) if o.use_kristal_models else ()
         if importlib.util.find_spec("mem0") is None:
             raise ValueError(f'启用了记忆类型 mem0，但没有安装 mem0：pip install "kristal[mem0]"（mem0ai=={VERSION}）')
-        o: Mem0Options = self.options  # type: ignore[assignment]
         if self.shared and o.vector_store is None:
             raise ValueError("多实例部署下 mem0 要配共享的向量库（[memory_types.mem0.options] vector_store）："
                              "本地 qdrant 文件只能一个进程用")
         if o.use_kristal_models and self.embedder is None and self.generator is not None:
             raise ValueError("mem0 用 Kristal 的模型时要配置 embedding（docs/internals/llm.md §2.4）")
 
-    # ---------------- mem0 实例 ----------------
+    # ---------------- mem0 实例 / HTTP 客户端 ----------------
+    @property
+    def http(self) -> FrameworkHttpClient:
+        with self._lock:
+            if self._http is None:
+                o: Mem0Options = self.options  # type: ignore[assignment]
+                key = resolve_secret(o.api_key_env, self._secret, required=bool(o.api_key_env),
+                                     where="memory_types.mem0.options")
+                ep = HttpServiceEndpoint(
+                    base_url=o.base_url, api_key=key, auth_header=o.auth_header,
+                    extra_headers=tuple(sorted(o.extra_headers.items())),
+                    write_timeout_seconds=o.write_timeout_seconds,
+                    search_timeout_seconds=o.search_timeout_seconds,
+                    max_retries=o.max_retries, concurrency=o.concurrency)
+                self._http = FrameworkHttpClient(ep, self._injected_http)
+            return self._http
     @property
     def memory(self) -> Any:
         with self._lock:
@@ -165,15 +207,24 @@ class Mem0Model(ExternalMemoryModel):
         return m
 
     def close(self) -> None:
-        """关掉 mem0 的向量库客户端（本地 qdrant 持有文件锁）和历史库。"""
+        """关掉 mem0 的向量库客户端（本地 qdrant 持有文件锁）、历史库或 HTTP 连接池。"""
         with self._lock:
             mem, self._memory = self._memory, None
+            http_cli, self._http = self._http, None
+        if http_cli is not None:
+            http_cli.close()
         if mem is None:
             return
         client = getattr(mem.vector_store, "client", None)
         if client is not None and hasattr(client, "close"):
             client.close()
         mem.db.close()
+
+    def _http_paths(self) -> tuple[str, str, str]:
+        o: Mem0Options = self.options  # type: ignore[assignment]
+        if o.api_style == "platform":
+            return "/v1/memories/", "/v1/memories/search/", "/v1/memories"
+        return "/memories", "/search", "/memories"
 
     # ---------------- ExternalMemoryModel ----------------
     def apply(self, namespace: str, changes: Sequence[ExternalChange], ledger: Ledger) -> dict[str, list[str]]:
@@ -182,14 +233,23 @@ class Mem0Model(ExternalMemoryModel):
         for c in changes:
             batches.setdefault(c.new.segment_id, []).append(c)
         out: dict[str, list[str]] = {}
+        add_path, _, _ = self._http_paths()
         for seg, cs in batches.items():
             cs = sorted(cs, key=lambda c: c.new.at)
             messages = [m for c in cs for m in self.to_messages(c.new)]
             meta = {"kristal_refs": [c.ref for c in cs], "kristal_segment": seg,
                     "created_at": cs[0].new.at.isoformat()}
-            res = self.memory.add(messages, user_id=namespace, metadata=meta, infer=o.infer,
-                                  prompt=self.instructions(cs[0].new) if o.infer else None)
-            ids = [r["id"] for r in (res or {}).get("results", []) if r.get("id")]
+            if o.mode == "http":
+                body: dict[str, Any] = {"messages": messages, "user_id": namespace, "metadata": meta, "infer": o.infer}
+                if o.infer:
+                    body["custom_instructions"] = self.instructions(cs[0].new)
+                res = self.http.request("POST", add_path, json_body=body,
+                                        timeout=o.write_timeout_seconds, what="mem0 HTTP 写入")
+            else:
+                res = self.memory.add(messages, user_id=namespace, metadata=meta, infer=o.infer,
+                                      prompt=self.instructions(cs[0].new) if o.infer else None)
+            rows = res if isinstance(res, list) else (res or {}).get("results", [])
+            ids = [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")]
             step("mem0 写入", f"段 {seg} 的 {len(cs)} 个单元写进 mem0（{namespace}），产生 {len(ids)} 条记忆",
                  namespace=namespace, segment_id=seg, units=[c.ref for c in cs], messages=messages, result=res)
             for c in cs:
@@ -210,10 +270,20 @@ class Mem0Model(ExternalMemoryModel):
 
     def search(self, namespace, query, limit, *, time_range=(None, None)) -> list[ExternalHit]:
         o: Mem0Options = self.options  # type: ignore[assignment]
-        res = self.memory.search(query, filters={"user_id": namespace}, top_k=min(limit, o.top_k),
-                                 threshold=o.search_threshold)
+        cap = min(limit, o.top_k)
+        if o.mode == "http":
+            _, search_path, _ = self._http_paths()
+            res = self.http.request(
+                "POST", search_path,
+                json_body={"query": query, "user_id": namespace, "filters": {"user_id": namespace},
+                           "top_k": cap, "threshold": o.search_threshold},
+                timeout=o.search_timeout_seconds, allow_404=True, what="mem0 HTTP 检索")
+        else:
+            res = self.memory.search(query, filters={"user_id": namespace}, top_k=cap,
+                                     threshold=o.search_threshold)
+        rows = res if isinstance(res, list) else (res or {}).get("results", [])
         hits = []
-        for r in (res or {}).get("results", []):
+        for r in rows:
             meta = r.get("metadata") or {}
             hits.append(ExternalHit(r.get("memory", ""), float(r.get("score") or 0.0),
                                     tuple(meta.get("kristal_refs") or ()), str(r.get("id", "")),
@@ -221,6 +291,18 @@ class Mem0Model(ExternalMemoryModel):
         return hits
 
     def delete_ids(self, namespace: str, ids: Sequence[str]) -> bool:
+        o: Mem0Options = self.options  # type: ignore[assignment]
+        if o.mode == "http":
+            _, _, item_base = self._http_paths()
+            suffix = "/" if o.api_style == "platform" else ""
+            for i in ids:
+                try:
+                    self.http.request("DELETE", f"{item_base}/{quote(str(i), safe='')}{suffix}",
+                                      timeout=o.write_timeout_seconds, allow_404=True, what="mem0 HTTP 删除")
+                except Exception as e:  # noqa: BLE001
+                    step("mem0 删除", f"HTTP 删除 {i} 失败，退回重建命名空间", _level="WARNING", error=str(e))
+                    return False
+            return True
         for i in ids:
             try:
                 self.memory.delete(i)
@@ -232,6 +314,12 @@ class Mem0Model(ExternalMemoryModel):
         return True
 
     def drop(self, namespace: str) -> None:
+        o: Mem0Options = self.options  # type: ignore[assignment]
+        if o.mode == "http":
+            add_path, _, _ = self._http_paths()
+            self.http.request("DELETE", add_path, params={"user_id": namespace},
+                              timeout=o.write_timeout_seconds, allow_404=True, what="mem0 HTTP 清空命名空间")
+            return
         mem = self.memory
         ids = [r["id"] for r in (mem.get_all(filters={"user_id": namespace}, top_k=100_000) or {}).get("results", [])]
         mem.delete_all(user_id=namespace)

@@ -8,7 +8,8 @@ import textwrap
 from pathlib import Path
 
 OPTIONAL = ["fastapi", "starlette", "uvicorn", "sqlalchemy", "pymysql", "redis", "boto3", "botocore", "pymilvus",
-            "langfuse", "openai", "pypinyin", "lunar_python", "numpy", "mem0", "qdrant_client", "posthog"]
+            "langfuse", "openai", "pypinyin", "lunar_python", "numpy", "mem0", "qdrant_client", "posthog",
+            "graphiti_core", "falkordb", "neo4j"]
 
 
 def test_core_install_runs_the_library_without_optional_dependencies(tmp_path):

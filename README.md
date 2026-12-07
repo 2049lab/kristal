@@ -29,7 +29,8 @@ Items (raw input) ─► Observations / Segments ─► Facets (memory types) �
 ```bash
 pip install kristal                 # library, standalone (SQLite + local files), no other services needed
 pip install "kristal[server]"       # + HTTP service (kristal serve)
-pip install "kristal[mem0]"         # + mem0 as a memory type (docs/internals/external-memory.md)
+pip install "kristal[mem0]"         # + mem0 library-mode memory type (docs/internals/external-memory.md)
+pip install "kristal[graphiti]"     # + Graphiti temporal-graph memory type (connects to external FalkorDB / Neo4j)
 pip install "kristal[all]"          # + MySQL, Redis, S3, Milvus, Langfuse, Chinese name/calendar support, mem0
 ```
 
@@ -105,9 +106,8 @@ attachments. Other kinds are stored and traceable but not yet turned into memori
 
 **Memory types.** A memory type turns segments into memories. Kristal ships `life_timeline` (narratives of the user's
 days, months and years) and `social_graph` (user-centered interpersonal relationship graph and character memories), and
-can plug in open-source memory frameworks as memory types; storage and retrieval are theirs,
-while authorization, tracing, audit and erasure stay Kristal's
-([docs/internals/external-memory.md](docs/internals/external-memory.md)). The first adapter is mem0:
+can plug in external memory frameworks in two modes — **in-process libraries** (opt-in `kristal[<name>]` extras, lazy-loaded) or **remote HTTP services** (caller-managed services connected via URL/token with zero extra dependencies); storage and retrieval stay theirs, while unified cross-facet reranking, authorization, segment tracing, audit and erasure stay Kristal's
+([docs/internals/external-memory.md](docs/internals/external-memory.md)). Built-in external adapters include `mem0` (local library or HTTP), `hindsight` (HTTP service), and `graphiti` (library + external FalkorDB / Neo4j):
 
 ```toml
 # kristal.toml; install with: pip install "kristal[mem0]"

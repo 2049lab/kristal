@@ -97,7 +97,7 @@ def test_subdomains_talk_through_services():
 # 第三方导入只能是 pyproject.toml 里声明过的依赖（核心或可选依赖），numpy 是装了就用的加速
 DECLARED = {"pydantic", "pydantic_settings", "loguru", "dotenv", "httpx", "fastapi", "starlette", "uvicorn",
             "sqlalchemy", "pymysql", "redis", "boto3", "botocore", "pymilvus", "langfuse", "openai", "pypinyin",
-            "lunar_python", "numpy", "mem0", "kristal"}
+            "lunar_python", "numpy", "mem0", "graphiti_core", "falkordb", "kristal"}
 
 
 def test_only_declared_dependencies():
