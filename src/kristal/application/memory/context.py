@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
-from typing import Any
+from typing import Any, Sequence
 
 from kristal.api.common import Caller, bounds_of
 from kristal.api.memory.context import ContextQueryRequest
 from kristal.domain import timeutil
 from kristal.domain.memory.base import RecallQuery
+from kristal.domain.memory.dedup import fuse_external_sections
 from kristal.domain.memory.model import Candidate, MemoryRecord
 from kristal.domain.memory.recipes import TypeChoice, resolve
 from kristal.domain.memory.registry import MemoryModelRegistry
@@ -61,19 +62,29 @@ class ContextAppService:
             return self._section(scope, store, choice, lo, hi, query, conv, now)
 
         results = parallel([lambda c=c: section(c) for c in recipe.types])
-        scores = self._rerank(scope, store, query, results) if query else None
+        reranked = self._rerank(scope, store, query, recipe.types, results) if query else None
+        scores: dict[str, float] | None = {} if reranked is not None else None
         picked, used, held_all = [], [], []
-        for choice, (cands, recs, held) in zip(recipe.types, results):
+        for idx, (choice, (cands, recs, held)) in enumerate(zip(recipe.types, results)):
+            part = reranked[idx] if reranked is not None else None
+            mems, mem_scores = choice.model.select_candidates(
+                cands, recs, part, choice.limit, has_query=bool(query), pool=RERANK_POOL, params=choice.params)
             if scores is not None:
-                mems = sorted((recs[c.memory_id] for c in cands if c.memory_id in recs),
-                              key=lambda m: -scores.get(m.memory_id, 0.0))[:choice.limit]
-            elif query:
-                mems = [recs[c.memory_id] for c in cands if c.memory_id in recs][:choice.limit]
-            else:
-                mems = choice.model.order([recs[c.memory_id] for c in cands[:choice.limit] if c.memory_id in recs])
+                scores.update(mem_scores)
             held_all += held
             used += mems
             picked.append((choice.model.memory_type, mems, not held))
+        fusion_stats: dict[str, Any] | None = None
+        if query and (recipe.dedup or recipe.max_hits is not None):
+            picked, used, fusion_stats = fuse_external_sections(
+                picked, scores, dedup=recipe.dedup, max_hits=recipe.max_hits,
+                embed_fn=lambda texts: self._embed_dedup(store, texts),
+            )
+            step("4.5 跨渠道融合",
+                 f"跨渠道融合：原始 {fusion_stats['raw_hits']} 条 → 字面合并 {fusion_stats['lexical_merged']} 条、"
+                 f"语义合并 {fusion_stats['semantic_merged']} 条、护栏保护 {fusion_stats['guardrail_kept']} 次 "
+                 f"→ 最终保留 {fusion_stats['selected_hits']} 条",
+                 fusion=fusion_stats)
         step("4 挑选", "每种类型挑出的记忆：" + "，".join(f"{t} {len(m)} 条" for t, m, _ in picked),
              picked=[{"memory_type": t, "complete": c, "memories": [{"memory_id": m.memory_id, "unit": m.unit,
                                                                       "score": (scores or {}).get(m.memory_id)} for m in ms]}
@@ -82,7 +93,7 @@ class ContextAppService:
         withheld = self.read.withheld(scope, held_all, SOURCE, recipe=recipe.name,
                                       memory_types=[c.model.memory_type for c in recipe.types],
                                       include_segments=recipe.include_segments)
-        out = self._package(scope, recipe.name, picked, used, recipe.include_segments, scores)
+        out = self._package(scope, recipe.name, picked, used, recipe.include_segments, scores, fusion=fusion_stats)
         self.read.audit(scope, "context.query", used, withheld)
         step("5 完成", f"返回 {len(used)} 条记忆，{len(held_all)} 条需要确认（withheld {len(withheld)} 组），"
              f"{'精排过' if scores is not None else '没有精排'}，耗时 {(time.perf_counter() - t0) * 1000:.0f}ms",
@@ -122,27 +133,30 @@ class ContextAppService:
              records=[recs[c.memory_id] for c in cands], held=[(m.memory_id, g) for m, g in held])
         return cands, recs, held
 
-    def _rerank(self, scope: ReadScope, store, query: str, results) -> dict[str, float] | None:
-        """所有类型的候选一起精排（每类最多 RERANK_POOL 条）；精排不可用或超时返回 None，各类型用召回的顺序。"""
+    def _rerank(self, scope: ReadScope, store, query: str, choices: Sequence[TypeChoice],
+                results) -> list[list[float] | None] | None:
+        """所有类型的候选展开后一起精排（每类最多 RERANK_POOL 项，单次请求）；精排不可用或超时返回 None，各类型用召回的顺序。"""
         r = self.ctx.retrieval
         if r is None or r.reranker is None or store is None:
             return None
-        ids, docs = [], []
-        for cands, recs, _ in results:
-            for c in cands[:RERANK_POOL]:
-                m = recs[c.memory_id]
-                model = self.models.get(m.memory_type)
-                render = store.renderer(m)
-                ids.append(m.memory_id)
-                docs.append(model.rerank_text(m, render, c.hint) if model else render(m.content_template)[:800])
+        spans: list[tuple[int, int]] = []
+        meta: list[tuple[str, str]] = []
+        docs: list[str] = []
+        for choice, (cands, recs, _) in zip(choices, results):
+            part = choice.model.rerank_documents(cands, recs, store.renderer, RERANK_POOL)
+            start = len(docs)
+            docs.extend(part)
+            spans.append((start, len(docs)))
+            meta.extend((choice.model.memory_type, t) for t in part)
         if not docs:
-            return {}
+            return [[] for _ in choices]
         out, ms = within("精排", r.rerank_timeout, lambda: r.reranker.score(query, docs))
         store.timings["rerank"] = ms
-        ok = out is not None and len(out) == len(ids)
+        ok = out is not None and len(out) == len(docs)
         step("精排", f"{len(docs)} 条候选一起精排，{ms:.0f}ms" + ("" if ok else "，不可用或超时：各类型用召回的顺序"), query=query,
-             candidates=[{"memory_id": i, "text": t, "score": (out[n] if ok else None)} for n, (i, t) in enumerate(zip(ids, docs))])
-        return dict(zip(ids, out)) if ok else None
+             candidates=[{"memory_type": mt, "text": t, "score": (out[n] if ok else None)}
+                         for n, (mt, t) in enumerate(meta)])
+        return [list(out[lo:hi]) for lo, hi in spans] if ok else None
 
     def _released(self, scope: ReadScope, readable: list[MemoryRecord], held: Held, extra: dict[str, Any]) -> dict:
         """票据取回：和 context:query 同一个形状，只含当时被挡住、现在放行的记忆，按当时的类型顺序分组。"""
@@ -159,9 +173,19 @@ class ContextAppService:
                             bool(extra.get("include_segments")))
         return partial(withheld, **out)
 
+    def _embed_dedup(self, store, texts: list[str]) -> list[list[float]] | None:
+        r = self.ctx.retrieval
+        if r is None or r.embedder is None or not texts:
+            return None
+        vecs, ms = within("去重向量化", r.embed_timeout, lambda: r.embedder.embed(texts))
+        if store is not None:
+            store.timings["dedup_embed"] = ms
+        return vecs if (vecs is not None and len(vecs) == len(texts)) else None
+
     def _package(self, scope: ReadScope, recipe: str, picked: list[tuple[str, list[MemoryRecord], bool]],
                  used: list[MemoryRecord], include_segments: bool,
-                 scores: dict[str, float] | None = None) -> dict[str, Any]:
+                 scores: dict[str, float] | None = None,
+                 fusion: dict[str, Any] | None = None) -> dict[str, Any]:
         """ContextPackage：来源 Segment 整个包只取一次（include_segments 时取完整的，sources 也用它）。"""
         segs = self.read.load_segments(scope, used, include_segments, None if include_segments else MAX_SOURCES)
         out: dict[str, Any] = {"recipe": recipe, "generated_at": now_iso(), "sections": [
@@ -169,4 +193,6 @@ class ContextAppService:
             for t, mems, complete in picked]}
         if include_segments:
             out["segments"] = self.read.segments_out(scope, used, segs)
+        if fusion is not None:
+            out["fusion"] = fusion
         return out

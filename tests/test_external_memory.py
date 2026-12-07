@@ -263,3 +263,220 @@ def test_batched_writes_are_rewritten_together_after_a_delete():
     assert len(texts) == 1 and "我不喜欢吃香菜" in texts[0] and "我住在杭州" in texts[0]   # 旧版删了，同批的补写了
     assert "我喜欢吃香菜" not in texts[0].replace("我不喜欢吃香菜", "")
     assert [k for _, k, _ in fake.writes].count(ADDED) == 4               # 第一次 2 个，删后补写 2 个
+
+
+# ---------------- 多框架单条命中级精排、截断与多人转写映射 ----------------
+
+class SecondFakeModel(FakeExternalModel):
+    memory_type = "fake_ext_2"
+
+
+class SpyReranker:
+    """按给定的关键词权重打分，并记录批量调用次数（多框架应合并成单次请求）。"""
+
+    def __init__(self, weights: dict[str, float]):
+        self.weights = weights
+        self.calls: list[list[str]] = []
+
+    def score(self, query: str, documents: list[str]) -> list[float]:
+        self.calls.append(list(documents))
+        return [max((v for k, v in self.weights.items() if k in d), default=0.05) for d in documents]
+
+
+def test_hit_level_reranking_across_multiple_frameworks_and_segment_convergence():
+    """多外部框架并存时：各框架的单条命中一起进入单次精排，按 limit 截断、去重，且 include_segments 只拉取胜出命中的段。"""
+    from kristal.api.memory.context import ContextQueryRequest
+    clock = ManualClock(START + timedelta(hours=1))
+    queue = LocalTaskQueue(clock)
+    f1, f2 = FakeExternalModel(), SecondFakeModel()
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock,
+                         queue=queue, generator=MockGenerator(), segmentation=GapDurationSegmentation(silence=600),
+                         debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30,
+                         memory_types={"fake_ext": {"enabled": True}, "fake_ext_2": {"enabled": True}},
+                         extra_models=[f1, f2])
+    reranker = SpyReranker({"西湖": 0.96, "高铁": 0.88, "预算": 0.75})
+    svc.ctx.retrieval.reranker = reranker
+    svc.config.put_profile(ASSIST, AppProfile.model_validate({"context_recipes": {
+        "bench": {"memory_types": ["fake_ext", "fake_ext_2"], "include_segments": True,
+                  "types": {"fake_ext": {"limit": 2}, "fake_ext_2": {"limit": 1}}}}}))
+
+    # 两条不同会话产生两个独立的段：s_trip（含答案）和 s_noise（含干扰词“出差”）
+    _write(svc, ASSIST, _item("chat.im", "trip", [
+        _msg("m1", "user", 0, "出差 顺便 逛逛"),
+        _msg("m2", "user", 1, "出差 住 西湖 旁边"),
+        _msg("m3", "user", 2, "出差 坐 高铁 过去"),
+        _msg("m4", "user", 1, "出差 住 西湖 旁边"),  # 同一事实重复抽取：精排后应按文本去重
+    ], thread="t_trip"))
+    _write(svc, ASSIST, _item("chat.im", "noise", [
+        _msg("n1", "user", 5, "出差 出差 报销 流程 很慢"),  # 词频高（原始检索分更高），但精排分低
+    ], thread="t_noise"))
+    _run(clock, queue)
+
+    pkg = svc.context.query(ASSIST, ContextQueryRequest.model_validate({"query": "出差", "recipe": "bench"}))
+    assert len(reranker.calls) == 1 and len(reranker.calls[0]) == 10       # 两个外部框架各召回 5 条，合并成 1 次精排调用
+    secs = {s["memory_type"]: s["memories"] for s in pkg["sections"]}
+    [m1] = secs["fake_ext"]
+    [m2] = secs["fake_ext_2"]
+    hits1 = m1["data"]["hits"]
+    assert len(hits1) == 2                                                 # 按 recipe 的 limit=2 截断，且“西湖”重复项已去重
+    assert "西湖" in hits1[0]["text"] and "高铁" in hits1[1]["text"]
+    assert hits1[0]["score"] == 0.96 and hits1[0]["data"]["retrieval_score"] == 1.0
+    assert len(m2["data"]["hits"]) == 1 and "西湖" in m2["data"]["hits"][0]["text"]
+
+    # include_segments 只返回胜出命中所在的 s_trip 段，干扰项所在的 s_noise 段已被排除
+    seg_texts = [s["text"] for s in pkg["segments"]]
+    assert len(seg_texts) == 1 and "西湖" in seg_texts[0] and "报销" not in seg_texts[0]
+
+
+def test_limit_truncates_hits_across_namespaces_without_reranker():
+    """未配置精排时，外部框架返回的命中总数也严格受组合规则 limit 约束（跨可读命名空间取最高分）。"""
+    from kristal.api.memory.context import ContextQueryRequest
+    svc, clock, queue, _ = _env()
+    svc.ctx.retrieval.reranker = None
+    svc.config.put_profile(ASSIST, AppProfile.model_validate({"context_recipes": {
+        "top2": {"memory_types": ["fake_ext"], "types": {"fake_ext": {"limit": 2}}}}}))
+    [r] = _write(svc, ASSIST, _item("chat.im", "c1", [
+        _msg("a", "user", 0, "项目 进度 正常"),
+        _msg("b", "user", 1, "项目 风险 已解除"),
+    ], thread="t1"))
+    _write(svc, ASSIST, _item("chat.im", "c2", [
+        _msg("c", "user", 2, "项目 项目 里程碑 提前完成"),
+    ], thread="t2"))
+    _run(clock, queue)
+    # 把 c1 改成 domain 密级（ASSIST 仍可读），形成两个可读命名空间
+    svc.items.set_visibility(ASSIST, r["item_id"], SetVisibilityRequest(visibility="domain"))
+    _run(clock, queue)
+
+    pkg = svc.context.query(ASSIST, ContextQueryRequest.model_validate({"query": "项目", "recipe": "top2"}))
+    [sec] = pkg["sections"]
+    all_hits = [h for m in sec["memories"] for h in m["data"]["hits"]]
+    assert len(all_hits) == 2 and "里程碑" in all_hits[0]["text"]
+
+
+def test_multi_speaker_transcript_never_leaks_codes_or_bare_colons():
+    """多人会议转写进入外部框架时：已命名、仅有关系的未命名人物、无关系未命名人物、匿名参会者都有干净称呼，不漏代号或裸冒号。"""
+    from kristal.api.graph.persons import PersonCreateRequest
+    clock = ManualClock(START + timedelta(hours=1))
+    queue = LocalTaskQueue(clock)
+    fake = FakeExternalModel()
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock,
+                         queue=queue, generator=MockGenerator(), segmentation=GapDurationSegmentation(silence=600),
+                         debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30,
+                         memory_types={"fake_ext": {"enabled": True, "sources": ["conversation/*"]}},
+                         extra_models=[fake])
+    p_rel = svc.persons.create(ASSIST, PersonCreateRequest(
+        description="负责客户端产品", relation_to_user="产品负责人"))["person"]["person_id"]
+    p_shell = svc.persons.create(ASSIST, PersonCreateRequest(description="会场男声样本"))["person"]["person_id"]
+    msgs = [
+        _msg("u1", "user", 0, "今天评审下周上线计划"),
+        _msg("u2", "participant", 1, "接口联调已经完成", sender={"id": "s_rel", "person_id": p_rel}),
+        _msg("u3", "participant", 2, "压测报告今晚发", sender={"id": "s_shell", "person_id": p_shell}),
+        _msg("u4", "participant", 3, "收到", sender={"id": "s_anon"}),
+    ]
+    _write(svc, ASSIST, _item("transcript.meeting", "mtg1", msgs, thread="room1"))
+    _run(clock, queue)
+    texts = _texts(fake)
+    assert len(texts) == 4
+    assert all("p_" not in t and "{{" not in t and "] ：" not in t for t in texts)
+    assert any("产品负责人：接口联调已经完成" in t for t in texts)
+    assert any("参会者：压测报告今晚发" in t for t in texts)
+    assert any("其他人：收到" in t for t in texts)
+
+
+def test_cross_channel_global_competition_bilingual_dedup_and_guardrail():
+    """跨渠道全局竞争（dedup + max_hits）：
+    1. 字面包含去重（中英文复读合并，保留更高分项并合并来源段）；
+    2. 多语言向量余弦去重（跨语言同义重复合并）；
+    3. 数字与否定词硬护栏（预算从 3000 改到 4500、喜欢 vs 不喜欢绝不误删）；
+    4. ContextPackage.fusion 探针完整统计各环节合并数。
+    """
+    from kristal.domain.memory.dedup import fuse_external_sections
+    from kristal.domain.memory.model import MemoryRecord
+    from kristal.domain.access.labels import Label
+
+    lbl = Label(())
+
+    def _ns_rec(mid: str, mtype: str, hits: list[dict[str, Any]]) -> MemoryRecord:
+        return MemoryRecord(
+            memory_id=mid, account_domain="demo", user_id="u_alice", memory_type=mtype,
+            unit="ns:lbl_1", level="namespace", content_template="\n".join(h["text"] for h in hits),
+            data={"namespace": "ns1", "hits": hits}, start_at=START, end_at=START,
+            label_id="lbl_1", label=lbl,
+            sources=[(s, 1.0) for h in hits for s in h.get("segments", [])],
+            built_revision=1, version=1, created_at=START.isoformat(), updated_at=START.isoformat(),
+        )
+
+    r_mem0 = _ns_rec("m_mem0", "mem0", [
+        {"text": "The venue budget cap for the Q4 launch is $4,500 (noted on December 1, 2026).",
+         "score": 0.96, "segments": ["seg_a"]},
+        {"text": "我喜欢吃香菜。", "score": 0.70, "segments": ["seg_c"]},
+    ])
+    r_hs = _ns_rec("m_hs", "hindsight", [
+        # 字面被 m_mem0[0] 完全覆盖 -> 第一级字面去重，seg_b 合并进 m_mem0[0]
+        {"text": "The venue budget cap is $4,500 | Constraint for venue selection",
+         "score": 0.88, "segments": ["seg_b"]},
+        # 跨语言同义 -> 第二级向量去重
+        {"text": "Q4 发布活动场地预算上限为 4500 美元。", "score": 0.85, "segments": ["seg_b"]},
+    ])
+    r_gr = _ns_rec("m_gr", "graphiti", [
+        # 含新数字 3000 -> 数字硬护栏生效，即使向量接近也必须保留！
+        {"text": "The venue budget cap was raised from $3,000 to $4,500. [valid since 2026-12-01]",
+         "score": 0.82, "segments": ["seg_d"]},
+        # 否定极性相反 -> 极性硬护栏生效，绝不与“我喜欢吃香菜”合并！
+        {"text": "我不喜欢吃香菜。", "score": 0.68, "segments": ["seg_e"]},
+    ])
+
+    def fake_bilingual_embed(texts: list[str]) -> list[list[float]]:
+        out = []
+        for t in texts:
+            if "4,500" in t or "4500" in t:
+                out.append([1.0, 0.0])   # 预算相关的中英文与历史变迁在向量空间高度接近
+            elif "香菜" in t:
+                out.append([0.0, 1.0])   # 正反两句“香菜”向量也高度接近，靠否定护栏区分
+            else:
+                out.append([0.5, 0.5])
+        return out
+
+    scores = {"m_mem0": 0.96, "m_hs": 0.88, "m_gr": 0.82}
+    picked = [("mem0", [r_mem0], True), ("hindsight", [r_hs], True), ("graphiti", [r_gr], True)]
+    fused_picked, fused_used, fusion = fuse_external_sections(
+        picked, scores, dedup=True, max_hits=3, embed_fn=fake_bilingual_embed,
+    )
+
+    assert fusion["raw_hits"] == 6
+    assert fusion["lexical_merged"] == 1
+    assert fusion["semantic_merged"] == 1
+    assert fusion["guardrail_kept"] >= 2
+    assert fusion["selected_hits"] == 3                                    # 去重后剩 4 条独立事实，再按 max_hits=3 取前 3
+    assert fusion["by_type"]["hindsight"] == {"before": 2, "after": 0}     # hindsight 两条均为重复，名额让给其他渠道
+
+    by_type = {t: ms for t, ms, _ in fused_picked}
+    assert by_type["hindsight"] == []
+    kept_mem0_hits = by_type["mem0"][0].data["hits"]
+    assert kept_mem0_hits[0]["segments"] == ["seg_a", "seg_b"]             # 被合并条目的出处段已并入保留项
+
+    # 同时验证端到端通过 ContextRecipe 开启 dedup + max_hits 时 ContextPackage 返回 fusion 探针字段
+    from kristal.api.memory.context import ContextQueryRequest
+    clock = ManualClock(START + timedelta(hours=1))
+    queue = LocalTaskQueue(clock)
+    f1, f2 = FakeExternalModel(), SecondFakeModel()
+    svc = build_services(ROOT / "tests" / "fixtures" / "mock_data", "http://test", pipeline=True, clock=clock,
+                         queue=queue, generator=MockGenerator(), segmentation=GapDurationSegmentation(silence=600),
+                         debounce_seconds=60, assign_delay=60, event_debounce=30, story_debounce=30,
+                         memory_types={"fake_ext": {"enabled": True}, "fake_ext_2": {"enabled": True}},
+                         extra_models=[f1, f2])
+    svc.config.put_profile(ASSIST, AppProfile.model_validate({"context_recipes": {
+        "global_top": {"memory_types": ["fake_ext", "fake_ext_2"], "dedup": True, "max_hits": 2,
+                       "types": {"fake_ext": {"limit": 10}, "fake_ext_2": {"limit": 10}}}}}))
+    _write(svc, ASSIST, _item("chat.im", "g1", [
+        _msg("1", "user", 0, "周三 预算 4500 确定"),
+        _msg("2", "user", 1, "周三 地点 东京 确定"),
+        _msg("3", "user", 2, "周三 嘉宾 名单 确定"),
+    ]))
+    _run(clock, queue)
+    pkg = svc.context.query(ASSIST, ContextQueryRequest.model_validate({"query": "周三", "recipe": "global_top"}))
+    assert "fusion" in pkg
+    assert pkg["fusion"]["raw_hits"] == 6 and pkg["fusion"]["lexical_merged"] == 3
+    assert pkg["fusion"]["selected_hits"] == 2
+
+

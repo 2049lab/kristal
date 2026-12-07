@@ -381,6 +381,29 @@ class MemoryModel(ABC):
         """给精排模型看的这条记忆的文本（hint 是召回时的线索，如命中了哪一块）。默认正文开头。"""
         return render(record.content_template)[:800]
 
+    def rerank_documents(self, candidates: Sequence[Candidate], records: Mapping[str, MemoryRecord],
+                         renderer_of: Callable[[MemoryRecord], Callable[[str], str]], pool: int) -> list[str]:
+        """带问题读取时，这批候选交给精排模型的文本列表（默认每条候选记录一篇；外部记忆类型按单条命中展开）。"""
+        out: list[str] = []
+        for c in candidates[:pool]:
+            if (m := records.get(c.memory_id)) is not None:
+                out.append(self.rerank_text(m, renderer_of(m), c.hint))
+        return out
+
+    def select_candidates(self, candidates: Sequence[Candidate], records: Mapping[str, MemoryRecord],
+                          rerank_scores: Sequence[float] | None, limit: int, *, has_query: bool,
+                          pool: int, params: BaseModel | None = None) -> tuple[list[MemoryRecord], dict[str, float]]:
+        """从候选里选出最终返回的记忆及各自的精排分（模板方法：原生类型按记录截断，外部类型按展开后的单条命中重排截断）。"""
+        if not has_query:
+            return self.order([records[c.memory_id] for c in candidates[:limit] if c.memory_id in records]), {}
+        valid = [c for c in candidates[:pool] if c.memory_id in records]
+        if rerank_scores is not None:
+            scored = {c.memory_id: float(s) for c, s in zip(valid, rerank_scores)}
+            picked = sorted((records[c.memory_id] for c in valid),
+                            key=lambda m: -scored.get(m.memory_id, 0.0))[:limit]
+            return picked, scored
+        return [records[c.memory_id] for c in valid[:limit]], {}
+
     def recall(self, q: RecallQuery, scope: RecallScope, store: MemoryQuery) -> list[Candidate]:
         """统一的召回入口：在 scope 里召回，按本类型的相关度排好。默认各路召回后 RRF 融合；
         要不要调模型把问题拆成参数、走几路、怎么融合都是类型自己的事，子类可以整体覆盖。"""

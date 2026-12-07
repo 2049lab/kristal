@@ -179,11 +179,12 @@ class Kristal:
 
     def context(self, user_id: str, query: str | None = None, *, conversation: Iterable[Mapping[str, str]] | None = None,
                 recipe: str | None = None, memory_types: list[str] | None = None,
-                time_range: Mapping[str, str] | None = None, purpose: str | None = None,
-                _app: str | None = None) -> dict[str, Any]:
+                time_range: Mapping[str, str] | None = None, include_segments: bool | None = None,
+                purpose: str | None = None, _app: str | None = None) -> dict[str, Any]:
         """统一消费：按问题（可选）跨记忆类型组装上下文包（docs/api.md §7）。"""
         from kristal.api.memory.context import ContextQueryRequest
         req = _req(ContextQueryRequest, query=query, recipe=recipe, memory_types=memory_types, time_range=time_range,
+                   include_segments=include_segments,
                    conversation=[dict(t) for t in conversation] if conversation else None,
                    access=Access(purpose=purpose) if purpose else None)
         return self.services.context.query(self._caller(user_id, _app), req)

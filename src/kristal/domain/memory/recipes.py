@@ -17,8 +17,10 @@ from .base import MemoryModel
 from .registry import MemoryModelRegistry
 
 MAX_LIMIT = 100
+MAX_HITS_CAP = 200
 DEFAULT_RECIPE = "default"
 _NAME = re.compile(r"^[a-z0-9_]+$")
+_RECIPE_KEYS = {"description", "memory_types", "types", "include_segments", "dedup", "max_hits"}
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,8 @@ class ResolvedRecipe:
     name: str
     types: tuple[TypeChoice, ...]
     include_segments: bool
+    dedup: bool = False
+    max_hits: int | None = None
 
 
 def _choice(model: MemoryModel, cfg: dict[str, Any], path: str) -> TypeChoice:
@@ -46,12 +50,24 @@ def _choice(model: MemoryModel, cfg: dict[str, Any], path: str) -> TypeChoice:
     return TypeChoice(model, limit, params)
 
 
+def _validate_fusion_opts(r: dict[str, Any], path: str) -> tuple[bool, int | None]:
+    dedup = r.get("dedup", False)
+    if not isinstance(dedup, bool):
+        raise schema_invalid("dedup 应为布尔值", f"{path}.dedup")
+    max_hits = r.get("max_hits")
+    if max_hits is not None and (isinstance(max_hits, bool) or not isinstance(max_hits, int)
+                                 or not 1 <= max_hits <= MAX_HITS_CAP):
+        raise schema_invalid(f"max_hits 应为 1–{MAX_HITS_CAP} 的整数", f"{path}.max_hits")
+    return dedup, max_hits
+
+
 def validate_recipes(recipes: dict[str, Any], registry: MemoryModelRegistry) -> None:
     """写 App Profile 时校验（api.md PUT /v1/apps/me/profile 的错误表）。"""
     for name, r in (recipes or {}).items():
         path = f"$.context_recipes.{name}"
         if not _NAME.match(name):
             raise schema_invalid("规则名只能是小写字母、数字、下划线", path)
+        _validate_fusion_opts(r or {}, path)
         for t in r.get("memory_types") or []:
             if registry.get(t) is None:
                 raise schema_invalid(f"不认识的记忆类型 {t}", f"{path}.memory_types")
@@ -71,6 +87,10 @@ def resolve(recipe_name: str | None, request_types: list[str] | None, recipes: d
         if name != DEFAULT_RECIPE:
             raise invalid_request(f"组合规则 {name} 不存在")
         recipe = {}  # 平台默认规则：全部记忆类型、各用默认值
+    try:
+        dedup, max_hits = _validate_fusion_opts(recipe, f"$.context_recipes.{name}")
+    except DomainError as e:
+        raise invalid_request(f"组合规则 {name} 配置有误：{e.message}")
     for t in request_types or []:
         if registry.get(t) is None:
             raise invalid_request(f"不认识的记忆类型 {t}")
@@ -85,4 +105,4 @@ def resolve(recipe_name: str | None, request_types: list[str] | None, recipes: d
         except DomainError as e:
             raise invalid_request(f"组合规则 {name} 配置有误：{e.message}")
     segs = bool(recipe.get("include_segments")) if include_segments is None else include_segments
-    return ResolvedRecipe(name, tuple(choices), segs)
+    return ResolvedRecipe(name, tuple(choices), segs, dedup=dedup, max_hits=max_hits)

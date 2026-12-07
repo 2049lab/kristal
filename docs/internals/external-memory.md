@@ -15,7 +15,8 @@
 | T4 `generate` | 调子类的 `apply` 写进外部框架，撤出的内容按 §3 删掉，产出这个命名空间的**账本记录** |
 | 账本记录 | 一条 `MemoryRecord`（`level: namespace`，正文为空）：配料表就是命名空间的配料表，所以读取层的权限判定、审计、"需要授权"的提示原样适用。不进 Kristal 自己的向量索引（`chunks` 为空），不发 `memory.*` 变更（`change` 返回 `None`） |
 | 读取 `recall` | 只在带问题时检索：列出调用方能读的账本记录（就是能读的命名空间，最多 `[initial]` 50 个），逐个调子类的 `search`；命中结果挂在候选上 |
-| 展示 `materialize` | 用命中结果生成要展示的记忆：正文是命中的文字，`data.hits` 是每条命中（文字、分数、外部 ID、框架特有字段、来自哪些段），`sources` 是命中的段，所以能溯源到原文 |
+| 精排与挑选 | 各命名空间的命中按单条展开进入统一精排池（`rerank_documents`），单次批量打分后按分数跨命名空间重排、去重并按组合规则的 `limit` 截断（`select_candidates`）；未配精排时按外部框架自身分数截断到 `limit` |
+| 展示 `materialize` | 用保留下来的命中生成要展示的记忆：正文是命中的文字，`data.hits` 是每条命中（文字、分数、外部 ID、框架特有字段、来自哪些段），`sources` 只收敛到保留命中的段（`include_segments` 只取这些段），所以能精确溯源到原文 |
 | 注销 `on_user_deleted` | 清空这个用户全部配料表对应的命名空间 |
 
 外部记忆类型默认不启用（`default_enabled = False`），在 `[memory_types.<名字>]` 里写 `enabled = true` 才注册；
@@ -111,5 +112,67 @@ custom_instructions = ""      # 交给 mem0 的抽取说明，附加在 Kristal 
 # vector_store = { provider = "qdrant", config = { url = "http://…", collection_name = "kristal_mem0" } }
 ```
 
-实测（公司 MAAS，`mem0.extract` 用 deepseek-v4.1-flash）：一段 3 条消息的助手会话，`flush()` 54 秒（含人生叙事）；按问题检索命中
-"去杭州出差""酒店预算""不吃香菜"，都能溯源到段；覆盖原文后旧事实（预算 600）被删掉，新事实写入。实测发现的两个问题（mem0 默认用英文记录；把"下周三"这类相对时间按当天日期换算）已经由每次写入附带的说明解决。
+实测验证：一段 3 条消息的助手会话，按问题检索命中"去杭州出差""酒店预算""不吃香菜"，均能溯源到段；覆盖原文后旧事实（预算 600）被删掉，新事实写入。实测发现的两个问题（mem0 默认用英文记录；把"下周三"这类相对时间按当天日期换算）已经由每次写入附带的说明解决。
+
+`mem0` 同时支持远端 HTTP 服务模式（`mode = "http"`，`api_style = "oss" | "platform"`），连接自建 Mem0 REST 服务或云端服务时无需本机安装 `mem0ai`。
+
+## 8. 接入与扩展规范（面向新增外部记忆框架）
+
+任何记忆框架只要能**写入（`apply`）**、**检索（`search`）**、**清空一个命名空间（`drop`）**，就能接成 Kristal 的一种记忆类型。横向扩展新框架时必须遵守以下四个维度的规范：
+
+### 8.1 按需加载与生产隔离（硬性红线）
+
+- **默认不启用**：`default_enabled = False`，未在 `[memory_types.<名字>]` 显式写 `enabled = true` 时不注册、不消费任何段、不增加模型阶段要求。
+- **按需延迟导入**：`starter/runtime.py` 的 `extra_models()` 只在配置中声明了该类型时才导入对应适配器模块；适配器内部只在 `configure()` / 首次构建时导入第三方库（由 `tests/test_packaging.py` 自动守护）。
+- **可选依赖独立**：库形态的第三方包在 `pyproject.toml` 声明为独立 extra `kristal[<名字>]`（钉死经过验证的稳定版本，协议必须兼容 MIT），**不放入核心 `dependencies`，也不自动并入现有的 `kristal[all]`**，确保现有生产环境升级版本零副作用。
+
+### 8.2 运行形态：本地库模式 vs 远端 HTTP 服务模式
+
+| 形态 | 例子 | 适配器怎么调 | 模型与基础设施 |
+|---|---|---|---|
+| **库（进程内）** | `mem0`（`mode="local"`）、`graphiti` | 直接调 Python 库方法；仅在启用时导入，可选依赖 `kristal[<名字>]`；需要外部数据库时由部署方独立运行 | 默认（`use_kristal_models = true`）替换其内部模型与向量对象，桥接到 Kristal 的模型阶段（如 `<name>.extract`）与 `embedding` |
+| **服务（独立进程 / SaaS）** | `hindsight`、`mem0`（`mode="http"`）、OpenViking、EverOS、自研记忆服务 | 共用 `infrastructure/memory_frameworks/http.py`（`FrameworkHttpClient`）调 HTTP 接口；**Kristal 进程内绝不拉起或托管外部记忆守护进程** | 部署方负责外部服务的启停、扩容与模型配置；Kristal 只配 `base_url`、`api_key_env`、超时与并发上限 |
+
+服务形态共用 `FrameworkHttpClient` 的标准职责：
+- 鉴权头组装（`bearer` / `api-key` / `token` / 自定义头名）与 `extra_headers`；
+- 读写分离超时、进程内 `BoundedSemaphore` 并发控制；
+- 网络错误与 5xx 有界指数退避重试，429 / 503 转为 `RateLimited` 交由流水线延迟重投，其他 4xx 立即报错不重试；
+- 自动透传 `trace_id` 请求头，结构化日志脱敏凭证。
+
+### 8.3 同步与异步桥接：在适配器内部消化
+
+`ExternalMemoryModel` 基类契约是同步的（`apply`、`search`、`delete_ids`、`drop` 在 T4 worker 线程与读取线程池中被同步调用）：
+
+| 框架类型 | 适配器做法 |
+|---|---|
+| 同步库 / 同步 HTTP 服务 | 直接调用 |
+| 异步库（`async def`，如 `Graphiti`） | 适配器内部维护专用的后台守护线程与独立 `asyncio` 事件循环，通过 `run_coroutine_threadsafe` 同步等待结果，`close()` 时优雅停机 |
+| 后台异步抽取的服务 | `apply` 提交后轮询状态直至抽取完成（带超时上限，超时抛可重试错误） |
+
+### 8.4 改写与撤出删除分级（权限底线）
+
+**改写**（原文内容更新，仅涉及新旧事实替换）：
+1. **精确替换（优先）**：设 `rewrite_replaces = True`，基类先按 `delete_ids` 删除旧版产生的外部 ID，再将新版与同批受影响单元交给 `apply`（`mem0`、`hindsight`、`graphiti` 均采用此级）；
+2. **增量消解**：设 `rewrite_replaces = False`，旧版与新版一并随 `REWRITTEN` 交给 `apply`，由框架自身冲突消解；
+3. **重建兜底**：清空命名空间并用当前有效单元重写。
+
+**撤出与注销**（原文删除、密级收紧、用户注销——必须保证无权限方绝不可读、注销无残留）：
+1. **按 ID 精确删除**：实现 `delete_ids(namespace, ids) -> True`，连同外部框架内部的历史缓存表一并清理；
+2. **清空命名空间重建（基类自动兜底）**：不支持 `delete_ids` 或删除失败时，基类自动调 `drop(namespace)` 并重写剩余有效单元；用户注销统一调 `drop(namespace)`。
+
+### 8.5 已接入的另外两种适配器细则
+
+#### Hindsight（`memory_type: hindsight`，HTTP 服务形态）
+- 代码：`infrastructure/memory_frameworks/hindsight.py`（零新增第三方包）。
+- 命名空间映射为 `bank_id`；按段写入 `POST /v1/{tenant}/banks/{bank_id}/memories`（`document_id = seg_<segment_id>`，metadata 存字符串化的 `kristal_refs`）。
+- 检索调 `POST /v1/{tenant}/banks/{bank_id}/memories/recall`（语义 + BM25 + 实体图 + 时间四路混合）；凭 `metadata.kristal_refs` 与账本 `document_id` 还原来源 `Segment`（兼容归纳型 `observation` 记忆）。
+- 改写/撤出调 `DELETE .../documents/{document_id}` 级联清理；注销调 `DELETE .../banks/{bank_id}`。
+
+#### Graphiti（`memory_type: graphiti`，库形态 + 外部图数据库）
+- 代码：`infrastructure/memory_frameworks/graphiti.py`；可选依赖 `kristal[graphiti]`（`graphiti-core==0.32.1`，连接外部 FalkorDB 或 Neo4j）。
+- 命名空间映射为 `group_id`；按段调 `add_episode`（传入段发生时间 `reference_time` 计算双时态边 `valid_at` / `invalid_at`），检索时自动标注生效窗口与替代状态，凭 `edge.episodes` 对照账本 `episode.uuid` 还原来源 `Segment`。
+- 改写/撤出调 `remove_episode` 精确移除对应事件及孤立图边；注销按 `group_id` 清理全部节点与边。
+
+### 8.6 组合规则里的按需过滤（`min_score`）
+
+同时启用多种外部记忆框架并配置精排模型（`[rerank]`）时，可在 `ContextRecipe` 的类型参数中设置 `params = { min_score = 0.2 }`：统一精排得分低于 `min_score` 的无关命中自动丢弃；若某框架对当前问题无达标命中则本轮返回空列表，避免噪音挤占上下文或带出无关 `Segment`。
