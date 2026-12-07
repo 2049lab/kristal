@@ -115,11 +115,21 @@ sources = ["conversation/transcript.*", "media/recording.*"]
 enabled = true
 sources = ["conversation/*", "media/recording.*"]
 
-# 外部记忆框架插件（默认关闭；安装 pip install "kristal[mem0]" 后可按需开启）：
+# 外部记忆框架插件（默认关闭；按需开启，分为本地库模式与远端 HTTP 服务模式）：
 # [memory_types.mem0]
 # enabled = true
 # sources = ["conversation/chat.*", "conversation/agent.session"]
-# options = { top_k = 20, use_kristal_models = true }
+# options = { mode = "local", top_k = 20, use_kristal_models = true }
+#
+# [memory_types.hindsight]
+# enabled = true
+# sources = ["conversation/*", "media/recording.*"]
+# options = { base_url = "http://127.0.0.1:8888", budget = "mid" }
+#
+# [memory_types.graphiti]
+# enabled = true
+# sources = ["conversation/*", "media/recording.*"]
+# options = { provider = "falkordb", host = "127.0.0.1", port = 6379, use_kristal_models = true }
 
 
 # ==================== 8. 模型连接池定义 [models.<别名>] ====================
