@@ -205,9 +205,10 @@ class ProfileSection:
 # ---------------- 给画像的第二层（解读）供料（concepts §8.8、internals/profile.md §7） ----------------
 # 解读只读第一层的画像和记忆层已经消化过的高层产物，不读段和原文。要哪一类材料由解读的各项自己说（kind 是下面的小词表），
 # 记忆类型实现自己能供的那几类；解读服务不认识具体的记忆类型。
-INTERPRETATION_KINDS = ("chapters", "events", "views", "junctures")
+INTERPRETATION_KINDS = ("chapters", "events", "views", "junctures", "recent_days", "recent_people")
 # chapters 一生的章节目录（给时间刻度）/ events 重大事件和它们的走向 / views 本人表达过的看法（带日期）/
-# junctures 候选的人生岔口（真实面临过的重大选择）
+# junctures 候选的人生岔口（真实面临过的重大选择）/ recent_days 最近几天的真实生活切片与小确幸瞬间 /
+# recent_people 近期互动的身边人与共同经历
 
 
 @dataclass(frozen=True)

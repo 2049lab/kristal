@@ -73,9 +73,22 @@ class FakeSources:
 
 # ---------------------------------------------------------------- 抽象
 
-def test_pieces_are_layered_by_dependency_and_letter_comes_last():
-    assert [[p.key for p in level] for level in levels(PIECES)] == [["growth", "parallel"], ["letter"]]
+def test_pieces_are_decoupled_in_single_parallel_layer():
+    assert [[p.key for p in level] for level in levels(PIECES)] == [["growth", "parallel", "letter"]]
     assert STAGES == ("person.interpret.growth", "person.interpret.parallel", "person.interpret.letter")
+
+    class Dependent(InterpretationPiece):
+        key, label, stage, after = "dep", "依赖项", "person.interpret.dep", ("growth",)
+
+        def brief(self, src, done):
+            return None
+
+        def spec(self):
+            return Letter().spec()
+
+    assert [[p.key for p in level] for level in levels([*PIECES, Dependent()])] == [
+        ["growth", "parallel", "letter"], ["dep"]
+    ]
 
 
 def test_due_by_fingerprint_interval_and_marks():
@@ -129,10 +142,11 @@ def test_growth_needs_real_change_over_time():
     assert "处境" not in timeline, "没变过的项不列"
     assert "嘴上说不急" in blocks["信号：言行不一和重复"] and "选了 A" not in blocks["信号：言行不一和重复"]
     assert "钱要慢慢攒" in blocks["用户表达过的看法(按时间)"]
-    again = g.brief(replace(src, past={"growth": [PieceState("三个月前的你，" * 20)]}), {})
+    again = g.brief(replace(src, past={"growth": [PieceState("三个月前的你，" * 20, based_on="2026-11-10", outline="从秋天换工作写起")]}), {})
     blocks = dict(again.payload["blocks"])
-    assert blocks["上一次[成长与变化]的开头"] == ("三个月前的你，" * 20)[:60]
-    assert again.fingerprint == b.fingerprint, "上一次写的不算新东西"
+    used = blocks["往期[成长与变化]的大纲和开头(内容不要重复，开头换一种方式)"]
+    assert "从秋天换工作写起" in used and ("三个月前的你，" * 20)[:60] in used and ("三个月前的你，" * 20) not in used, "不传往期全文"
+    assert again.fingerprint == b.fingerprint, "往期写的不算新东西"
 
 
 def test_parallel_needs_a_real_juncture_and_ignores_daily_rewording():
@@ -170,22 +184,30 @@ def test_piece_state_keeps_the_outline():
     assert PieceState.load(st.dump()) == st and "outline" not in PieceState("正文").dump()
 
 
-def test_letter_uses_this_rounds_results_and_avoids_repeating_quotes():
+def test_letter_is_decoupled_and_reads_recent_days_and_people():
     lt = Letter()
     assert lt.brief(FakeSources(snaps=[("2026-11-20", {"core": v("A")})]), {}) is None, "画像太单薄：留空"
     mbti = {"type": "INTJ", "axes": [{"axis": "EI", "pick": "I"}, {"axis": "SN", "pick": "N"},
                                      {"axis": "TF", "pick": "T"}, {"axis": "JP", "pick": "J"}]}
-    src = FakeSources(snaps=[("2026-11-20", {"core": v("内核"), "situation": v("处境"), "mbti": v(mbti),
-                                             "stress_index": v({"score": 70, "level": "压力较大"})})],
-                      past={"letter": [PieceState("见字如面。昨天你……", based_on="2026-11-19", note="苏轼《定风波》一蓑烟雨任平生",
-                                                  outline="从加班那晚说起，落到别急")]})
-    b = lt.brief(src, {"growth": "成长正文", "parallel": None})
+    src = FakeSources(
+        snaps=[("2026-11-20", {"core": v("内核"), "situation": v("处境"), "tension": v("张力"), "mbti": v(mbti),
+                               "stress_index": v({"score": 70, "level": "压力较大"})})],
+        materials={
+            "recent_days": [InterpretationMaterial("recent_days", "最近几天的真实生活现场与细节", "[2026-11-20《加班夜》]\n- 生活瞬间：在工位热了盒饭")],
+            "recent_people": [InterpretationMaterial("recent_people", "近期互动的身边人", "- {{p_3}}（同事）：一起核对方案")],
+        },
+        past={"letter": [PieceState("见字如面。昨天你……", based_on="2026-11-19", note="苏轼《定风波》一蓑烟雨任平生",
+                                    outline="从加班那晚说起，落到别急")]},
+    )
+    b = lt.brief(src, {"growth": "成长正文不应出现", "parallel": "平行时空正文不应出现"})
     blocks = dict(b.payload["blocks"])
-    assert blocks["用户的成长和变化"] == "成长正文" and blocks["平行时空-思想实验"] == ""
+    assert "成长正文不应出现" not in str(b.payload) and "平行时空正文不应出现" not in str(b.payload), "与成长和平行时空彻底解耦"
+    assert "在工位热了盒饭" in blocks["最近几天的真实生活现场与瞬间"]
+    assert "一起核对方案" in blocks["近期互动的身边人"]
     assert "INTJ(EI=I、SN=N、TF=T、JP=J)" == blocks["MBTI(帮助你理解用户)"]
     used = blocks["最近几封信的大纲、引文和开头(内容、引文都不要重复，开头换一种方式)"]
     assert "一蓑烟雨任平生" in used and "从加班那晚说起" in used and "开头：见字如面。昨天你……" in used and "2026-11-19" in used
-    assert b.fingerprint == lt.brief(replace(src, past={}), {"growth": "成长正文", "parallel": None}).fingerprint, "指纹不算往期的信"
+    assert b.fingerprint == lt.brief(replace(src, past={}), {}).fingerprint, "指纹不算往期的信"
     assert "70（压力较大）" in blocks["用户的当下处境和状态"]
 
 
@@ -329,6 +351,48 @@ def test_life_timeline_juncture_cards_need_a_turn_or_an_outcome():
                                     "junctures", date(2026, 11, 20), reader)
     assert "[辞职去做交易]" in got.text and "每天跑步" not in got.text, "只有一个状态、没有结局和转折点的不算岔口"
     assert "之后又提起：1 次（2026-11-02）" in got.text and "（放弃）" in got.text and "想全职交易" in got.text
+
+
+def test_recent_days_and_recent_people_supply_grounded_slices():
+    from kristal.domain.graph.directory import PersonCard
+    from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel
+    from kristal.domain.memory.types.social_graph.clues import SocialClue
+    from kristal.domain.memory.types.social_graph.model import SocialGraphModel
+    from kristal.domain.models import ClueMode
+
+    lt = object.__new__(LifeTimelineModel)
+    lt.memory_type = "life_timeline"
+    day_recs = [
+        SimpleNamespace(
+            unit="day:2026-11-19",
+            content_template="正文",
+            data={
+                "period": "2026-11-19", "title": "加班调手表", "mood": "专注", "logline": "排查手表续航",
+                "beats": [{"text": "上午排查手表 50 分钟掉电 13%"}],
+                "moments": [{"text": "中午在工位和同事分热盒饭"}],
+            },
+        )
+    ]
+    lt_reader = SimpleNamespace(memories=lambda key, t, units: [r for r in day_recs if r.unit in units])
+    got_days = lt.interpretation_material(UserKey("demo", "u_alice"), ProfileSubject("p_me", frozenset({"me"}), True),
+                                          "recent_days", date(2026, 11, 20), lt_reader)
+    assert got_days is not None and "上午排查手表 50 分钟掉电 13%" in got_days.text and "中午在工位和同事分热盒饭" in got_days.text
+
+    sg = object.__new__(SocialGraphModel)
+    sg.memory_type = "social_graph"
+    clues = [
+        SocialClue("seg_1", "p_3", "demo", "u_alice", date(2026, 11, 19), 1000, ClueMode.DIRECT,
+                   "{{me}}与{{p_3}}核对合同条款", {"quotes": ["最多接受一小时"]}, 0.8, True, "lbl_1", 1000),
+    ]
+    sg_repo = SimpleNamespace(clues_of_user=lambda d, u: clues)
+    sg_reader = SimpleNamespace(
+        social_graph=lambda: sg_repo,
+        persons=lambda key, pids: {"p_3": PersonCard("p_3", "妮娜", relation_to_user="同事")},
+        memories=lambda key, t, units: [SimpleNamespace(data={"person_id": "p_3", "relation_to_user": "同事", "relation_status": "并肩攻坚"})],
+    )
+    got_people = sg.interpretation_material(UserKey("demo", "u_alice"), ProfileSubject("p_me", frozenset({"me"}), True),
+                                            "recent_people", date(2026, 11, 20), sg_reader)
+    assert got_people is not None and "{{p_3}}（同事 · 并肩攻坚，2026-11-19）" in got_people.text and "最多接受一小时" in got_people.text
 
 
 def _bump(svc, me, day, core):
