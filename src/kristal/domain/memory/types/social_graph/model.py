@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Literal, Sequence
 
 from pydantic import BaseModel, Field
@@ -23,7 +23,8 @@ from ....models import MemoryType, TieStrength
 from ....observation.model import SegmentChange
 from ....ports import Generator
 from ....writing_check import polish
-from ...base import (RRF, MemoryModel, MemoryQuery, MemoryReader, RecallQuery, RecallRoute, RecallScope)
+from ...base import (RRF, InterpretationMaterial, MemoryModel, MemoryQuery, MemoryReader, ProfileSubject,
+                     RecallQuery, RecallRoute, RecallScope)
 from ...model import BuildInput, Candidate, InputSegment, MemoryDraft, MemoryRecord, UserKey
 from .clues import (CLUE_RAW_BUDGET, CONSUMER, TIE_ORDER, SocialClue, person_of_unit, person_unit)
 from .prompts import EDIT_SOCIAL, PLAN, STAGES, write_spec
@@ -400,3 +401,57 @@ class SocialGraphModel(MemoryModel):
         if name and name != "某人":
             out["name"] = name
         return out
+
+    # ---------------- 给画像的第二层（解读）供料 ----------------
+    RECENT_PEOPLE_DAYS = 7    # 给来信看最近多少天内有互动的身边人【初值】
+    RECENT_PEOPLE_MAX = 6     # 给来信最多带几位近期互动的身边人【初值】
+
+    def interpretation_material(self, key: UserKey, subject: ProfileSubject, kind: str, as_of: date,
+                                reader: MemoryReader) -> InterpretationMaterial | None:
+        """给解读（如人生来信）提供最近几天与用户本人有真实互动的身边人及互动现场。"""
+        if not subject.is_user or kind != "recent_people":
+            return None
+        repo = reader.social_graph()
+        if repo is None:
+            return None
+        lo_day = as_of - timedelta(days=self.RECENT_PEOPLE_DAYS)
+        recent_clues = [c for c in repo.clues_of_user(key.account_domain, key.user_id)
+                        if lo_day <= c.local_day <= as_of]
+        if not recent_clues:
+            return None
+        by_pid: dict[str, list[SocialClue]] = {}
+        for c in recent_clues:
+            by_pid.setdefault(c.person_id, []).append(c)
+        ranked = sorted(
+            by_pid.items(),
+            key=lambda kv: (max(c.local_day for c in kv[1]), round(sum(c.weight for c in kv[1]), 3)),
+            reverse=True,
+        )[:self.RECENT_PEOPLE_MAX * 2]
+        cand_pids = [pid for pid, _ in ranked]
+        cards = reader.persons(key, cand_pids)
+        mems = {m.data.get("person_id"): m.data
+                for m in reader.memories(key, self.memory_type, [person_unit(p) for p in cand_pids])}
+        lines: list[str] = []
+        for pid, p_clues in ranked:
+            card = cards.get(pid)
+            if card is None or card.is_user or card.code != pid:
+                continue
+            mem = mems.get(pid) or {}
+            rel = mem.get("relation_to_user") or card.relation_to_user or "熟识的人"
+            status = mem.get("relation_status") or ""
+            latest = max(p_clues, key=lambda c: (c.local_day, c.weight, c.start_ms))
+            meta = f"{rel} · {status}" if status else rel
+            line = f"- {token(pid)}（{meta}，{latest.local_day.isoformat()}）：{latest.summary}"
+            if latest.quotes:
+                line += f"（原话：“{latest.quotes[0]}”）"
+            lines.append(line)
+            if len(lines) >= self.RECENT_PEOPLE_MAX:
+                break
+        if not lines:
+            return None
+        return InterpretationMaterial(
+            "recent_people",
+            "近期互动的身边人",
+            "\n".join(lines),
+            "最近几天在用户真实生活里出现或互动过的人物、关系与具体往来，写信时可自然融入，不必强行点名所有人",
+        )

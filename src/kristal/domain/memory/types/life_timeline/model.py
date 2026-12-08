@@ -288,10 +288,12 @@ class SemanticRoute(RecallRoute):
 
 ONGOING_MAX = 5          # 快照里“正在经历的事”最多几件【初值】
 MAJOR_IMPORTANCE = 0.7   # “重大事件清单”：重要程度不低于它的事件【初值】
-JUNCTURE_MIN_IMPORTANCE = 0.6   # 解读的候选岔口：重要程度不低于它的事件【初值】
+JUNCTURE_MIN_IMPORTANCE = 0.75  # 解读的候选岔口：重要程度不低于它的重大事件【初值】
 JUNCTURES_MAX = 5        # 候选岔口最多几个【初值】
 INTERPRET_EVENTS_MAX = 20   # 给解读的重大事件最多几件【初值】
 INTERPRET_VIEWS_MAX = 60    # 给解读的看法最多几条（最近的）【初值】
+RECENT_LOOKBACK_DAYS = 7    # 给来信看最近多少天内的活跃日叙事【初值】
+RECENT_ACTIVE_DAYS_MAX = 3  # 给来信最多带最近几个活跃日的生活切片【初值】
 
 
 def _with_profiles(reader: MemoryReader, key: UserKey, codes: Sequence[str],
@@ -516,12 +518,13 @@ class LifeTimelineModel(MemoryModel):
         "chapters": "用户的人生经历中的对应年、月叙事的标题和一句话，是用户这段时间中的人生经历",
         "events": "用户的人生事件: 从前到后按照重要度从高到低的顺序排列",
         "views": "用户曾经表达或流露出的看法与观点",
-        "junctures": "用户人生经历中重要的十字路口、人生分岔路口"
+        "junctures": "用户人生经历中重要的十字路口、人生分岔路口",
+        "recent_days": "用户最近几天的真实生活场景节点、情绪与小确幸瞬间，用来捕捉当下的具体生活细节与烟火气",
     }
 
     def interpretation_material(self, key: UserKey, subject: ProfileSubject, kind: str, as_of: date,
                                 reader: MemoryReader) -> InterpretationMaterial | None:
-        """人生叙事能给解读的四类材料（只给本人，只用 as_of 当天为止的）：章节目录、重大事件、他说过的看法、候选的岔口。"""
+        """人生叙事能给解读的五类材料（只给本人，只用 as_of 当天为止的）：章节目录、重大事件、他说过的看法、候选的岔口、近期生活切片。"""
         if not subject.is_user:
             return None
         if kind == "chapters":
@@ -532,9 +535,37 @@ class LifeTimelineModel(MemoryModel):
             title, lines = "用户曾经表达或流露出的看法与观点(按时间排列)", self._view_lines(key, as_of, reader)
         elif kind == "junctures":
             title, lines = "用户人生经历中重要的十字路口、人生分岔路口", self._juncture_cards(key, as_of, reader)
+        elif kind == "recent_days":
+            title, lines = "最近几天的真实生活现场与细节", self._recent_day_lines(key, as_of, reader)
         else:
             return None
         return InterpretationMaterial(kind, title, "\n".join(lines), self.INTERPRETATION_GUIDES[kind]) if lines else None
+
+    def _recent_day_lines(self, key: UserKey, as_of: date, reader: MemoryReader) -> list[str]:
+        units = [unit_of(LifeLevel.DAY, (as_of - timedelta(days=k)).isoformat())
+                 for k in range(RECENT_LOOKBACK_DAYS, -1, -1)]
+        recs = sorted((m for m in reader.memories(key, self.memory_type, units)
+                       if m.data.get("period", "9") <= as_of.isoformat()),
+                      key=lambda m: m.data.get("period", ""))[-RECENT_ACTIVE_DAYS_MAX:]
+        blocks = []
+        for m in recs:
+            d = m.data or {}
+            head = f"[{d.get('period', m.unit)}《{d.get('title', '')}》]"
+            if d.get("mood"):
+                head += f"（情绪：{d['mood']}）"
+            lines = [head]
+            if d.get("logline"):
+                lines.append(f"概述：{d['logline']}")
+            beats = [b.get("text", "").strip() for b in (d.get("beats") or [])[:6] if isinstance(b, dict) and b.get("text")]
+            moments = [x.get("text", "").strip() for x in (d.get("moments") or [])[:4] if isinstance(x, dict) and x.get("text")]
+            if beats:
+                lines += [f"- 场景：{t}" for t in beats]
+            elif m.content_template:
+                lines.append(m.content_template[:600])
+            if moments:
+                lines += [f"- 生活瞬间：{t}" for t in moments]
+            blocks.append("\n".join(lines))
+        return ["\n\n".join(blocks)] if blocks else []
 
     def _major_event_lines(self, key: UserKey, as_of: date, reader: MemoryReader) -> list[str]:
         rows = [(e, c) for e, c in self._events_until(key, as_of, reader)
@@ -576,7 +607,7 @@ class LifeTimelineModel(MemoryModel):
             xs = entries.get(e.event_id, [])
             turns = [x for x in xs if x.milestone]
             recalled = [x for x in xs if str(x.mode) == "recalled"]
-            if len(log) < 2 and not any(x.get("outcome") for x in log) and not turns:
+            if len(log) < 2 and not any(x.get("outcome") for x in log) and not (turns and recalled):
                 continue
             scored.append((importance(e.attention, c.get("impact")) + 0.05 * len(recalled), e, c, log, turns, recalled))
         scored.sort(key=lambda r: -r[0])

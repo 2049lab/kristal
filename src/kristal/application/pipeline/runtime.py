@@ -88,8 +88,16 @@ class PipelineRuntime:
         if self.social_graph is None or self.models.get("social_graph") is None:
             return
         from kristal.domain.memory.types.social_graph.clues import person_unit
-        self.social_graph.merge_person(d, u, src_id, dst_id)
+        dst = self.ctx.people.lookup(d, u, [dst_id]).get(dst_id)
         rev = self.segments.latest_revision(d, u)
+        if dst is not None and dst.person_type == "user":
+            # 误建的外部角色并回用户本人：删除其外部社交线索，只标脏旧单元让 T4 自动清掉旧卡片与向量
+            self.social_graph.delete_person(d, u, src_id)
+            src_unit = person_unit(src_id)
+            self.dirty.mark(d, u, "social_graph", {src_unit: rev})
+            self.submit_build(d, u, "social_graph", src_unit, Lane.BULK, trace, reason="regenerated")
+            return
+        self.social_graph.merge_person(d, u, src_id, dst_id)
         units = {person_unit(src_id): rev, person_unit(dst_id): rev}
         self.dirty.mark(d, u, "social_graph", units)
         for unit in units:
@@ -109,11 +117,13 @@ class PipelineRuntime:
         model = self.models.get("social_graph")
         if self.social_graph is None or model is None:
             return
-        humans = self.ctx.people.visible_humans(d, u)
-        target = next((p for p in humans if p.person_id == person_id), None)
-        if target is None or not target.all_names:
+        target = self.ctx.people.lookup(d, u, [person_id]).get(person_id)
+        if target is None or not target.visible or not target.all_names:
             return
-        if any(o.person_id != person_id and any(o.matches_name(n) or o.sounds_like(n) for n in target.all_names)
+        humans = self.ctx.people.visible_humans(d, u)
+        if any(o.person_id != target.person_id and (
+                any(o.matches_name(n) or o.sounds_like(n) for n in target.all_names)
+                or any(target.matches_name(n) or target.sounds_like(n) for n in o.all_names))
                for o in humans):
             delay = min(15.0, max(1.0, float(model.extract_delay)))
             self.submit_followup(TaskName.SOCIAL_TIDY, d, u, Lane.RT, trace, delay=delay)

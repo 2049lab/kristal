@@ -139,15 +139,18 @@ class ExtractSocialGraph(TaskHandler):
         me = people.ensure_me(d, u)
         all_codes = list(dict.fromkeys([ME, *[p.person_id for p in humans], *seg_codes]))
         cards = people.cards(d, u, all_codes)
-        # 给已知人物附上拼音提示，方便模型做同音错字对齐
+        # 给已知人物（含用户本人）附上拼音提示，方便模型做同音错字对齐并避免把本人当成外部角色
         by_id = {p.person_id: p for p in humans}
         for cid, card in list(cards.items()):
-            p = by_id.get(cid)
-            if p and p.name:
-                cards[cid] = replace(card, spoken=spoken_hint(p.name, [*p.aliases, *p.spoken_names]))
+            p = me if cid == ME else by_id.get(cid)
+            if p and p.all_names:
+                cards[cid] = replace(card, spoken=spoken_hint(p.name or (p.aliases[0] if p.aliases else None),
+                                                              [*p.aliases, *p.spoken_names]))
         codec = PersonCodec(all_codes, directory=cards)
 
         roster_lines = []
+        if me.all_names and cards.get(ME):
+            roster_lines.append(cards[ME].line(token(ME)))
         roster_items = []
         for p in humans:
             sh = codec.short(p.person_id)
@@ -194,6 +197,7 @@ class ExtractSocialGraph(TaskHandler):
             "roster_text": "\n".join(roster_lines),
             "known_peers_text": "\n".join(peer_lines),
             "roster_items": roster_items,
+            "me_names": list(me.all_names),
             "segments": seg_payload,
         }, trace=trace)
 
@@ -218,6 +222,12 @@ class ExtractSocialGraph(TaskHandler):
 
         for act in out["actors"]:
             target_short = act["target"]
+            cleaned_name = clean_call_name(act["name"])
+            if target_short == ME or (codec.long(target_short) == ME if target_short != "new" else False):
+                actor_by_key[act["key"]] = me
+                if cleaned_name:
+                    actor_by_name[cleaned_name] = me
+                continue
             matched: PersonRecord | None = None
             if target_short != "new":
                 long_id = codec.long(target_short)
@@ -228,7 +238,14 @@ class ExtractSocialGraph(TaskHandler):
             if matched is None:
                 matched = match_existing_person(act["name"], act["relation_to_user"], None, current_humans)
 
-            cleaned_name = clean_call_name(act["name"])
+            # 若未命中已有外部角色，且名字/读音指向已具名的用户本人 {{me}}，拦截误建并映射回本人
+            if matched is None and me.all_names and cleaned_name and (
+                    me.matches_name(cleaned_name) or me.sounds_like(cleaned_name)):
+                actor_by_key[act["key"]] = me
+                actor_by_name[cleaned_name] = me
+                step("3 本人跳过", f"候选角色 {cleaned_name} 与用户本人姓名/读音一致，归为本人跳过新建", candidate=act)
+                continue
+
             clean_id_desc = _plain_identity(act["identity"])
             if matched is not None:
                 person = people.upsert_memory_person(
@@ -271,7 +288,7 @@ class ExtractSocialGraph(TaskHandler):
                 return ""
             txt = raw
             for k_act, p_act in actor_by_key.items():
-                rep = "{{" + p_act.person_id + "}}"
+                rep = "{{" + (ME if p_act.person_type == "user" else p_act.person_id) + "}}"
                 txt = txt.replace("{{" + f"NEW_{k_act}" + "}}", rep).replace("{{" + k_act + "}}", rep)
             for sc, lid in codec._long.items():
                 txt = txt.replace("{{" + sc + "}}", "{{" + lid + "}}")
@@ -303,7 +320,7 @@ class ExtractSocialGraph(TaskHandler):
                         other_id = actor_by_key[other_raw].person_id
                     if not other_id and other_raw in actor_by_name:
                         other_id = actor_by_name[other_raw].person_id
-                    if other_id and other_id not in (ME, person.person_id):
+                    if other_id and other_id not in (ME, me.person_id, person.person_id):
                         desc = _decode_clue_text(pr["description"])
                         pk = tuple(sorted((person.person_id, other_id)))
                         if pk in batch_peer_edges:
