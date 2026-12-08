@@ -48,6 +48,12 @@ class LoCoMoHarness(BenchmarkHarness):
             kept_sess = all_sess[:max_sessions] if max_sessions is not None else all_sess
             kept_dia_ids = {t.get("dia_id") for _, _, turns in kept_sess for t in turns if t.get("dia_id")}
 
+            dia_map = {
+                t["dia_id"]: {"dia_id": t["dia_id"], "session": sk, "date_time": conv[f"{sk}_date_time"],
+                              "speaker": t["speaker"], "text": t["text"],
+                              **({"blip_caption": t["blip_caption"]} if t.get("blip_caption") else {})}
+                for sk, _, turns in kept_sess for t in turns if t.get("dia_id")
+            }
             q_items: list[QuestionItem] = []
             for q_idx, q in enumerate(item["qa"]):
                 cat = q.get("category")
@@ -61,6 +67,7 @@ class LoCoMoHarness(BenchmarkHarness):
                     category=CATEGORIES[cat],
                     question=str(q["question"]),
                     gold=str(q["answer"]),
+                    extra={"evidence": [dia_map.get(e, {"dia_id": e}) for e in ev]},
                 ))
             if max_questions is not None:
                 q_items = q_items[:max_questions]
