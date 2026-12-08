@@ -463,11 +463,13 @@ def test_profile_lifecycle_through_the_person_api(env):
     get = lambda pid: svc.persons.get(AS, pid)["person"]  # noqa: E731
     write(svc, recording("d10", 0, texts=talk("10 日")))
     queue.run_until_idle()
-    p = get("me")["profile"]
-    assert p["core"]["source"] == "inferred" and "林小雨" in p["core"]["value"] and "{{" not in p["core"]["value"], "对外是名字"
+    me_doc = get("me")
+    assert me_doc["name"] == "林小雨"
+    p = me_doc["profile"]
+    assert p["core"]["source"] == "inferred" and "你" in p["core"]["value"] and "{{" not in p["core"]["value"], "本人画像对外称你"
     assert "{{me}}" in p["core"]["value_template"], "代号版另给，调用方能跟着改名重新渲染"
     sign = p["signs"]["value"][0]
-    assert sign["day"] == "2026-11-10" and sign["kind"] == "choice" and "林小雨" in sign["what"] and "{{me}}" in sign["what_template"]
+    assert sign["day"] == "2026-11-10" and sign["kind"] == "choice" and "你" in sign["what"] and "{{me}}" in sign["what_template"]
     assert list(p) == ["situation", "disposition", "emotional_state", "stress_index", "pursuits", "core", "self_story",
                        "flaws", "tension", "relating", "arc", "life_timeline_experience", "life_timeline_ongoing", "signs", "_meta"]
     assert (sign["source"], sign["unit"]) == ("life_timeline", "day:2026-11-10"), "信号带来路：哪种记忆的哪个单元"

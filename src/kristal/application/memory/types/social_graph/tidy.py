@@ -35,7 +35,8 @@ class TidySocialGraph(TaskHandler):
             return None
         d, u = task.args["account_domain"], task.args["user_id"]
         st = repo.state(d, u)
-        latest_p = max((p.updated_at for p in self.rt.ctx.people.visible_humans(d, u)), default="")
+        me = self.rt.ctx.people.ensure_me(d, u)
+        latest_p = max([me.updated_at, *(p.updated_at for p in self.rt.ctx.people.visible_humans(d, u))], default="")
         return f"{st.tidied_ms}:{repo.count_clues_since(d, u, st.tidied_ms)}:{latest_p}"
 
     def run(self, task: Task) -> None:
@@ -45,15 +46,24 @@ class TidySocialGraph(TaskHandler):
         if model is None or repo is None:
             return
         people = rt.ctx.people
+        me = people.ensure_me(d, u)
         all_humans = people.visible_humans(d, u)
         now_ms = int(rt.clock.now().timestamp() * 1000)
         batch_id = f"sgt_{uuid.uuid4().hex[:12]}"
-        if len(all_humans) < 2:
+
+        me_colliding_ids = {
+            p.person_id for p in all_humans
+            if me.all_names and p.source != "user" and p.all_names and (
+                any(p.matches_name(n) or p.sounds_like(n) for n in me.all_names)
+                or any(me.matches_name(n) or me.sounds_like(n) for n in p.all_names)
+            )
+        }
+        if len(all_humans) < 2 and not me_colliding_ids:
             repo.mark_tidied(d, u, batch_id, now_ms)
             return
 
-        # 优先把存在重名/同音碰撞的角色对放进候选集，避免未带 last_seen_ms 的声纹补标节点在超 40 人时被截断
-        colliding: set[str] = set()
+        # 优先把存在重名/同音碰撞（含与用户本人碰撞）的角色对放进候选集，避免超 40 人时被截断
+        colliding: set[str] = set(me_colliding_ids)
         for i, a in enumerate(all_humans):
             if not a.all_names:
                 continue
@@ -67,9 +77,11 @@ class TidySocialGraph(TaskHandler):
         pids = [p.person_id for p in humans]
         sample_counts = people.sample_counts_of(d, u, pids)
         clue_segs: dict[str, set[str]] = {pid: set() for pid in pids}
+        clues_by_pid: dict[str, list] = {pid: [] for pid in pids}
         for c in repo.clues_of(d, u, pids):
             if c.person_id in clue_segs:
                 clue_segs[c.person_id].add(c.segment_id)
+                clues_by_pid[c.person_id].append(c)
         person_segs = people.segment_sets_of(d, u, pids)
         active_segs = {pid: clue_segs[pid] | person_segs[pid] for pid in pids}
         shell_ids = {
@@ -86,7 +98,7 @@ class TidySocialGraph(TaskHandler):
         codec = PersonCodec(codes, directory=cards)
         mems = {m.unit: m for m in rt.memories.of_units(d, u, MT, [person_unit(pid) for pid in pids])}
         candidates = []
-        by_short = {}
+        by_short = {ME: me}
         for p in humans:
             sh = codec.short(p.person_id)
             by_short[sh] = p
@@ -98,6 +110,11 @@ class TidySocialGraph(TaskHandler):
                 for o in humans
                 if o.person_id != p.person_id and (active_segs[p.person_id] & active_segs[o.person_id])
             ]
+            raw_clue = ""
+            if p.person_id in colliding and clues_by_pid[p.person_id]:
+                c0 = clues_by_pid[p.person_id][-1]
+                q_part = f"（原话：{' / '.join(c0.quotes[:2])}）" if c0.quotes else ""
+                raw_clue = codec.encode((c0.summary[:120] + q_part)[:200])
             candidates.append({
                 "short": sh,
                 "tok": token(sh),
@@ -106,20 +123,32 @@ class TidySocialGraph(TaskHandler):
                 "aliases": [*p.aliases, *p.spoken_names],
                 "relation": p.relation_to_user or "",
                 "summary": codec.encode(m.content_template[:200]) if m else (p.description or ""),
+                "raw_clue": raw_clue,
                 "samples": sample_counts[p.person_id],
                 "clue_count": len(clue_segs[p.person_id]),
                 "sample_shell": p.person_id in shell_ids,
                 "co_peers": co_peers,
             })
 
-        out = rt.generator.run(TIDY, {"candidates": candidates}, trace=task.trace)
+        me_payload = None
+        if me.all_names:
+            today = rt.clock.now().date()
+            me_prof = people.profiles(d, u, [ME], today, dims=("situation",)).get(ME) or {}
+            me_sum = codec.encode(str(me_prof.get("situation") or me.description or "")[:200])
+            me_payload = {
+                "name": me.name or "",
+                "aliases": [*me.aliases, *me.spoken_names],
+                "summary": me_sum,
+            }
+
+        out = rt.generator.run(TIDY, {"candidates": candidates, "me": me_payload}, trace=task.trace)
         merged_count = 0
         for item in out["merges"]:
             src = by_short.get(item["drop"])
             dst = by_short.get(item["into"])
-            if src is None or dst is None:
+            if src is None or dst is None or src.person_type == "user":
                 continue
-            if src.source == "user" and src.person_id not in shell_ids:
+            if src.source == "user" and (dst.person_type == "user" or src.person_id not in shell_ids):
                 continue
             try:
                 people.merge(d, u, src, dst, task.trace, by_service=True)
