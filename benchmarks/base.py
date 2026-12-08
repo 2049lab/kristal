@@ -165,7 +165,7 @@ def render_context_package(pkg: Mapping[str, Any], user_profile: Mapping[str, An
         p = user_profile.get("person") or user_profile
         prof_parts = []
         if p.get("name"):
-            prof_parts.append(f"Primary User Name: {p['name']}")
+            prof_parts.append(f"Primary User Name: {p['name']} (Note: '你' / '我' in Chinese narratives refers to {p['name']})")
         if p.get("description"):
             prof_parts.append(f"Bio: {p['description']}")
         if p.get("profile"):
@@ -447,8 +447,48 @@ class BenchmarkHarness(ABC):
         )
         return k
 
+    def export_wrong_cases(self, case: EvalCase, rows: Sequence[Mapping[str, Any]], case_dir: Path) -> None:
+        """为当前 case 生成逐道错题独立 .jsonl 文件（wrong_cases/），便于逐题排查召回与推理问题。"""
+        wdir = case_dir / "wrong_cases"
+        shutil.rmtree(wdir, ignore_errors=True)
+        wdir.mkdir(parents=True, exist_ok=True)
+        wrong = [r for r in rows if not r.get("correct")]
+        for idx, w in enumerate(wrong, 1):
+            pkg = w.get("context_package") or {}
+            lines_out = [
+                {
+                    "record_type": "1_overview",
+                    "index": idx,
+                    "case_id": w["case_id"],
+                    "qid": w["qid"],
+                    "category": w["category"],
+                    "question": w["question"],
+                    "gold_answer": w["gold"],
+                    "kristal_prediction": w["prediction"],
+                    "f1": w["f1"],
+                    "dataset_evidence": w.get("evidence"),
+                },
+                {"record_type": "2_answer_cot_reasoning", "answer_reasoning": w.get("answer_reasoning", "")},
+                *[
+                    {
+                        "record_type": f"3_recalled_{sec['memory_type']}",
+                        "memory_type": sec["memory_type"],
+                        "memories": sec.get("memories", []),
+                    }
+                    for sec in (pkg.get("sections") or [])
+                ],
+                {"record_type": "4_fusion_probe", "fusion": pkg.get("fusion")},
+                {"record_type": "5_conflict_segments_used", "conflict_segments": pkg.get("conflict_segments", [])},
+                {"record_type": "6_exact_prompt_context_text", "context_text": w.get("context_text", "")},
+            ]
+            fname = f"{idx:02d}_{w['qid']}_{w['category']}.jsonl"
+            (wdir / fname).write_text(
+                "\n".join(json.dumps(x, ensure_ascii=False) for x in lines_out) + "\n", encoding="utf-8"
+            )
+
     def run(self, *, preset_name: str = "full", config_path: str | None = "local/kristal_eval.toml",
-            out_dir: Path | None = None, max_cases: int | None = None, max_sessions: int | None = None,
+            out_dir: Path | None = None, case_id: str | None = None,
+            max_cases: int | None = None, max_sessions: int | None = None,
             max_questions: int | None = None, workers: int = 2, skip_ingest: bool = False,
             cleanup_remote: bool = False, keep_sqlite: bool = False, mock: bool = False) -> dict[str, Any]:
         preset = PRESETS[preset_name]
@@ -474,7 +514,12 @@ class BenchmarkHarness(ABC):
                     row = json.loads(line)
                     done_qids[row["qid"]] = row
 
-        cases = self.load_cases(max_cases=max_cases, max_sessions=max_sessions, max_questions=max_questions)
+        cases = self.load_cases(max_cases=None if case_id else max_cases,
+                                max_sessions=max_sessions, max_questions=max_questions)
+        if case_id:
+            cases = [c for c in cases if c.case_id == case_id]
+            if not cases:
+                raise ValueError(f"未找到指定 case_id={case_id}")
         k = self.open_kristal(run_dir, preset, config_path, mock=mock)
         meter = CallMeter()
         meter.attach(k)
@@ -527,6 +572,7 @@ class BenchmarkHarness(ABC):
                         "category": q.category,
                         "question": q.question,
                         "gold": q.gold,
+                        "evidence": q.extra.get("evidence"),
                         "prediction": pred,
                         "answer_reasoning": reasoning,
                         "correct": bool(ok),
@@ -560,6 +606,19 @@ class BenchmarkHarness(ABC):
                                 print(f"[{self.suite_name}] progress {done_n}/{total_n} | running_acc={cur_acc}%",
                                       flush=True)
                     total_eval_wall_s += time.time() - t_ev0
+
+                case_rows = [r for r in all_rows if r["case_id"] == case.case_id]
+                case_dir = run_dir if len(cases) == 1 and run_dir.name == case.case_id else (run_dir / case.case_id)
+                case_dir.mkdir(parents=True, exist_ok=True)
+                if case_dir != run_dir:
+                    (case_dir / "predictions.jsonl").write_text(
+                        "\n".join(json.dumps(r, ensure_ascii=False) for r in case_rows) + "\n", encoding="utf-8"
+                    )
+                    save(case_dir / "report.json", {
+                        "suite": self.suite_name, "case_id": case.case_id, "preset": preset_name,
+                        "summary": summarize_eval_rows(case_rows),
+                    })
+                self.export_wrong_cases(case, case_rows, case_dir)
 
                 if cleanup_remote and not skip_ingest:
                     k.delete_user(case.user_id)
@@ -623,6 +682,7 @@ def standard_cli(harness: BenchmarkHarness, default_preset: str = "full") -> Non
     ap.add_argument("--preset", default=default_preset, choices=sorted(PRESETS))
     ap.add_argument("--config", default="local/kristal_eval.toml")
     ap.add_argument("--out-dir", default="")
+    ap.add_argument("--case-id", default="", help="只运行指定的单个 case（如 conv_1）")
     ap.add_argument("--max-cases", type=int, default=None)
     ap.add_argument("--max-sessions", type=int, default=None)
     ap.add_argument("--max-questions", type=int, default=None)
@@ -636,6 +696,7 @@ def standard_cli(harness: BenchmarkHarness, default_preset: str = "full") -> Non
         preset_name=args.preset,
         config_path=args.config,
         out_dir=Path(args.out_dir) if args.out_dir else None,
+        case_id=args.case_id or None,
         max_cases=args.max_cases,
         max_sessions=args.max_sessions,
         max_questions=args.max_questions,

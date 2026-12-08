@@ -470,6 +470,21 @@ def test_cross_channel_global_competition_bilingual_dedup_and_guardrail():
     assert split_stats["same_segment_conflicts"] == 1
     assert split_stats["conflict_segment_ids"] == ["seg_same"]
 
+    # 验证英文月份与数字前导零归一化：'July 12, 2023' 与 '2023-07-12' 同构，不误触发数字护栏或同段冲突
+    r_date_a = _ns_rec("m_da", "mem0", [
+        {"text": "Melanie adopted a dog on July 12, 2023.", "score": 0.94, "segments": ["seg_d1"]},
+    ])
+    r_date_b = _ns_rec("m_db", "hindsight", [
+        {"text": "Melanie adopted a dog on 2023-07-12.", "score": 0.91, "segments": ["seg_d1"]},
+    ])
+    _, _, date_stats = fuse_external_sections(
+        [("mem0", [r_date_a], True), ("hindsight", [r_date_b], True)],
+        {"m_da": 0.94, "m_db": 0.91}, dedup=True, max_hits=5,
+        embed_fn=lambda ts: [[1.0, 0.0] for _ in ts],
+    )
+    assert date_stats["same_segment_conflicts"] == 0
+    assert date_stats["lexical_merged"] + date_stats["semantic_merged"] == 1
+
     # 同时验证端到端通过 ContextRecipe 开启 dedup + max_hits 时 ContextPackage 返回 fusion 探针字段
     from kristal.api.memory.context import ContextQueryRequest
     clock = ManualClock(START + timedelta(hours=1))

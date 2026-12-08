@@ -45,10 +45,27 @@ def clean_fact_text(text: str) -> str:
     return s.strip()
 
 
+_MONTH_MAP = {
+    "january": "1", "jan": "1", "february": "2", "feb": "2", "march": "3", "mar": "3",
+    "april": "4", "apr": "4", "may": "5", "june": "6", "jun": "6",
+    "july": "7", "jul": "7", "august": "8", "aug": "8", "september": "9", "sep": "9", "sept": "9",
+    "october": "10", "oct": "10", "november": "11", "nov": "11", "december": "12", "dec": "12",
+}
+_MONTH_RE = re.compile(r"\b(" + "|".join(_MONTH_MAP) + r")\b", re.IGNORECASE)
+
+
+def _norm_num(raw: str) -> str:
+    if "." in raw:
+        head, tail = raw.split(".", 1)
+        return f"{int(head)}.{tail.rstrip('0') or '0'}"
+    return str(int(raw))
+
+
 def extract_numbers(text: str) -> set[str]:
-    """提取去千分位后的数字串集合（如 '$4,500' -> '4500'）。"""
-    normalized = re.sub(r"(?<=\d),(?=\d{3}\b)", "", clean_fact_text(text))
-    return set(_NUMBER.findall(normalized))
+    """提取去千分位、英文月份转数字且去掉前导零后的数字集合（使 'July 12, 2023' 与 '2023-07-12' 同构为 {'7','12','2023'}）。"""
+    s = re.sub(r"(?<=\d),(?=\d{3}\b)", "", clean_fact_text(text))
+    s = _MONTH_RE.sub(lambda m: f" {_MONTH_MAP[m.group(1).lower()]} ", s)
+    return {_norm_num(n) for n in _NUMBER.findall(s)}
 
 
 def has_negation(text: str) -> bool:
