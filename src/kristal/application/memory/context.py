@@ -82,8 +82,8 @@ class ContextAppService:
             )
             step("4.5 跨渠道融合",
                  f"跨渠道融合：原始 {fusion_stats['raw_hits']} 条 → 字面合并 {fusion_stats['lexical_merged']} 条、"
-                 f"语义合并 {fusion_stats['semantic_merged']} 条、护栏保护 {fusion_stats['guardrail_kept']} 次 "
-                 f"→ 最终保留 {fusion_stats['selected_hits']} 条",
+                 f"语义合并 {fusion_stats['semantic_merged']} 条、护栏保护 {fusion_stats['guardrail_kept']} 次"
+                 f"（同段冲突 {fusion_stats['same_segment_conflicts']} 次）→ 最终保留 {fusion_stats['selected_hits']} 条",
                  fusion=fusion_stats)
         step("4 挑选", "每种类型挑出的记忆：" + "，".join(f"{t} {len(m)} 条" for t, m, _ in picked),
              picked=[{"memory_type": t, "complete": c, "memories": [{"memory_id": m.memory_id, "unit": m.unit,
@@ -93,7 +93,8 @@ class ContextAppService:
         withheld = self.read.withheld(scope, held_all, SOURCE, recipe=recipe.name,
                                       memory_types=[c.model.memory_type for c in recipe.types],
                                       include_segments=recipe.include_segments)
-        out = self._package(scope, recipe.name, picked, used, recipe.include_segments, scores, fusion=fusion_stats)
+        out = self._package(scope, recipe.name, picked, used, recipe.include_segments, scores,
+                            fusion=fusion_stats, conflict_segments=recipe.conflict_segments)
         self.read.audit(scope, "context.query", used, withheld)
         step("5 完成", f"返回 {len(used)} 条记忆，{len(held_all)} 条需要确认（withheld {len(withheld)} 组），"
              f"{'精排过' if scores is not None else '没有精排'}，耗时 {(time.perf_counter() - t0) * 1000:.0f}ms",
@@ -185,7 +186,8 @@ class ContextAppService:
     def _package(self, scope: ReadScope, recipe: str, picked: list[tuple[str, list[MemoryRecord], bool]],
                  used: list[MemoryRecord], include_segments: bool,
                  scores: dict[str, float] | None = None,
-                 fusion: dict[str, Any] | None = None) -> dict[str, Any]:
+                 fusion: dict[str, Any] | None = None,
+                 conflict_segments: bool = False) -> dict[str, Any]:
         """ContextPackage：来源 Segment 整个包只取一次（include_segments 时取完整的，sources 也用它）。"""
         segs = self.read.load_segments(scope, used, include_segments, None if include_segments else MAX_SOURCES)
         out: dict[str, Any] = {"recipe": recipe, "generated_at": now_iso(), "sections": [
@@ -193,6 +195,13 @@ class ContextAppService:
             for t, mems, complete in picked]}
         if include_segments:
             out["segments"] = self.read.segments_out(scope, used, segs)
+        if conflict_segments and fusion and fusion.get("conflict_segment_ids") and scope.rt is not None:
+            c_ids = list(fusion["conflict_segment_ids"])
+            c_segs = {s.segment_id: s for s in scope.rt.segments.get_many(
+                scope.key.account_domain, scope.key.user_id, c_ids, light=False)}
+            rendered_conflicts = self.read.segments_out(scope, (), c_segs)
+            if rendered_conflicts:
+                out["conflict_segments"] = rendered_conflicts
         if fusion is not None:
             out["fusion"] = fusion
         return out

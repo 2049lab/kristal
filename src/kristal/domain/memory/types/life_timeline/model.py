@@ -274,6 +274,8 @@ class SemanticRoute(RecallRoute):
         if not text:
             return []
         levels = list(q.params.get("levels") or ["day"])
+        if q.params.get("planned") and "event" not in levels:
+            levels.append("event")
         hits = store.semantic(q.key, q.memory_type, text, scope.label_ids, levels, q.limit * SEMANTIC_FANOUT,
                               q.time_lo, q.time_hi)
         best: dict[str, Any] = {}

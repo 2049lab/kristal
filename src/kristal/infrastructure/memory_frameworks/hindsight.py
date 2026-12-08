@@ -19,6 +19,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from kristal.domain import timeutil
 from kristal.domain.memory.external import ExternalChange, ExternalHit, ExternalMemoryModel, Ledger
 from kristal.infrastructure.telemetry.logs import step
 
@@ -126,10 +127,14 @@ class HindsightModel(ExternalMemoryModel):
             doc_id = f"seg_{seg}"
             refs = [c.ref for c in cs]
             created = cs[0].new.at.isoformat()
+            day = f"{timeutil.local(cs[0].new.at, cs[0].new.utc_offset):%Y-%m-%d (%A)}"
+            default_ctx = (f"Conversation recorded on {day}. Resolve relative dates strictly against {day}; "
+                           f"distinguish past reminiscences or old photos from newly occurring events; "
+                           f"write facts in the exact same language as the input.")
             item = {
                 "content": "\n".join(lines),
                 "timestamp": created,
-                "context": o.context_label or "conversation",
+                "context": o.context_label or default_ctx,
                 "document_id": doc_id,
                 "metadata": {
                     "kristal_refs": json.dumps(refs, ensure_ascii=False),

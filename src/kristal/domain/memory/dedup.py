@@ -129,9 +129,11 @@ def fuse_external_sections(
             for h_idx, h in enumerate(m.data["hits"]):
                 txt = str(h.get("text") or "")
                 ext_count += 1
+                h_copy = dict(h)
+                h_copy.setdefault("corroborated_by", [mtype])
                 items.append(_FlatItem(
                     type_idx=t_idx, memory_type=mtype, memory_id=m.memory_id, hit_idx=h_idx,
-                    hit=dict(h), score=float(h.get("score") or 0.0),
+                    hit=h_copy, score=float(h.get("score") or 0.0),
                     shingles=bilingual_shingles(txt), numbers=extract_numbers(txt), negated=has_negation(txt),
                 ))
         if ext_count or any(m.level == "namespace" for m in mems):
@@ -140,6 +142,7 @@ def fuse_external_sections(
     if not items:
         stats = {
             "raw_hits": 0, "lexical_merged": 0, "semantic_merged": 0, "guardrail_kept": 0,
+            "same_segment_conflicts": 0, "conflict_segment_ids": [],
             "selected_hits": 0, "by_type": {}, "merged_pairs": [],
         }
         all_used = [m for _, ms, _ in picked for m in ms]
@@ -151,7 +154,27 @@ def fuse_external_sections(
     lexical_merged = 0
     semantic_merged = 0
     guardrail_kept = 0
+    same_segment_conflicts = 0
+    conflict_seg_set: list[str] = []
     merged_pairs: list[dict[str, Any]] = []
+
+    def _record_conflict_if_same_seg(cand: _FlatItem, keep: _FlatItem) -> None:
+        nonlocal same_segment_conflicts
+        shared = [s for s in (cand.hit.get("segments") or []) if s in set(keep.hit.get("segments") or [])]
+        if not shared:
+            return
+        same_segment_conflicts += 1
+        for s in shared:
+            if s not in conflict_seg_set:
+                conflict_seg_set.append(s)
+        cand.hit["conflict_segments"] = list(dict.fromkeys([*(cand.hit.get("conflict_segments") or []), *shared]))
+        keep.hit["conflict_segments"] = list(dict.fromkeys([*(keep.hit.get("conflict_segments") or []), *shared]))
+
+    def _merge_into(keep: _FlatItem, cand: _FlatItem) -> None:
+        keep.hit["segments"] = list(dict.fromkeys([*(keep.hit.get("segments") or []),
+                                                   *(cand.hit.get("segments") or [])]))
+        keep.hit["corroborated_by"] = list(dict.fromkeys([*(keep.hit.get("corroborated_by") or [keep.memory_type]),
+                                                          *(cand.hit.get("corroborated_by") or [cand.memory_type])]))
 
     if dedup and len(ranked) > 1:
         # 第一级：中英混合 Shingling 包含率去重
@@ -163,6 +186,7 @@ def fuse_external_sections(
                 if cov >= lexical_threshold:
                     if _guardrail_blocks(cand.numbers, cand.negated, keep.numbers, keep.negated):
                         guardrail_kept += 1
+                        _record_conflict_if_same_seg(cand, keep)
                         continue
                     merged_into = keep
                     lexical_merged += 1
@@ -173,9 +197,7 @@ def fuse_external_sections(
                     })
                     break
             if merged_into is not None:
-                segs = list(dict.fromkeys([*(merged_into.hit.get("segments") or []),
-                                           *(cand.hit.get("segments") or [])]))
-                merged_into.hit["segments"] = segs
+                _merge_into(merged_into, cand)
             else:
                 stage1.append(cand)
 
@@ -192,6 +214,7 @@ def fuse_external_sections(
                     if sim >= semantic_threshold:
                         if _guardrail_blocks(cand.numbers, cand.negated, keep.numbers, keep.negated):
                             guardrail_kept += 1
+                            _record_conflict_if_same_seg(cand, keep)
                             continue
                         merged_into = keep
                         semantic_merged += 1
@@ -202,9 +225,7 @@ def fuse_external_sections(
                         })
                         break
                 if merged_into is not None:
-                    segs = list(dict.fromkeys([*(merged_into.hit.get("segments") or []),
-                                               *(cand.hit.get("segments") or [])]))
-                    merged_into.hit["segments"] = segs
+                    _merge_into(merged_into, cand)
                 else:
                     survivors.append(cand)
                     survivor_vecs.append(c_vec)
@@ -251,11 +272,20 @@ def fuse_external_sections(
         new_picked.append((mtype, updated_mems, complete))
         new_used.extend(updated_mems)
 
+    # 仅保留入选条目中实际携带的同段冲突段 ID
+    selected_conflicts: list[str] = []
+    for it in selected:
+        for s in it.hit.get("conflict_segments") or ():
+            if s not in selected_conflicts:
+                selected_conflicts.append(s)
+
     stats = {
         "raw_hits": len(items),
         "lexical_merged": lexical_merged,
         "semantic_merged": semantic_merged,
         "guardrail_kept": guardrail_kept,
+        "same_segment_conflicts": same_segment_conflicts,
+        "conflict_segment_ids": selected_conflicts[:5],
         "selected_hits": len(selected),
         "by_type": {t: {"before": before_by_type.get(t, 0), "after": after_by_type.get(t, 0)}
                     for t in before_by_type},
