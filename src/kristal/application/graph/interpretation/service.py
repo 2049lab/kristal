@@ -89,7 +89,7 @@ class PersonInterpretations:
         results: dict[str, tuple[str, PieceState | None]] = {}
         failed: list[str] = []
         for level in levels(pieces):
-            # 后一层（来信）看的“这一轮的成长、平行时空”：这一轮写出了就用新的，没写出就用最近一次有内容的
+            # 若以后有声明了 after 依赖的解读项，可读取前一层本轮或往期的结果；内置三项已完全解耦，单层并行执行
             done = {k: (st.value if kind == "new" and st else (last[k].value if last.get(k) else None))
                     for k, (kind, st) in results.items()}
             futs = {x: _POOL.submit(carry(self._one), x, src, done, last.get(x.key), p, now, trace) for x in level}

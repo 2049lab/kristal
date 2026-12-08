@@ -1,8 +1,9 @@
 # PROMPT_FLAG: 1（画像提示词文件）
 """人生来信：凭对你的理解写给你的一封信，心里话和建议，像一篇好作文：引用、借古喻今、举例。
 
-取材：第一层的当前画像（处境、情绪与压力、压力指数、正在经历的事、追求、张力、弱点、内核、弧光、自我剖析）、MBTI（只用来决定
-怎么跟你说话）、这一轮的成长与变化和平行时空、最近几封信的大纲、引文和开头（不重复）。第一层出了新的一版就写一封，每天至多一封。
+取材：最近几天的真实生活现场与小确幸瞬间、近期互动的身边人、第一层的精简底色画像（当下处境、情绪与压力、压力指数、
+正在经历的事；人物内核、张力、弱点）、MBTI（只用来决定怎么跟你说话）、最近几封信的大纲、引文和开头（不重复）。
+与成长变化、平行时空完全解耦独立运行，第一层出了新的一版就写一封，每天至多一封。
 """
 
 from __future__ import annotations
@@ -15,8 +16,7 @@ from .base import Brief, InterpretationPiece, Sources
 from .voice import spec
 
 NOW = ("situation", "emotional_state", "stress_index", "life_timeline_ongoing")
-INNER = ("pursuits", "tension", "flaws")
-SELF = ("core", "arc", "self_story")
+SELF = ("core", "tension", "flaws")
 PAST_LETTERS = 14         # 不重复最近几封信的大纲、引文和开头【初值】
 OPENING_CHARS = 60
 
@@ -38,7 +38,7 @@ METHOD = """
 [书写规范]
 0. 重点: 深度洞察和理解用户, 以他身上的核心矛盾点和性格底色+当下的处境和人生经历作为抓手来推演并进行思想实验; 核心矛盾点和性格底色不要紧扣鸡毛蒜皮的事件细节 要透过现象看本质, 事件只作为证据和论点支撑 不用详细复述;
 1. 根据用户的当下处境和心态确定叙事基调和情绪基调, 理解用户的当下处境、不管是矛盾焦虑、顺境逆境等情绪, 根据他当前的情绪确定他的需求并定下叙事基调(用户在脆弱、顺利、遇到苦难和成功时的表现和需求都不一样); 
-2. 结合他的当下处境和过去经历进行叙事, 结合当下处境的作用时给用户一种陪伴感和注视感: 即你知道我的过去 并在关注我现在的生活; 结合过去经历进行叙事时不要过度发散, 需要较为克制, 例如你不需要把用户的过去所有人生经历进行强行串联和罗列, 用户的过去人生经历是你的素材库, 根据你的内容表达和情感表达诉求按需使用即可, 不要进行漫无目的的总体叙事
+2. 结合他的最近几天的真实生活现场、身边人互动与当下处境进行叙事, 优先从输入里[最近几天的真实生活现场与细节]或[近期互动的身边人]中的一两个具体生活细节或真实瞬间切入, 给用户一种真实的陪伴感和在场感: 即我真的看见了你这几天的具体生活, 而不是对着抽象的性格标签空谈道理; 结合过去经历进行叙事时不要过度发散, 需要较为克制, 按需使用即可, 不要进行漫无目的的总体叙事
 3. 繁杂的内容会消磨用户的阅读耐心, 因此控制书写节奏和字数(字数尽量控制在2000字以内)
 4. 语言风格：克制、笃定、具体、温暖; 保持此基调风格外, 可以根据用户的画像和性格和喜好、当下的处境和需求 适当调整输出风格, 比如引用他关注和喜欢的名人名言、输出风格更正式、活泼、安慰感更重...
 5. 你将看到之前生成的[人生来信]的构思大纲、文学作品引用和开头, 内容和文学作品引用都避免重复书写, 开头也不要沿用之前用过的开头方式, 如果排除掉之前的已选项后 剩余内容和素材不足于支撑起一篇新的人生来信内容时 输出空串即可, 这里主要是为了保证丰富度和多样性
@@ -96,20 +96,18 @@ class Letter(InterpretationPiece):
     key = "letter"
     label = "人生来信"
     stage = "person.interpret.letter"
-    after = ("growth", "parallel")
 
     def brief(self, src: Sources, done: Mapping[str, str | None]) -> Brief | None:
-        cur = src.profile(NOW + INNER + SELF + ("mbti",))
+        cur = src.profile(NOW + SELF + ("mbti",))
         if not cur.get("core") or not cur.get("situation"):
             return None
         used = layout.past_block(src.history(self.key, PAST_LETTERS), OPENING_CHARS, ("引文", "note"), ("大纲", "outline"))
         blocks = [
+            ["最近几天的真实生活现场与瞬间", layout.materials_block(src.material("recent_days"))],
+            ["近期互动的身边人", layout.materials_block(src.material("recent_people"))],
             ["用户的当下处境和状态", layout.profile_block(cur, NOW)],
-            ["用户的追求、内心矛盾和弱点", layout.profile_block(cur, INNER)],
-            ["用户的内核和变化", layout.profile_block(cur, SELF)],
+            ["用户的内核、矛盾与盲区", layout.profile_block(cur, SELF)],
             ["MBTI(帮助你理解用户)", layout.mbti_brief(cur.get("mbti"))],
-            ["用户的成长和变化", done.get("growth") or ""],
-            ["平行时空-思想实验", done.get("parallel") or ""],
             ["最近几封信的大纲、引文和开头(内容、引文都不要重复，开头换一种方式)", used],
         ]
         # 指纹不算往期的信：刚写完的这封会进“往期”，算进去的话同一份画像会一封接一封地重写
