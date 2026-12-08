@@ -193,7 +193,7 @@ class AttributionRecord:
         return where_key(self.item_id, self.locator, self.role)
 
 
-SELF_THIRD = "你"   # 旁观者视角的记忆（人生叙事、事件、人生快照）里，用户本人没有名字时的称呼（concepts §6.6）
+SELF_THIRD = "你"   # 旁观者视角的记忆（人生叙事、事件、人生快照）里对用户本人的统一称呼（concepts §6.6）
 
 
 def render(template: str | None, lookup: Callable[[str], "PersonRecord | None"],
@@ -201,14 +201,14 @@ def render(template: str | None, lookup: Callable[[str], "PersonRecord | None"],
     """把 `{{p_3}}` 换成人物当前的名字；身份未确认、已删除或没有名字的，用这份内容自己给的称呼（aliases，
     如人生叙事里“那位刚辞职的老同学”），没有称呼时换成“某人”。
     用户本人默认显示成“我”（段、原文这类第一人称的记录）；third_person（旁观者的第三人称：人生叙事、事件、人生快照）时
-    显示成本人的名字，没有名字时显示成“你”（concepts §6.6）。"""
+    统一显示成“你”（本人的名字只用于认人与资料展示，concepts §6.6）。"""
     if template is None:
         return None
 
     def sub(m: re.Match) -> str:
         p = lookup(m.group(1))
         if p is not None and not p.deleted and p.person_type == "user":
-            return (p.name or SELF_THIRD) if third_person else "我"
+            return SELF_THIRD if third_person else "我"
         if p is None or p.deleted or not p.name or not p.confirmed:
             if m.group(1) == "me":
                 return SELF_THIRD if third_person else "我"
@@ -223,9 +223,11 @@ def template_ids(template: str | None) -> list[str]:
 
 
 def to_template(text: str, persons: list[PersonRecord]) -> str:
-    """把正文里出现的已知人名换成代号。名字长的先换，避免“张三丰”被“张三”截断。"""
-    names = sorted(((n, p.person_id) for p in persons if not p.deleted and p.person_type != "user"
-                    for n in [p.name, *p.aliases] if n), key=lambda x: -len(x[0]))
+    """把正文里出现的已知人名换成代号（用户本人换成 {{me}}）。名字长的先换，避免“张三丰”被“张三”截断。"""
+    names = sorted(((n, "me" if p.person_type == "user" else p.person_id)
+                    for p in persons if not p.deleted
+                    for n in [p.name, *p.aliases] if n and (p.person_type != "user" or len(n) >= 2)),
+                   key=lambda x: -len(x[0]))
     for n, pid in names:
         text = text.replace(n, "{{" + pid + "}}")
     return text

@@ -629,12 +629,13 @@ class PersonService:
             keep.aliases = list(dict.fromkeys([*keep.aliases, *names]))
             keep.spoken_names = list(dict.fromkeys([*keep.spoken_names, *gone.spoken_names]))
         from kristal.domain.graph.persons import ANCHOR_LIMIT
-        keep_was_shell = not keep.description and bool(gone.description)
-        for k in ("description", "relation_to_user"):
-            if not getattr(keep, k) and getattr(gone, k):
-                setattr(keep, k, getattr(gone, k))
-        if by_service and keep_was_shell and gone.relation_to_user:
-            keep.relation_to_user = gone.relation_to_user
+        if keep.person_type != "user":
+            keep_was_shell = not keep.description and bool(gone.description)
+            for k in ("description", "relation_to_user"):
+                if not getattr(keep, k) and getattr(gone, k):
+                    setattr(keep, k, getattr(gone, k))
+            if by_service and keep_was_shell and gone.relation_to_user:
+                keep.relation_to_user = gone.relation_to_user
         for k in ("appearance", "voice_traits"):
             if not getattr(keep, k) and getattr(gone, k):
                 setattr(keep, k, getattr(gone, k))
