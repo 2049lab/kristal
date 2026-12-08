@@ -239,12 +239,14 @@ class ExternalMemoryModel(MemoryModel):
 
     def to_messages(self, unit: ExternalUnit) -> list[dict[str, Any]]:
         """一个单元 → 外部框架的消息。默认：用户、助手按角色；写明是谁说的（用户本人知道名字时也写，多人转写的参会者始终保留称呼），
-        都带上当地时间。"""
-        when = f"{timeutil.local(unit.at, unit.utc_offset):%Y-%m-%d %H:%M}"
+        都带上当地时间与星期（避免外部抽取心算星期偏差），标点按语种自适应。"""
+        when = f"{timeutil.local(unit.at, unit.utc_offset):%Y-%m-%d %a %H:%M}"
         if unit.role == "assistant":
             return [{"role": "assistant", "content": unit.text}]
         hide = (unit.role == "user" and unit.speaker_name == USER_LABEL) or not unit.speaker_name
-        who = "" if hide else f"{unit.speaker_name}："
+        has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in f"{unit.speaker_name}{unit.text}")
+        sep = "：" if has_cjk else ": "
+        who = "" if hide else f"{unit.speaker_name}{sep}"
         return [{"role": "user", "content": f"[{when}] {who}{unit.text}"}]
 
     def namespace_of(self, key: UserKey, label_id: str) -> str:

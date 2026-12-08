@@ -454,6 +454,21 @@ def test_cross_channel_global_competition_bilingual_dedup_and_guardrail():
     assert by_type["hindsight"] == []
     kept_mem0_hits = by_type["mem0"][0].data["hits"]
     assert kept_mem0_hits[0]["segments"] == ["seg_a", "seg_b"]             # 被合并条目的出处段已并入保留项
+    assert kept_mem0_hits[0]["corroborated_by"] == ["mem0", "hindsight"]   # 合并后自动累加多源共识票数
+
+    # 验证同段脑裂检测（两条高相似记忆指向同一个 segment_id 却有不同数字）
+    r_split_a = _ns_rec("m_sa", "hindsight", [
+        {"text": "Caroline joined the activist group on July 18, 2023.", "score": 0.95, "segments": ["seg_same"]},
+    ])
+    r_split_b = _ns_rec("m_sb", "mem0", [
+        {"text": "Caroline joined the activist group on July 11, 2023.", "score": 0.92, "segments": ["seg_same"]},
+    ])
+    _, _, split_stats = fuse_external_sections(
+        [("hindsight", [r_split_a], True), ("mem0", [r_split_b], True)],
+        {"m_sa": 0.95, "m_sb": 0.92}, dedup=True, max_hits=5,
+    )
+    assert split_stats["same_segment_conflicts"] == 1
+    assert split_stats["conflict_segment_ids"] == ["seg_same"]
 
     # 同时验证端到端通过 ContextRecipe 开启 dedup + max_hits 时 ContextPackage 返回 fusion 探针字段
     from kristal.api.memory.context import ContextQueryRequest

@@ -222,7 +222,7 @@ class LlmUnderstander(SegmentUnderstander):
         material = f"{self.scene}：{ctx.material}" if self.scene else ctx.material
         payload = {
             "material": material, "material_short": ctx.material.split("（")[0],
-            "time_range": f"{timeutil.local(seg.start, offset):%Y-%m-%d %H:%M} – {timeutil.hms(seg.end, offset)[:5]}",
+            "time_range": f"{timeutil.local(seg.start, offset):%Y-%m-%d (%a) %H:%M} – {timeutil.hms(seg.end, offset)[:5]}",
             "clock_range": f"{timeutil.hms(seg.start, offset)[:5]}–{timeutil.hms(seg.end, offset)[:5]}",
             # 模型只看短代号（P1、P2）：先编码输入，再生成人物表
             "progress": codec.encode(ctx.progress), "text": codec.encode(seg.text),

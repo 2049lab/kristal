@@ -261,7 +261,10 @@ class Mem0Model(ExternalMemoryModel):
         o: Mem0Options = self.options  # type: ignore[assignment]
         day = f"{timeutil.local(first.at, first.utc_offset):%Y-%m-%d (%A)}"
         parts = [f"These messages were sent on {day}. Resolve relative time expressions (e.g. \"yesterday\", "
-                 f"\"next Wednesday\", \"last week\") against that date, not against today, and write absolute dates."]
+                 f"\"last Friday\", \"next Wednesday\", \"two weekends ago\") strictly against {day}, not against today, "
+                 f"and include both the calculated date and relative anchor when helpful. Distinguish recent events "
+                 f"from past reminiscences or old photos (e.g. childhood, wedding years ago) — never assign {day} as "
+                 f"the occurrence date of a past memory."]
         if o.same_language:
             parts.append("Write every memory in the same language as the messages.")
         if o.custom_instructions:

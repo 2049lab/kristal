@@ -36,6 +36,7 @@ class ResolvedRecipe:
     types: tuple[TypeChoice, ...]
     include_segments: bool
     dedup: bool = False
+    conflict_segments: bool = False
     max_hits: int | None = None
 
 
@@ -50,15 +51,18 @@ def _choice(model: MemoryModel, cfg: dict[str, Any], path: str) -> TypeChoice:
     return TypeChoice(model, limit, params)
 
 
-def _validate_fusion_opts(r: dict[str, Any], path: str) -> tuple[bool, int | None]:
+def _validate_fusion_opts(r: dict[str, Any], path: str) -> tuple[bool, bool, int | None]:
     dedup = r.get("dedup", False)
     if not isinstance(dedup, bool):
         raise schema_invalid("dedup 应为布尔值", f"{path}.dedup")
+    conflict_segments = r.get("conflict_segments", False)
+    if not isinstance(conflict_segments, bool):
+        raise schema_invalid("conflict_segments 应为布尔值", f"{path}.conflict_segments")
     max_hits = r.get("max_hits")
     if max_hits is not None and (isinstance(max_hits, bool) or not isinstance(max_hits, int)
                                  or not 1 <= max_hits <= MAX_HITS_CAP):
         raise schema_invalid(f"max_hits 应为 1–{MAX_HITS_CAP} 的整数", f"{path}.max_hits")
-    return dedup, max_hits
+    return dedup, conflict_segments, max_hits
 
 
 def validate_recipes(recipes: dict[str, Any], registry: MemoryModelRegistry) -> None:
@@ -88,7 +92,7 @@ def resolve(recipe_name: str | None, request_types: list[str] | None, recipes: d
             raise invalid_request(f"组合规则 {name} 不存在")
         recipe = {}  # 平台默认规则：全部记忆类型、各用默认值
     try:
-        dedup, max_hits = _validate_fusion_opts(recipe, f"$.context_recipes.{name}")
+        dedup, conflict_segments, max_hits = _validate_fusion_opts(recipe, f"$.context_recipes.{name}")
     except DomainError as e:
         raise invalid_request(f"组合规则 {name} 配置有误：{e.message}")
     for t in request_types or []:
@@ -105,4 +109,5 @@ def resolve(recipe_name: str | None, request_types: list[str] | None, recipes: d
         except DomainError as e:
             raise invalid_request(f"组合规则 {name} 配置有误：{e.message}")
     segs = bool(recipe.get("include_segments")) if include_segments is None else include_segments
-    return ResolvedRecipe(name, tuple(choices), segs, dedup=dedup, max_hits=max_hits)
+    return ResolvedRecipe(name, tuple(choices), segs, dedup=dedup, conflict_segments=conflict_segments,
+                          max_hits=max_hits)

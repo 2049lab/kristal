@@ -59,6 +59,7 @@ class Preset:
     memory_types: tuple[str, ...]
     include_segments: bool = False
     feed_segments_to_answerer: bool = False
+    conflict_segments: bool = False
     dedup: bool = False
     max_hits: int | None = None
     min_score: float = 0.0
@@ -71,17 +72,17 @@ def build_presets() -> dict[str, Preset]:
         "mem0": Preset("mem0", ("mem0",), per_type_limit=15),
         "hindsight": Preset("hindsight", ("hindsight",), per_type_limit=15),
         "graphiti": Preset("graphiti", ("graphiti",), per_type_limit=15),
-        "fusion": Preset("fusion", ("mem0", "hindsight", "graphiti"), dedup=True, max_hits=12,
-                         min_score=0.05, per_type_limit=15),
+        "fusion": Preset("fusion", ("mem0", "hindsight", "graphiti"), dedup=True, conflict_segments=True,
+                         max_hits=15, min_score=0.05, per_type_limit=15),
         "fusion_segments": Preset("fusion_segments", ("mem0", "hindsight", "graphiti"),
                                   include_segments=True, feed_segments_to_answerer=True,
-                                  dedup=True, max_hits=12, min_score=0.05, per_type_limit=15),
+                                  dedup=True, max_hits=15, min_score=0.05, per_type_limit=15),
         "full": Preset("full", ("life_timeline", "social_graph", "mem0", "hindsight", "graphiti"),
-                       include_segments=True, feed_segments_to_answerer=False,
+                       include_segments=True, feed_segments_to_answerer=False, conflict_segments=True,
                        dedup=True, max_hits=15, min_score=0.05,
                        per_type_limit=15, include_user_profile=True),
         "full_zh": Preset("full_zh", ("life_timeline", "social_graph", "mem0", "hindsight", "graphiti"),
-                          include_segments=True, feed_segments_to_answerer=False,
+                          include_segments=True, feed_segments_to_answerer=False, conflict_segments=True,
                           dedup=True, max_hits=15, min_score=0.05,
                           per_type_limit=15, include_user_profile=True),
         "native_zh": Preset("native_zh", ("life_timeline", "social_graph"),
@@ -145,6 +146,7 @@ def recipe_config(preset: Preset) -> dict[str, Any]:
         "memory_types": list(preset.memory_types),
         "include_segments": preset.include_segments,
         "dedup": preset.dedup,
+        "conflict_segments": preset.conflict_segments,
         "types": types_cfg,
     }
     if preset.max_hits is not None:
@@ -173,7 +175,7 @@ def render_context_package(pkg: Mapping[str, Any], user_profile: Mapping[str, An
 
     timeline_lines: list[str] = []
     social_lines: list[str] = []
-    ext_hits: list[tuple[float, str, str, str | None]] = []
+    ext_hits: list[tuple[float, str, str, str | None, list[str]]] = []
     for sec in pkg.get("sections") or []:
         mtype = sec["memory_type"]
         for m in sec.get("memories") or []:
@@ -181,7 +183,9 @@ def render_context_package(pkg: Mapping[str, Any], user_profile: Mapping[str, An
             if isinstance(hits, list):
                 for h in hits:
                     when = (h.get("data") or {}).get("created_at") or ""
-                    ext_hits.append((float(h.get("score") or 0.0), mtype, str(h.get("text") or ""), str(when)[:19]))
+                    corr = list(h.get("corroborated_by") or [mtype])
+                    ext_hits.append((float(h.get("score") or 0.0), mtype, str(h.get("text") or ""),
+                                     str(when)[:19], corr))
             elif m.get("content"):
                 tr = m.get("time_range") or ["", ""]
                 d = m.get("data") or {}
@@ -204,10 +208,23 @@ def render_context_package(pkg: Mapping[str, Any], user_profile: Mapping[str, An
         blocks.append("## 3. Social Graph & Interpersonal Memories (People & Relationships)\n"
                       + "\n\n".join(social_lines))
     if ext_hits:
-        ext_hits.sort(key=lambda x: -x[0])
-        lines = [f"- [{w or 'unknown time'}] ({mtype}, relevance={sc:.3f}) {txt}"
-                 for sc, mtype, txt, w in ext_hits]
+        ext_hits.sort(key=lambda x: (-x[0], -len(x[4])))
+        lines = []
+        for sc, mtype, txt, w, corr in ext_hits:
+            corr_tag = f", corroborated_by={'+'.join(corr)}" if len(corr) > 1 else ""
+            lines.append(f"- [{w or 'unknown time'}] ({mtype}, relevance={sc:.3f}{corr_tag}) {txt}")
         blocks.append("## 4. Atomic Facts & Bi-Temporal Episodes (Ranked by Relevance)\n" + "\n".join(lines))
+
+    # 仅在发生同段跨切面冲突时按需挂载有争议的 Segment 原话做仲裁（平时无冲突时不提供原文）
+    conflict_segs = list(pkg.get("conflict_segments") or [])[:2]
+    if conflict_segs and not include_segments:
+        c_lines = []
+        for s in conflict_segs:
+            tr = s.get("time_range") or ["", ""]
+            title = s.get("title") or s.get("subtype") or "segment"
+            body = str(s.get("text") or "")[:max_segment_chars]
+            c_lines.append(f"### Disputed Segment [{str(tr[0])[:16]}] {title}\n{body}")
+        blocks.append("## 5. Disputed-Fact Source Verification (Ground-Truth Tiebreaker)\n" + "\n\n".join(c_lines))
 
     if include_segments:
         segs = list(pkg.get("segments") or [])[:max_segments]
@@ -223,31 +240,39 @@ def render_context_package(pkg: Mapping[str, Any], user_profile: Mapping[str, An
     return "\n\n".join(blocks) if blocks else "(no relevant memories retrieved)"
 
 
-# 参考 EverMemOS 高分评测提示词（适配 Kristal 多切面结构：用户画像 + 人生叙事 + 社交图谱 + 双时态/原子事实）
+# 参考 EverMemOS 高分评测提示词，结合 Kristal 多切面共识、双轨时间锚点与同段冲突仲裁机制
 DEFAULT_CONTEXT_ANSWER_SYSTEM = """You are an intelligent memory assistant answering questions from multi-faceted structured memories.
 
 # MEMORY STRUCTURE PROVIDED TO YOU
-The retrieved context may contain up to four complementary memory facets (some may be in Chinese or English — synthesize across languages seamlessly):
+The retrieved context contains complementary memory facets (some may be in Chinese or English — synthesize across languages seamlessly):
 1. **User Profile**: Holistic traits, life situation, and preferences of the primary user.
-2. **Life Timeline Narratives & Events**: Day/month/year chapters and event arcs capturing chronology, motives, plans, and turning points.
-3. **Social Graph & Interpersonal Memories**: Profiles, relationships, traits, and shared experiences of people around the user.
-4. **Atomic Facts & Bi-Temporal Episodes**: Timestamped specific facts and graph edges (note `[valid since ...]` and `[valid ... to ..., superseded]` markers).
+2. **Life Timeline Narratives & Events**: Day/month/year chapters and event cards capturing chronology, motives, plans, and turning points.
+3. **Social Graph & Interpersonal Memories**: Profiles, relationships, family structure, traits, and shared experiences of people around the user.
+4. **Atomic Facts & Bi-Temporal Episodes**: Timestamped specific facts and graph edges (`[valid since ...]`, `[valid ... to ..., superseded]`, and `corroborated_by=...` when confirmed by multiple memory engines).
+5. **Disputed-Fact Source Verification** (present ONLY when two facets extracted conflicting numbers/dates from the same conversation): Ground-truth transcript excerpt to break the tie.
 
 # CRITICAL INSTRUCTIONS & CHAIN-OF-THOUGHT PROCESS
 Follow these 5 steps carefully in your `reasoning` field before writing `answer`:
-1. **Relevant Evidence Extraction**: Identify all memories across every facet (English and Chinese alike) related to the question, noting their exact timestamps and speakers.
-2. **Specific Detail Identification**: Preserve exact person names (e.g. "Caroline", "Melanie" — never replace with vague words), exact numbers/quantities, frequencies ("every Tuesday", not "weekly"), locations, and proper nouns. Do NOT confuse who said/did something between two speakers.
-3. **Cross-Memory Linking & Logical Inference**: Connect clues across facets (e.g., combining User Profile + Narrative + Atomic Facts). When the question asks an open-ended or inferential question ("What would X likely pursue?", "How would X feel?") and the memories strongly support a logical conclusion, state that inference clearly rather than refusing as "speculation".
-4. **Time Reference Calculation**: Whenever a memory contains relative time expressions ("yesterday", "last Saturday", "last year", "two months ago"), calculate the EXACT calendar date, month, or year from that memory's timestamp (e.g., "yesterday" in a May 8, 2023 memory = "7 May 2023"; "last year" in a May 2023 memory = "2022"). Always output the calculated absolute date/period in `answer`.
-5. **Contradiction / Update / Abstention Check**:
-   - If memories show a state update or carry `[..., superseded]`, prioritize the most recent valid information (unless the question explicitly asks about the past state).
-   - ONLY abstain ("Information not mentioned in the memories") when the requested topic is genuinely absent and cannot be reasonably inferred from any provided facet.
+1. **Relevant Evidence Extraction**: Gather all relevant clues across every facet (English and Chinese alike), noting exact timestamps, weekdays, and speakers.
+2. **Specific Detail Identification**: Preserve exact person names, numbers/quantities, frequencies ("every Tuesday", not "weekly"), locations, and proper nouns. Never confuse who said or did something between two speakers.
+3. **Cross-Memory Linking, Past-vs-Recent Check & Logical Inference**:
+   - Distinguish **newly occurring events** in a given year/month from **past reminiscences or old photos** shared during a chat (e.g., check Social Graph / Narratives: if someone has been married 5 years and shares a wedding photo on July 15, 2023, that wedding did NOT happen in 2023).
+   - If a question asks about an event/setback in Month X and a Month X conversation explicitly discusses a recent setback from late Month X-1, state that explicitly discussed setback clearly (noting its timing) alongside any Month X event.
+   - For open-ended questions ("What would X likely do/pursue?"), weigh immediate recent emotional impact (e.g., "soon" right after a scary accident) as well as long-term traits, and state well-supported conclusions clearly.
+4. **Time Reference Verification & Dual-Format Output**:
+   - Check the calendar weekday of the conversation timestamp when resolving relative expressions ("yesterday", "last Friday", "last Tuesday", "two weekends ago", "last week"). Note: in casual chat on Saturday July 15, "last Friday" means the preceding Friday (July 14, i.e., the Friday before July 15, 2023); on Thursday July 20, "last Tuesday" means July 18 (the Tuesday before July 20, 2023).
+   - **Dual-format rule for `When` questions**: Include **BOTH** the calculated calendar date/period AND the relative anchor to the conversation date when derived from a relative phrase — e.g., `"July 14, 2023 (the Friday before 15 July 2023)"` or `"July 1–2, 2023 (two weekends before 17 July 2023)"`.
+5. **Conflict Resolution & Abstention Check**:
+   - **Different-date state updates**: Prioritize the most recent valid state over `[..., superseded]` earlier states.
+   - **Same-date cross-facet conflicts (Split-Brain)**: Trust (a) `Disputed-Fact Source Verification` if present, (b) facts corroborated by multiple facets (`corroborated_by` >= 2) and consistent with calendar math / Life Timeline narratives over an uncorroborated single-facet claim.
+   - **Language rule**: ALWAYS write `answer` in the **exact same language as the Question** (English question -> English `answer`; Chinese question -> Chinese `answer`), even if retrieved narratives are in Chinese.
+   - Only abstain when the requested information is genuinely absent across all facets.
 
 # OUTPUT FORMAT
 Return strict JSON only:
 {
   "reasoning": "Step 1: ... Step 2: ... Step 3: ... Step 4: ... Step 5: ...",
-  "answer": "Concise, direct final answer preserving all exact names, numbers, and calculated dates"
+  "answer": "Concise, direct final answer in the same language as the Question, preserving exact names, numbers, and dual-format dates"
 }"""
 
 
