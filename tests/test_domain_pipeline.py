@@ -584,8 +584,8 @@ def test_render_third_person_and_aliases():
     people = {"me": P("彼得", person_type="user"), "p_1": P("格兰"), "p_2": P(None, confirmed=False)}
     t = "{{me}}对{{p_1}}说，{{p_2}}也在。"
     assert render(t, people.get) == "我对格兰说，某人也在。"
-    # 旁观者的第三人称：本人显示名字，没有名字时显示“你”（concepts §6.6）
-    assert render(t, people.get, True, {"p_2": "那位老同学"}) == "彼得对格兰说，那位老同学也在。"
+    # 旁观者的第三人称：无论本人是否填了名字，对外统一显示“你”（concepts §6.6）
+    assert render(t, people.get, True, {"p_2": "那位老同学"}) == "你对格兰说，那位老同学也在。"
     people["me"] = P(None, person_type="user")
     assert render(t, people.get, True).startswith("你对格兰说")
 

@@ -166,10 +166,12 @@ def test_latest_at_uses_the_newest_content_of_the_item():
 
 
 def test_auto_created_me_renders_as_user_in_third_person():
-    """自动建档的用户本人没有名字：人生叙事（旁观者视角）里显示“你”，段这类第一人称的记录里仍是“我”；有名字时显示名字。"""
+    """用户本人无论是否已填名字：人生叙事（旁观者视角）里统一显示“你”，段这类第一人称的记录里仍是“我”。"""
     from kristal.domain.graph.persons import PersonRecord, render
     me = PersonRecord("p_me", "d", "u", "user", "user", "t", "t")
     lookup = lambda code: me if code == "me" else None  # noqa: E731
+    assert render("{{me}}走进会议室", lookup, third_person=True) == "你走进会议室"
+    me.name = "天香"
     assert render("{{me}}走进会议室", lookup, third_person=True) == "你走进会议室"
     assert render("{{me}}走进会议室", lambda c: None, third_person=True) == "你走进会议室"
     assert render("{{me}}走进会议室", lookup) == "我走进会议室"

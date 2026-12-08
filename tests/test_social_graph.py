@@ -686,6 +686,63 @@ def test_asr_unnamed_with_arbitrary_default_relation_stays_imported_and_evolves(
     assert resolved["status"] == "merged" and resolved["person_id"] == asr_b["person_id"]
 
 
+def test_me_name_self_heals_duplicate_memory_actor_and_keeps_second_person_rendering(env):
+    """用户本人姓名与人称解耦 + 自然愈合：
+    1. 用户尚未给 me 填名字时，对白里提到“我同事天香……”误建了 source='memory' 的外部角色“天香”及记忆卡片；
+    2. 事后通过 PATCH /v1/person/me 填上 name='天香'，自动触发 social_graph.tidy 将误建的“天香”合回 me，
+       清理其外部社交卡片、线索与 me→天香 自环关系，并保留 me.relation_to_user 为空；
+    3. 此后新录音再提到“天香”（或同音“天湘”）时，extract 不再新建外部角色；
+    4. 即使 me.name='天香'，人生叙事等旁观者视角记忆仍统一渲染成“你”，不会渲染成“天香”。"""
+    svc, clock, queue, _ = env
+    # 模拟尚未填写真实姓名的初始用户 me
+    me_init = svc.ctx.people.ensure_me("demo", "u_alice")
+    me_init.name = None
+    svc.ctx.people.repo.save(me_init)
+
+    # (1) me 未填名字时，先误抽出 memory 角色“天香”
+    svc.items.write_batch(REC, ItemsBatchRequest(items=[
+        chat_item("me-dup-1", "我同事天香，敲定了接口技术验收标准。", day_offset=0, minute=0, subtype="transcript.ambient"),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+    dup = next(p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "天香")
+    assert dup.source == "memory"
+    assert svc.social_graph.get(AS, SocialGraphGetRequest(person_ids=[dup.person_id]))["memories"]
+
+    # (2) PATCH /v1/person/me 赋名“天香” → 自动触发 tidy 合回 me
+    me_out = svc.persons.patch(AS, "me", PersonPatchRequest(name="天香", aliases=["大鹏"]))
+    assert me_out["name"] == "天香"
+    clock.advance(30)
+    queue.run_until_idle()
+
+    assert not [p for p in svc.ctx.people.visible_humans("demo", "u_alice") if p.name == "天香"]
+    res = svc.persons.resolve(AS, ResolveRequest(person_ids=[dup.person_id]))["persons"][dup.person_id]
+    me_rec = svc.ctx.people.ensure_me("demo", "u_alice")
+    assert res["status"] == "merged" and res["person_id"] == me_rec.person_id
+    assert me_rec.relation_to_user is None
+    assert svc.ctx.pipeline.memories.get("demo", "u_alice", "social_graph", f"person:{dup.person_id}") is None
+    assert not svc.ctx.pipeline.social_graph.clues_of("demo", "u_alice", [dup.person_id])
+    assert not [r for r in svc.ctx.people.all_relations("demo", "u_alice")
+                if r.from_person_id == r.to_person_id == me_rec.person_id]
+
+    # (3) 后续新片段提到“天香 / 天湘”时不再误建外部角色；而人生叙事始终渲染为“你”
+    svc.items.write_batch(REC, ItemsBatchRequest(items=[
+        chat_item("me-dup-2", "下午我同事天湘，还有我同事李明，一起复盘了上线抽检方案。", day_offset=1, minute=10, subtype="transcript.ambient"),
+    ]))
+    clock.advance(700)
+    queue.run_until_idle()
+
+    vis_names = {p.name for p in svc.ctx.people.visible_humans("demo", "u_alice")}
+    assert "天香" not in vis_names and "天湘" not in vis_names and "李明" in vis_names
+    pkg = svc.context.query(AS, ContextQueryRequest(time_range={"from": "2026-11-19T00:00:00+08:00"}))
+    lt_sec = next(s for s in pkg["sections"] if s["memory_type"] == "life_timeline")
+    assert lt_sec["memories"] and any("你" in m["content"] for m in lt_sec["memories"])
+    assert all("天香对" not in m["content"] for m in lt_sec["memories"])
+    sg_sec = next(s for s in pkg["sections"] if s["memory_type"] == "social_graph")
+    assert sg_sec["memories"] and "你的同事" in sg_sec["memories"][0]["content"]
+
+
+
 
 
 

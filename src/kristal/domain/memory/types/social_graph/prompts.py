@@ -25,6 +25,7 @@ EXTRACT_SYSTEM = """【社交图谱人物识别与线索提取】
 
 【第一步：先把人认准，防止同一个人被拆成两个节点】
 日常口语和语音转写里，同一个人在不同场合会有不同叫法，甚至被听写成同音错字。看到一个人物时，先对照【当前已知人物列表】逐条核对：
+0. 识别用户本人（{{me}}）：如果列表里给出了 {{me}} 的名字、别名或读音提示，当对话里别人直呼这个名字/同音词时，指的就是 {{me}} 本人——绝不要把 {{me}} 本人放进 actors，也不要新建与 {{me}} 同名的外部角色（除非上下文明确出现了现实中另一位与 {{me}} 重名的独立他人）。
 1. 同音错字与转写偏差：ASR 只能听音，常把人名写成同音或近音字（例如“张三 / 张散 / 张伞”“格兰 / 葛兰 / 格蓝”“梓瑜 / 子瑜”）。只要读音相近，且他在工作或生活里的身份、关系不冲突，就是列表里已有的那个人——target 直接填他的短代号（如 "{{P1}}"），并把这次听写出来的异体写法记进 heard_names。
 2. 外号、简称与关系槽位指代：人们私下吐槽或闲聊时很少连名带姓，常说“我老板”“那个傻逼老板又让我加班”“三哥”“张总”。如果列表里已经有唯一的直属老板 {{P1}}，结合上下文和关系槽位的唯一性，能确定说的就是 {{P1}}，就直接归到 {{P1}} 名下，绝不要再新建一个叫“傻逼老板”的角色。稳定的日常简称、外号记进 aliases。
 3. 新建角色的三要素门槛（target 填 "new"）：
@@ -185,6 +186,7 @@ def _trim_name(raw: str) -> str:
 
 def _mock_extract(p: dict[str, Any]) -> dict[str, Any]:
     roster = p.get("roster_items") or []  # [{short, name, aliases, spoken_names, relation}]
+    me_names = [x for x in (p.get("me_names") or []) if x]
     by_key: dict[str, dict[str, Any]] = {}
 
     def ensure_actor(key: str, target: str, name: str | None, rel: str | None, ident: str | None) -> dict[str, Any]:
@@ -240,6 +242,8 @@ def _mock_extract(p: dict[str, Any]) -> dict[str, Any]:
                     "co_persons": [], "peer_relations": [], "weight": 0.75, "milestone": sig != "日常往来",
                 })
             else:
+                if me_names and (nm in me_names or sounds_like(nm, me_names)):
+                    continue
                 key = f"new_{nm}"
                 act = ensure_actor(key, "new", nm, rel, f"{{{{me}}}}的{rel}")
                 act["clues"].append({
@@ -416,28 +420,42 @@ TIDY_SYSTEM = """【社交图谱角色查重与声纹节点合流】
    - 录音转写中常见这种情况：声纹服务先为未知声音注册了一个仅有声纹样本/发言归属的节点，用户事后听音把它补标成了“张三”（此时该节点显示【纯样本/说话人补标节点】，尚无关系和概述）；与此同时，对话文本里提到了“张三”，已建有带关系和概述的角色。
    - 只要称呼相同或同音，且满足下列任一条件即可果断合并：① 两者有“同场对话共现”记录（同一段录音里既作为说话人出现、又在对白中被提起，这是同一人的强证据）；或 ② 整个候选列表中没有第二个不同身份的同名/同音角色造成歧义。
    - 若列表中同时存在两个不同圈层的同名角色（如“同事张三”和“表哥张三”），且声纹空壳节点没有任何同场共现证据指向其中哪一个，则保持不合并，留给用户手动指定。
-3. 合并方向（drop → into）与保护铁律：
+3. 场景三：误把用户本人（{{me}}）当成外部角色建了档的自然愈合（重点常见场景）
+   - 典型成因：在用户本人尚未登记姓名时，随身录音录下了周围同事在 {{me}} 未发言、暂离席或开会时提起/直呼用户的名字或花名（例如同事说“天香不在吧，一切以天香为准”“得看天香的意见”）。前期提取器因不知 {{me}} 叫什么，会把该名字误建成一个 `source=memory` 的“同事/老板/负责人”节点，写卡器甚至会顺着误会写出“他是 {{me}} 公司里的老板/同事、两人暂无直接往来”这类看似第三方的概述！
+   - 判定准则（同名默认归并本人，除非有硬性异人铁证）：现实同一工作/社交圈里出现与用户完全同名（或同音花名）的另一位独立人物极其罕见。因此，当输入给出了【用户本人 {{me}}】的名字/别名，且待核对列表里存在同名或同音的 `source != user` 角色时，**切勿被旧概述里“是 {{me}} 的同事/上级、两人无直接往来”这类误建期的脑补措辞误导**——默认应判定它就是之前误建的 {{me}} 本人，输出 `{"drop": "{{P2}}", "into": "{{me}}", "reason": "..."}` 将其合回 {{me}}！
+   - 唯一不合并的例外：只有当线索原文明确证明“现实中确实存在另一个与 {{me}} 重名的独立他人”（例如对白里明确区分“大张和小张两个同名的人”，或关系明确为完全不同代际的家属长辈且与 {{me}} 毫无混淆可能）时，才保留不合并。
+4. 合并方向（drop → into）与保护铁律：
    - 两个各自拥有独立关系或背景概述的 `source=user` 角色绝不合并；
+   - 与 {{me}} 合流时，只能把 `source != user` 的误建节点作为 `drop` 并进 `"{{me}}"`（`into`）；
    - `source=memory / imported / inferred` 与 `source=user` 合并时，必须把非 `user` 节点作为 `drop` 并进 `user`（`into`），以保留用户确认的节点及其声纹样本；
    - 如果一方是有关系背景的 `source=user` 角色、另一方是尚无关系背景的【纯样本/说话人补标节点】，把纯样本壳作为 `drop` 并进信息完整的 `user` 角色（`into`），样本会自动迁移过去；
    - 如果两边都是 `memory`，保留名字更准确、信息更完整的一方作为 `into`。
 
 只输出一个 JSON 对象：
-{"merges": [{"drop": "{{P2}}", "into": "{{P1}}", "reason": "简短说明为什么确定是同一个人"}]}"""
+{"merges": [{"drop": "{{P2}}", "into": "{{P1}} 或 {{me}}", "reason": "简短说明为什么确定是同一个人"}]}"""
 
 
 def _render_tidy(p: dict[str, Any]) -> str:
+    blocks = []
+    me = p.get("me") or {}
+    if me.get("name") or me.get("aliases"):
+        me_line = f"名字：{me.get('name') or '无'}；别名/同音词：{','.join(me.get('aliases') or []) or '无'}"
+        if me.get("summary"):
+            me_line += f"；本人背景：{me['summary']}"
+        blocks.append(f"【用户本人 {{{{me}}}}】\n- {me_line}")
     lines = []
     for x in p.get("candidates") or []:
         smp = ",".join(f"{k}={v}" for k, v in (x.get("samples") or {}).items()) or "无"
         shell_tag = "【纯样本/说话人补标节点】" if x.get("sample_shell") else ""
         co_txt = f"；同场对话共现：{','.join(x['co_peers'])}" if x.get("co_peers") else ""
+        qt_txt = f"；原始线索摘录：{x['raw_clue']}" if x.get("raw_clue") else ""
         lines.append(
             f"- {x['tok']}（来源：{x['source']}，样本：{smp}，线索：{x.get('clue_count', 0)} 条）{shell_tag}"
             f"名字：{x['name'] or '无'}；别名：{','.join(x['aliases']) or '无'}；"
-            f"关系：{x['relation'] or '无'}；概述：{x['summary'] or '无'}{co_txt}"
+            f"关系：{x['relation'] or '无'}；概述：{x['summary'] or '无'}{qt_txt}{co_txt}"
         )
-    return "【待核对的角色列表】\n" + ("\n".join(lines) or "（无）")
+    blocks.append("【待核对的角色列表】\n" + ("\n".join(lines) or "（无）"))
+    return "\n\n".join(blocks)
 
 
 def _parse_tidy(out: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
@@ -445,13 +463,25 @@ def _parse_tidy(out: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(rows, list):
         raise ValueError("缺少 merges")
     valid = {x["short"]: x for x in p.get("candidates") or []}
+    me_info = p.get("me") or {}
+    has_me = bool(me_info.get("name") or me_info.get("aliases"))
     merges = []
     used: set[str] = set()
     for r in rows:
         if not isinstance(r, dict):
             continue
         drop, into = _code(r.get("drop")), _code(r.get("into"))
-        if not drop or not into or drop == into or drop not in valid or into not in valid:
+        if not drop or not into or drop == into:
+            continue
+        if has_me and (into == "me" or drop == "me"):
+            if drop == "me":
+                drop, into = into, "me"
+            if drop not in valid or drop in used or valid[drop]["source"] == "user":
+                continue
+            used.add(drop)
+            merges.append({"drop": drop, "into": "me", "reason": str(r.get("reason") or "")[:200]})
+            continue
+        if drop not in valid or into not in valid:
             continue
         if drop in used or into in used:
             continue
@@ -469,8 +499,18 @@ def _parse_tidy(out: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
 
 def _mock_tidy(p: dict[str, Any]) -> dict[str, Any]:
     cands = p.get("candidates") or []
+    me_info = p.get("me") or {}
+    me_names = [x for x in [me_info.get("name"), *(me_info.get("aliases") or [])] if x]
     merges = []
     used: set[str] = set()
+    if me_names:
+        for c in cands:
+            if c["short"] in used or c["source"] == "user":
+                continue
+            c_names = [x for x in [c.get("name"), *(c.get("aliases") or [])] if x]
+            if any(cn in me_names or sounds_like(cn, me_names) for cn in c_names):
+                used.add(c["short"])
+                merges.append({"drop": c["short"], "into": "me", "reason": "与用户本人姓名/读音一致，归并回本人"})
     for i, a in enumerate(cands):
         for b in cands[i + 1:]:
             if a["short"] in used or b["short"] in used:

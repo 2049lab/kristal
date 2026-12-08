@@ -315,7 +315,7 @@ class PersonAppService:
         self._apply_fields(p, {k: v for k, v in data.items() if v is not None or k in ("appearance", "voice_traits")})
         self._touch(p, source_user=p.person_type != "user" or p.source != "user")
         p = self._apply_profile(domain, user, p, profile)
-        if had_name_change and p.person_type == "human" and real_name(p.name):
+        if had_name_change and p.person_type in ("human", "user") and any(real_name(n) for n in p.all_names):
             self.people.notify_person_named(domain, user, p.person_id, tracing.trace_id())
         audit(self.ctx, caller, "persons.update", "allow", [p.person_id])
         return self._out(domain, user, p)

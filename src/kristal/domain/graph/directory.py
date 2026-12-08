@@ -53,9 +53,14 @@ class PersonCard:
     def line(self, tok: str | None = None) -> str:
         tok = tok or token(ME if self.is_user else self.code)
         if self.is_user:
-            head = f"- {tok}：用户本人（故事的主角）" + (f"；名字：{self.name}" if self.name else "")
+            bits = [b for b in (self.name and f"名字：{self.name}",
+                                self.aliases and f"别名/称呼：{'、'.join(self.aliases)}",
+                                self.description) if b]
+            head = f"- {tok}：用户本人（故事的主角）" + (("；" + "；".join(bits)) if bits else "")
         else:
-            bits = [b for b in (self.name and f"名字/称呼：{self.name}", self.relation_to_user and f"关系：{self.relation_to_user}",
+            bits = [b for b in (self.name and f"名字/称呼：{self.name}",
+                                self.aliases and f"别名：{'、'.join(self.aliases)}",
+                                self.relation_to_user and f"关系：{self.relation_to_user}",
                                 self.description) if b]
             head = f"- {tok}：" + ("；".join(bits) if bits else "身份未知")
         extra = [b for b in (self.spoken and f"名字的读音：{self.spoken}（素材里的名字可能被听写错，按读音对）",
@@ -102,9 +107,9 @@ class PersonCodec:
         self.cards: dict[str, PersonCard] = {ME: PersonCard(ME, is_user=True)}
         self._user_codes = {c for c, card in directory.items() if card.is_user}
         for card in directory.values():
-            if card.is_user:  # 图谱里的本人：名字、画像并到 me 上
+            if card.is_user:  # 图谱里的本人：名字、别名、读音、画像并到 me 上
                 self.cards[ME] = PersonCard(ME, card.name, card.description, None, True, card.appearance,
-                                            card.voice_traits, card.profile)
+                                            card.voice_traits, card.profile, card.aliases, card.spoken, card.spoken_names)
                 break
         self._short: dict[str, str] = {}     # 长代号 → P1
         self._long: dict[str, str] = {}      # P1 → 长代号
@@ -189,12 +194,14 @@ class PersonCodec:
         text = CODE.sub(fix, text)
         variants = {}
         for code, card in self.cards.items():
-            if not card.name:
+            raw_names = [x for x in (card.name, *card.aliases) if x]
+            if not raw_names:
                 continue
-            # 全称和括号拆开后的各部分（“罗梭(郑成钊)” → 罗梭、郑成钊）：模型常写简称
-            for n in [card.name, *re.split(r"[()\s]+", card.name)]:
-                if len(n) >= 2:
-                    variants.setdefault(n, code)
+            # 全称和括号拆开后的各部分（“罗梭(郑成钊)” → 罗梭、郑成钊）：模型常写简称或本人别名
+            for rn in raw_names:
+                for n in [rn, *re.split(r"[()\s]+", rn)]:
+                    if len(n) >= 2:
+                        variants.setdefault(n, code)
         names = sorted(variants.items(), key=lambda x: -len(x[0]))
         if not names:
             return text

@@ -16,7 +16,7 @@ from .voice import spec
 
 PAST_RUNS = 14            # 不重复最近几次选过的岔口和开头【初值】
 OPENING_CHARS = 60
-CHARACTER = ("disposition", "relating", "flaws", "core", "tension", "pursuits", "self_story")
+CHARACTER = ("core", "disposition", "flaws", "relating", "pursuits")
 
 METHOD = """ 
 [平行时空]

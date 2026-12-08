@@ -1,7 +1,8 @@
 # PROMPT_FLAG: 1（画像提示词文件）
 """成长与变化（含认知迭代）：把不同时间的你放在一起对照，写你变了什么、想法怎么一版版更新、什么始终没变。
 
-取材：第一层几项的历史版本（按维度排成时间线）、压力曲线、你表达过的看法、一生的章节目录、重大事件、言行不一和重复两类信号、上一次写的（和它的开头，这次换一种开头）。
+取材：第一层几项的历史版本（按维度排成时间线）、压力曲线、你表达过的看法、一生的章节目录、重大事件、言行不一和重复两类信号、
+往期写过的大纲和开头（不传往期全文，避免句式与腔调传染）。
 不取人生经历（讲的是事，不是人的变化）、MBTI（静态标签）。最多每 7 天写一次，重大事件有了变化提前写。
 """
 
@@ -19,6 +20,7 @@ KEYS = ("situation", "disposition", "pursuits", "core", "self_story", "tension")
 MONTHS = 12               # 往回看几个月【初值】
 MIN_SPAN_DAYS = 30        # 最早和最近的版本至少隔这么多天，才谈得上变化【初值】
 BUDGET = 12000            # 时间线的字数预算【初值】
+PAST_RUNS = 5             # 不重复最近几次的大纲和开头【初值】
 OPENING_CHARS = 60
 
 METHOD = """
@@ -100,11 +102,11 @@ class Growth(InterpretationPiece):
             ["重大事件", layout.materials_block(events)],
             ["信号：言行不一和重复", layout.signs_block(src.signs(["gap", "repeat"]))],
         ]
-        last = src.history(self.key, 1)
-        if last:
-            blocks.append(["上一次写的成长与变化正文", last[0].value or ""])
-            blocks.append(["上一次[成长与变化]的开头", layout.opening(last[0].value, OPENING_CHARS)])
-        basis = [b for b in blocks if not b[0].startswith("上一次")]
+        past = src.history(self.key, PAST_RUNS)
+        if past:
+            blocks.append(["往期[成长与变化]的大纲和开头(内容不要重复，开头换一种方式)",
+                           layout.past_block(past, OPENING_CHARS, ("大纲", "outline"))])
+        basis = [b for b in blocks if not b[0].startswith("往期")]
         return Brief.of({"as_of": src.as_of.isoformat(), "blocks": blocks}, basis, {"events": [m.text for m in events]})
 
     def spec(self) -> PromptSpec:
