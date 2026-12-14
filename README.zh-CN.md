@@ -82,8 +82,8 @@ Kristal 按各数据源的规则清洗和切分原始记录，保留每个片段
 写入时，部署配置和写入方共同决定数据分发到哪些切面。读取时，应用按任务选择切面，通过一次查询获取跨来源、跨内核的上下文。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kristal-flow.gif">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/kristal-flow-light.gif">
+  <source media="(prefers-color-scheme: dark)" type="image/svg+xml" srcset="docs/assets/kristal-flow.svg">
+  <source media="(prefers-color-scheme: light)" type="image/svg+xml" srcset="docs/assets/kristal-flow-light.svg">
   <img alt="不同来源的数据经分段后由多个记忆内核独立建模，应用按权限查询并获取上下文包。" src="docs/assets/kristal-flow-light.gif" width="100%">
 </picture>
 
@@ -148,7 +148,10 @@ Python SDK 通过 `app()` 切换应用身份。HTTP 客户端使用应用密钥�
 
 ## 公开评测
 
-**LoCoMo-10** · 最佳成绩 **95.19%** · 1,540 题 · [评测代码](benchmarks/README.md)
+| 数据集 | 题数 | 最佳成绩 |
+| --- | ---: | ---: |
+| [LoCoMo-10](benchmarks/README.md#3-running-evaluations) | 1,540 | **95.19%** |
+| [LongMemEval-S](benchmarks/README.md#4-reproducing-longmemeval-s-500-questions-iclr-2025) | 500 | **95.80%** |
 
 ## 部署与配置
 
