@@ -11,12 +11,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import statistics
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -27,6 +28,8 @@ from benchmarks.common import ANSWER_STAGE, f1, judge as default_judge, save
 from kristal import Kristal
 from kristal.api.objects import AppProfile
 from kristal.domain.ports import Generator, PromptSpec
+from kristal.infrastructure.llm.openai_compat import Rejected
+from kristal.infrastructure.llm.router import ModelRouter, StageEntry
 
 BENCH_ROOT = Path(__file__).resolve().parent
 DATA_DIR = BENCH_ROOT / "data"
@@ -72,6 +75,11 @@ def build_presets() -> dict[str, Preset]:
         "mem0": Preset("mem0", ("mem0",), per_type_limit=15),
         "hindsight": Preset("hindsight", ("hindsight",), per_type_limit=15),
         "graphiti": Preset("graphiti", ("graphiti",), per_type_limit=15),
+        "fast_fusion": Preset("fast_fusion", ("mem0", "hindsight"), dedup=True, conflict_segments=True,
+                              max_hits=15, min_score=0.05, per_type_limit=15),
+        "fast_fusion_segments": Preset("fast_fusion_segments", ("mem0", "hindsight"),
+                                       include_segments=True, feed_segments_to_answerer=True, conflict_segments=True,
+                                       dedup=True, max_hits=15, min_score=0.05, per_type_limit=15),
         "fusion": Preset("fusion", ("mem0", "hindsight", "graphiti"), dedup=True, conflict_segments=True,
                          max_hits=15, min_score=0.05, per_type_limit=15),
         "fusion_segments": Preset("fusion_segments", ("mem0", "hindsight", "graphiti"),
@@ -81,6 +89,10 @@ def build_presets() -> dict[str, Preset]:
                        include_segments=True, feed_segments_to_answerer=False, conflict_segments=True,
                        dedup=True, max_hits=15, min_score=0.05,
                        per_type_limit=15, include_user_profile=True),
+        "full_segments": Preset("full_segments", ("life_timeline", "social_graph", "mem0", "hindsight", "graphiti"),
+                                include_segments=True, feed_segments_to_answerer=True, conflict_segments=True,
+                                dedup=True, max_hits=15, min_score=0.05,
+                                per_type_limit=15, include_user_profile=True),
         "full_zh": Preset("full_zh", ("life_timeline", "social_graph", "mem0", "hindsight", "graphiti"),
                           include_segments=True, feed_segments_to_answerer=False, conflict_segments=True,
                           dedup=True, max_hits=15, min_score=0.05,
@@ -154,9 +166,64 @@ def recipe_config(preset: Preset) -> dict[str, Any]:
     return recipe
 
 
+def _excerpt_segment_text(text: str, query: str, max_chars: int) -> str:
+    """长对话段按查询关键词定位高相关窗口截取，避免长会话后半段的助手表格/细节被头部寒暄截断。"""
+    if len(text) <= max_chars or not query:
+        return text[:max_chars]
+    terms = [w.lower() for w in re.findall(r"[A-Za-z0-9\u4e00-\u9fff]{3,}", query)
+             if w.lower() not in {"what", "when", "where", "which", "who", "how", "many", "much", "did", "was",
+                                  "were", "have", "has", "had", "can", "you", "the", "for", "with", "from",
+                                  "that", "this", "about", "previous", "chat", "conversation", "remind", "last"}]
+    if not terms:
+        return text[:max_chars]
+    lines = text.splitlines(keepends=True)
+    best_pos, best_hits = 0, -1
+    offset = 0
+    for ln in lines:
+        ln_low = ln.lower()
+        hits = sum(1 for t in terms if t in ln_low)
+        if hits > best_hits:
+            best_hits, best_pos = hits, offset
+        offset += len(ln)
+    if best_hits <= 0:
+        return text[:max_chars]
+    half = max_chars // 2
+    start = max(0, min(len(text) - max_chars, best_pos - half))
+    prefix = "...\n" if start > 0 else ""
+    suffix = "\n..." if start + max_chars < len(text) else ""
+    return f"{prefix}{text[start:start + max_chars].strip()}{suffix}"
+
+
+def _rank_package_segments(pkg: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """按引用该 Segment 的命中最高精排分降序排列（ContextPackage.segments 默认按时间升序，直接截前 K 条会漏掉近期高分会话）。"""
+    seg_score: dict[str, tuple[float, int]] = {}
+    for sec in pkg.get("sections") or []:
+        for m in sec.get("memories") or []:
+            m_sc = float(m.get("score") or 0.0)
+            hits = (m.get("data") or {}).get("hits")
+            if isinstance(hits, list):
+                for h in hits:
+                    hsc = float(h.get("score") or 0.0)
+                    corr_n = len(h.get("corroborated_by") or ())
+                    for sid in h.get("segments") or ():
+                        prev = seg_score.get(sid, (-1.0, -1))
+                        if (hsc, corr_n) > prev:
+                            seg_score[sid] = (hsc, corr_n)
+            else:
+                for src in m.get("sources") or ():
+                    sid = src.get("segment_id") if isinstance(src, Mapping) else None
+                    if sid:
+                        prev = seg_score.get(sid, (-1.0, -1))
+                        if (m_sc, 0) > prev:
+                            seg_score[sid] = (m_sc, 0)
+    raw_segs = list(pkg.get("segments") or [])
+    return sorted(raw_segs, key=lambda s: (-seg_score.get(str(s.get("segment_id") or ""), (0.0, 0))[0],
+                                           -seg_score.get(str(s.get("segment_id") or ""), (0.0, 0))[1]))
+
+
 def render_context_package(pkg: Mapping[str, Any], user_profile: Mapping[str, Any] | None = None,
-                           *, include_segments: bool = False,
-                           max_segments: int = 4, max_segment_chars: int = 1600) -> str:
+                           *, include_segments: bool = False, query: str = "",
+                           max_segments: int = 4, max_segment_chars: int = 2000) -> str:
     """将 Kristal 返回的 ContextPackage（含用户画像、原生叙事/图谱记忆、外部框架细粒度命中）格式化为结构化作答上下文。
     默认不向作答模型提供底层 segments 原文（include_segments=False），仅保留在 ContextPackage 中供溯源和问题定位。
     """
@@ -222,18 +289,18 @@ def render_context_package(pkg: Mapping[str, Any], user_profile: Mapping[str, An
         for s in conflict_segs:
             tr = s.get("time_range") or ["", ""]
             title = s.get("title") or s.get("subtype") or "segment"
-            body = str(s.get("text") or "")[:max_segment_chars]
+            body = _excerpt_segment_text(str(s.get("text") or ""), query, max_segment_chars)
             c_lines.append(f"### Disputed Segment [{str(tr[0])[:16]}] {title}\n{body}")
         blocks.append("## 5. Disputed-Fact Source Verification (Ground-Truth Tiebreaker)\n" + "\n\n".join(c_lines))
 
     if include_segments:
-        segs = list(pkg.get("segments") or [])[:max_segments]
+        segs = _rank_package_segments(pkg)[:max_segments]
         if segs:
             seg_lines = []
             for s in segs:
                 tr = s.get("time_range") or ["", ""]
                 title = s.get("title") or s.get("subtype") or "segment"
-                body = str(s.get("text") or "")[:max_segment_chars]
+                body = _excerpt_segment_text(str(s.get("text") or ""), query, max_segment_chars)
                 seg_lines.append(f"### Evidence [{str(tr[0])[:16]}] {title}\n{body}")
             blocks.append("## 5. Source Transcript Segments\n" + "\n\n".join(seg_lines))
 
@@ -276,12 +343,54 @@ Return strict JSON only:
 }"""
 
 
+class SlidingRateLimiter:
+    """线程安全的 60 秒滑动窗口 RPM / TPM 限速器，防止并发请求触发模型网关 429 限流。"""
+
+    def __init__(self, max_rpm: int = 0, max_tpm: int = 0) -> None:
+        self.max_rpm = max(0, int(max_rpm))
+        self.max_tpm = max(0, int(max_tpm))
+        self._lock = threading.Lock()
+        self._window: deque[list[float]] = deque()
+
+    @property
+    def enabled(self) -> bool:
+        return self.max_rpm > 0 or self.max_tpm > 0
+
+    def acquire(self, est_tokens: int) -> list[float] | None:
+        if not self.enabled:
+            return None
+        toks = max(1, int(est_tokens))
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                cutoff = now - 60.0
+                while self._window and self._window[0][0] <= cutoff:
+                    self._window.popleft()
+                used_rpm = len(self._window)
+                used_tpm = sum(x[1] for x in self._window)
+                rpm_blocked = self.max_rpm > 0 and used_rpm >= self.max_rpm
+                tpm_blocked = self.max_tpm > 0 and used_rpm > 0 and (used_tpm + toks > self.max_tpm)
+                if not rpm_blocked and not tpm_blocked:
+                    slot = [now, float(toks)]
+                    self._window.append(slot)
+                    return slot
+                wait_s = max(0.05, self._window[0][0] + 60.05 - now)
+            time.sleep(min(wait_s, 2.0))
+
+    def reconcile(self, slot: list[float] | None, actual_tokens: int) -> None:
+        if slot is None or actual_tokens <= 0:
+            return
+        with self._lock:
+            slot[1] = float(actual_tokens)
+
+
 class CallMeter:
     """精确统计生产（ingest）与消费评测（eval）两个阶段的模型、向量、精排及远端服务调用次数和累计耗时。"""
 
-    def __init__(self) -> None:
+    def __init__(self, rate_limiter: SlidingRateLimiter | None = None) -> None:
         self.phase = "ingest"
         self._lock = threading.Lock()
+        self._limiter = rate_limiter
         self.stats: dict[str, dict[str, dict[str, float]]] = {"ingest": {}, "eval": {}}
 
     def record(self, bucket: str, ms: float) -> None:
@@ -294,6 +403,16 @@ class CallMeter:
     def attach(self, k: Kristal) -> None:
         gen = k.runtime.pipeline.generator
         orig_run = gen.run
+        fb_router: ModelRouter | None = None
+        if isinstance(gen, ModelRouter):
+            fb_name = next((n for n in ("fallback", "writer_fast", "writer")
+                            if n in gen.models and gen.models[n].provider == "openai"), None)
+            if fb_name is not None:
+                fb_router = ModelRouter(
+                    {fb_name: gen.models[fb_name]},
+                    {"default": StageEntry("default", fb_name, max_tokens=8192)},
+                    os.environ.get,
+                )
 
         def metered_run(spec: PromptSpec, payload: dict[str, Any], *, trace: str = "-") -> dict[str, Any]:
             model_name = "mock"
@@ -301,9 +420,36 @@ class CallMeter:
                 st = gen.stage(spec.stage)
                 if st is not None and hasattr(gen, "models") and st.model in gen.models:
                     model_name = gen.models[st.model].model
+            in_tok_est = 600
+            if self._limiter is not None and self._limiter.enabled and hasattr(gen, "request_body"):
+                try:
+                    req_body = gen.request_body(spec, payload)
+                    chars = sum(len(str(m.get("content") or "")) for m in (req_body.get("messages") or ()))
+                    in_tok_est = max(100, chars // 3)
+                except Exception:
+                    in_tok_est = 1000
+            slot = self._limiter.acquire(in_tok_est + 350) if self._limiter is not None else None
             t0 = time.perf_counter()
             try:
-                return orig_run(spec, payload, trace=trace)
+                out = orig_run(spec, payload, trace=trace)
+                if slot is not None and self._limiter is not None:
+                    out_tok_est = max(50, len(json.dumps(out, ensure_ascii=False)) // 3)
+                    self._limiter.reconcile(slot, in_tok_est + out_tok_est)
+                return out
+            except Rejected:
+                # 公开评测语料偶发触发主快模型云厂商内容风控 400 时，优先切备用模型真实提取，兜底跳过防死锁
+                if fb_router is not None:
+                    try:
+                        fb_t0 = time.perf_counter()
+                        fb_out = fb_router.run(spec, payload, trace=trace)
+                        self.record(f"llm_fallback:{spec.stage}", (time.perf_counter() - fb_t0) * 1000)
+                        return fb_out
+                    except Rejected:
+                        pass
+                self.record(f"llm_rejected_skip:{spec.stage}", 0.0)
+                if spec.stage == "mem0.extract":
+                    return {"facts": [], "memory": []}
+                return spec.mock(payload)
             finally:
                 self.record(f"llm:{spec.stage}({model_name})", (time.perf_counter() - t0) * 1000)
 
@@ -377,6 +523,7 @@ class BenchmarkHarness(ABC):
     """单个公开评测集的模板基类。"""
 
     suite_name: str
+    per_case_subdirs: bool = True
 
     @abstractmethod
     def load_cases(self, *, max_cases: int | None = None, max_sessions: int | None = None,
@@ -417,6 +564,15 @@ class BenchmarkHarness(ABC):
     def score_answer(self, gen: Generator, item: QuestionItem, prediction: str) -> bool:
         return default_judge(gen, item.question, item.gold, prediction)
 
+    def score_answer_with_reasoning(self, gen: Generator, item: QuestionItem, prediction: str) -> tuple[bool, str]:
+        return self.score_answer(gen, item, prediction), ""
+
+    def memory_types_for_preset(self, preset: Preset, *, mock: bool = False) -> dict[str, dict[str, Any]]:
+        return memory_types_config(preset, mock=mock)
+
+    def extra_report_fields(self, rows: Sequence[Mapping[str, Any]], run_dir: Path) -> dict[str, Any]:
+        return {}
+
     # ---------------- 统一运行编排 ----------------
 
     def open_kristal(self, workdir: Path, preset: Preset, config_path: str | None, *, mock: bool) -> Kristal:
@@ -424,6 +580,7 @@ class BenchmarkHarness(ABC):
         db_dir.mkdir(parents=True, exist_ok=True)
         extra_kw: dict[str, Any] = {
             "storage": "sqlite",
+            "pipeline": "auto",
             "pipeline_silence_seconds": 0.5,
             "pipeline_debounce_seconds": 0.5,
             "pipeline_assign_delay_seconds": 0.5,
@@ -438,7 +595,7 @@ class BenchmarkHarness(ABC):
         k = Kristal(
             None if mock else config_path,
             data_dir=db_dir,
-            memory_types=memory_types_config(preset, mock=mock),
+            memory_types=self.memory_types_for_preset(preset, mock=mock),
             **extra_kw,
         )
         k.services.config.put_profile(
@@ -447,27 +604,32 @@ class BenchmarkHarness(ABC):
         )
         return k
 
-    def export_wrong_cases(self, case: EvalCase, rows: Sequence[Mapping[str, Any]], case_dir: Path) -> None:
-        """为当前 case 生成逐道错题独立 .jsonl 文件（wrong_cases/），便于逐题排查召回与推理问题。"""
+    def export_wrong_cases(self, case: EvalCase | None, rows: Sequence[Mapping[str, Any]], case_dir: Path) -> None:
+        """生成逐道错题独立 .jsonl 文件（wrong_cases/），便于逐题排查召回、推理与判分问题。"""
         wdir = case_dir / "wrong_cases"
         shutil.rmtree(wdir, ignore_errors=True)
         wdir.mkdir(parents=True, exist_ok=True)
         wrong = [r for r in rows if not r.get("correct")]
+        width = max(2, len(str(len(wrong))))
         for idx, w in enumerate(wrong, 1):
             pkg = w.get("context_package") or {}
+            overview: dict[str, Any] = {
+                "record_type": "1_overview",
+                "index": idx,
+                "case_id": w["case_id"],
+                "qid": w["qid"],
+                "category": w["category"],
+                "question": w["question"],
+                "gold_answer": w["gold"],
+                "kristal_prediction": w["prediction"],
+                "f1": w["f1"],
+                "dataset_evidence": w.get("evidence"),
+            }
+            for opt_key in ("question_type", "question_date", "abstention", "judge_reasoning"):
+                if w.get(opt_key) not in (None, ""):
+                    overview[opt_key] = w[opt_key]
             lines_out = [
-                {
-                    "record_type": "1_overview",
-                    "index": idx,
-                    "case_id": w["case_id"],
-                    "qid": w["qid"],
-                    "category": w["category"],
-                    "question": w["question"],
-                    "gold_answer": w["gold"],
-                    "kristal_prediction": w["prediction"],
-                    "f1": w["f1"],
-                    "dataset_evidence": w.get("evidence"),
-                },
+                overview,
                 {"record_type": "2_answer_cot_reasoning", "answer_reasoning": w.get("answer_reasoning", "")},
                 *[
                     {
@@ -481,16 +643,17 @@ class BenchmarkHarness(ABC):
                 {"record_type": "5_conflict_segments_used", "conflict_segments": pkg.get("conflict_segments", [])},
                 {"record_type": "6_exact_prompt_context_text", "context_text": w.get("context_text", "")},
             ]
-            fname = f"{idx:02d}_{w['qid']}_{w['category']}.jsonl"
+            fname = f"{idx:0{width}d}_{w['qid']}_{w['category']}.jsonl"
             (wdir / fname).write_text(
                 "\n".join(json.dumps(x, ensure_ascii=False) for x in lines_out) + "\n", encoding="utf-8"
             )
 
     def run(self, *, preset_name: str = "full", config_path: str | None = "local/kristal_eval.toml",
-            out_dir: Path | None = None, case_id: str | None = None,
+            out_dir: Path | None = None, case_id: str | None = None, case_offset: int = 0,
             max_cases: int | None = None, max_sessions: int | None = None,
-            max_questions: int | None = None, workers: int = 2, skip_ingest: bool = False,
-            cleanup_remote: bool = False, keep_sqlite: bool = False, mock: bool = False) -> dict[str, Any]:
+            max_questions: int | None = None, workers: int = 2, max_rpm: int = 0, max_tpm: int = 0,
+            skip_ingest: bool = False, cleanup_remote: bool = False, keep_sqlite: bool = False,
+            mock: bool = False) -> dict[str, Any]:
         preset = PRESETS[preset_name]
         if mock and any(t in ("hindsight", "graphiti") for t in preset.memory_types):
             # 离线 mock 自检默认使用进程内可独立闭环的切面，不依赖远端守护进程
@@ -514,14 +677,22 @@ class BenchmarkHarness(ABC):
                     row = json.loads(line)
                     done_qids[row["qid"]] = row
 
-        cases = self.load_cases(max_cases=None if case_id else max_cases,
+        cases = self.load_cases(max_cases=None if (case_id or case_offset > 0) else max_cases,
                                 max_sessions=max_sessions, max_questions=max_questions)
         if case_id:
-            cases = [c for c in cases if c.case_id == case_id]
+            wanted_ids = {cid.strip() for cid in case_id.split(",") if cid.strip()}
+            cases = [c for c in cases if c.case_id in wanted_ids]
             if not cases:
                 raise ValueError(f"未找到指定 case_id={case_id}")
+        elif case_offset > 0:
+            end_idx = (case_offset + max_cases) if max_cases is not None else None
+            cases = cases[case_offset:end_idx]
+
+        total_questions = sum(len(c.questions) for c in cases)
         k = self.open_kristal(run_dir, preset, config_path, mock=mock)
-        meter = CallMeter()
+        eff_rpm = max_rpm or int(os.environ.get("KRISTAL_BENCH_MAX_RPM") or "0")
+        eff_tpm = max_tpm or int(os.environ.get("KRISTAL_BENCH_MAX_TPM") or "0")
+        meter = CallMeter(SlidingRateLimiter(eff_rpm, eff_tpm) if (eff_rpm > 0 or eff_tpm > 0) else None)
         meter.attach(k)
         gen = k.runtime.pipeline.generator
         all_rows: list[dict[str, Any]] = []
@@ -532,6 +703,22 @@ class BenchmarkHarness(ABC):
 
         try:
             for case in cases:
+                pending = [q for q in case.questions if q.qid not in done_qids]
+                for q in case.questions:
+                    if q.qid in done_qids:
+                        all_rows.append(done_qids[q.qid])
+
+                if not pending:
+                    # 断点续跑：该 case 的全部考题已在 predictions.jsonl 中落盘，直接跳过重复摄取
+                    if self.per_case_subdirs:
+                        case_rows = [r for r in all_rows if r["case_id"] == case.case_id]
+                        case_dir = (
+                            run_dir if len(cases) == 1 and run_dir.name == case.case_id else (run_dir / case.case_id)
+                        )
+                        case_dir.mkdir(parents=True, exist_ok=True)
+                        self.export_wrong_cases(case, case_rows, case_dir)
+                    continue
+
                 if not skip_ingest:
                     meter.phase = "ingest"
                     t_ing = time.time()
@@ -545,17 +732,14 @@ class BenchmarkHarness(ABC):
 
                 meter.phase = "eval"
                 user_prof = k.person(case.user_id, "me") if preset.include_user_profile else None
-                pending = [q for q in case.questions if q.qid not in done_qids]
-                for q in case.questions:
-                    if q.qid in done_qids:
-                        all_rows.append(done_qids[q.qid])
 
                 def eval_one(q: QuestionItem) -> dict[str, Any]:
+                    q_query = q.query_override or q.question
                     t0 = time.perf_counter()
-                    pkg = k.context(case.user_id, q.query_override or q.question, recipe=preset.name)
+                    pkg = k.context(case.user_id, q_query, recipe=preset.name)
                     search_ms = round((time.perf_counter() - t0) * 1000, 1)
                     ctx_text = render_context_package(
-                        pkg, user_prof, include_segments=preset.feed_segments_to_answerer
+                        pkg, user_prof, include_segments=preset.feed_segments_to_answerer, query=q_query
                     )
                     t_ans = time.perf_counter()
                     if type(self).answer_question is BenchmarkHarness.answer_question:
@@ -564,9 +748,9 @@ class BenchmarkHarness(ABC):
                         pred, reasoning = self.answer_question(gen, q, ctx_text), ""
                     answer_ms = round((time.perf_counter() - t_ans) * 1000, 1)
                     t_jdg = time.perf_counter()
-                    ok = self.score_answer(gen, q, pred)
+                    ok, judge_reasoning = self.score_answer_with_reasoning(gen, q, pred)
                     judge_ms = round((time.perf_counter() - t_jdg) * 1000, 1)
-                    row = {
+                    row: dict[str, Any] = {
                         "case_id": case.case_id,
                         "qid": q.qid,
                         "category": q.category,
@@ -575,6 +759,7 @@ class BenchmarkHarness(ABC):
                         "evidence": q.extra.get("evidence"),
                         "prediction": pred,
                         "answer_reasoning": reasoning,
+                        "judge_reasoning": judge_reasoning,
                         "correct": bool(ok),
                         "f1": round(f1(pred, q.gold), 4),
                         "search_ms": search_ms,
@@ -588,6 +773,9 @@ class BenchmarkHarness(ABC):
                         "context_text": ctx_text,
                         "context_package": pkg,
                     }
+                    for opt_key in ("question_type", "question_date", "abstention"):
+                        if opt_key in q.extra:
+                            row[opt_key] = q.extra[opt_key]
                     with file_lock:
                         with pred_file.open("a", encoding="utf-8") as fp:
                             fp.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -595,35 +783,40 @@ class BenchmarkHarness(ABC):
 
                 if pending:
                     t_ev0 = time.time()
-                    done_n = len(all_rows)
-                    total_n = len(case.questions)
                     with ThreadPoolExecutor(max(1, workers)) as pool:
                         for row in pool.map(eval_one, pending):
                             all_rows.append(row)
-                            done_n += 1
-                            if done_n % 10 == 0 or done_n == total_n:
+                            done_n = len(all_rows)
+                            if done_n % 10 == 0 or done_n == total_questions:
                                 cur_acc = round(100.0 * sum(1 for r in all_rows if r["correct"]) / len(all_rows), 2)
-                                print(f"[{self.suite_name}] progress {done_n}/{total_n} | running_acc={cur_acc}%",
-                                      flush=True)
+                                print(f"[{self.suite_name}] progress {done_n}/{total_questions} | "
+                                      f"running_acc={cur_acc}%", flush=True)
                     total_eval_wall_s += time.time() - t_ev0
 
-                case_rows = [r for r in all_rows if r["case_id"] == case.case_id]
-                case_dir = run_dir if len(cases) == 1 and run_dir.name == case.case_id else (run_dir / case.case_id)
-                case_dir.mkdir(parents=True, exist_ok=True)
-                if case_dir != run_dir:
-                    (case_dir / "predictions.jsonl").write_text(
-                        "\n".join(json.dumps(r, ensure_ascii=False) for r in case_rows) + "\n", encoding="utf-8"
-                    )
-                    save(case_dir / "report.json", {
-                        "suite": self.suite_name, "case_id": case.case_id, "preset": preset_name,
-                        "summary": summarize_eval_rows(case_rows),
-                    })
-                self.export_wrong_cases(case, case_rows, case_dir)
+                if self.per_case_subdirs:
+                    case_rows = [r for r in all_rows if r["case_id"] == case.case_id]
+                    case_dir = run_dir if len(cases) == 1 and run_dir.name == case.case_id else (run_dir / case.case_id)
+                    case_dir.mkdir(parents=True, exist_ok=True)
+                    if case_dir != run_dir:
+                        (case_dir / "predictions.jsonl").write_text(
+                            "\n".join(json.dumps(r, ensure_ascii=False) for r in case_rows) + "\n", encoding="utf-8"
+                        )
+                        save(case_dir / "report.json", {
+                            "suite": self.suite_name, "case_id": case.case_id, "preset": preset_name,
+                            "summary": summarize_eval_rows(case_rows),
+                        })
+                    self.export_wrong_cases(case, case_rows, case_dir)
+                else:
+                    self.export_wrong_cases(None, all_rows, run_dir)
 
                 if cleanup_remote and not skip_ingest:
                     k.delete_user(case.user_id)
 
+            if not self.per_case_subdirs:
+                self.export_wrong_cases(None, all_rows, run_dir)
+
             summary = summarize_eval_rows(all_rows)
+            extra_fields = self.extra_report_fields(all_rows, run_dir)
             report = {
                 "suite": self.suite_name,
                 "preset": preset_name,
@@ -631,6 +824,7 @@ class BenchmarkHarness(ABC):
                 "predictions_file": str(pred_file),
                 "sqlite_retained": keep_sqlite,
                 "mock": mock,
+                **extra_fields,
                 "ingest": ingest_stats,
                 "eval_wall_seconds": round(total_eval_wall_s, 2),
                 "call_telemetry": meter.summary(),
@@ -682,11 +876,14 @@ def standard_cli(harness: BenchmarkHarness, default_preset: str = "full") -> Non
     ap.add_argument("--preset", default=default_preset, choices=sorted(PRESETS))
     ap.add_argument("--config", default="local/kristal_eval.toml")
     ap.add_argument("--out-dir", default="")
-    ap.add_argument("--case-id", default="", help="只运行指定的单个 case（如 conv_1）")
+    ap.add_argument("--case-id", default="", help="只运行指定的 case（支持逗号分隔，如 conv_1 或 e47becba,0a995998）")
+    ap.add_argument("--case-offset", type=int, default=0, help="按原始顺序从第 N 个 case 开始分片运行（配合 --max-cases）")
     ap.add_argument("--max-cases", type=int, default=None)
     ap.add_argument("--max-sessions", type=int, default=None)
     ap.add_argument("--max-questions", type=int, default=None)
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--max-rpm", type=int, default=0, help="60 秒滑动窗口最大请求数上限（0 表示不额外限速）")
+    ap.add_argument("--max-tpm", type=int, default=0, help="60 秒滑动窗口最大 Token 上限（0 表示不额外限速）")
     ap.add_argument("--skip-ingest", action="store_true")
     ap.add_argument("--cleanup-remote", action="store_true")
     ap.add_argument("--keep-sqlite", action="store_true", help="保留评测完后的临时 SQLite 数据库目录")
@@ -697,10 +894,13 @@ def standard_cli(harness: BenchmarkHarness, default_preset: str = "full") -> Non
         config_path=args.config,
         out_dir=Path(args.out_dir) if args.out_dir else None,
         case_id=args.case_id or None,
+        case_offset=args.case_offset,
         max_cases=args.max_cases,
         max_sessions=args.max_sessions,
         max_questions=args.max_questions,
         workers=args.workers,
+        max_rpm=args.max_rpm,
+        max_tpm=args.max_tpm,
         skip_ingest=args.skip_ingest,
         cleanup_remote=args.cleanup_remote,
         keep_sqlite=args.keep_sqlite,

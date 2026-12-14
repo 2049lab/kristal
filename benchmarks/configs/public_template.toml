@@ -23,7 +23,7 @@ concurrency = 2
 default = { model = "fast", max_tokens = 8192 }
 "mem0.extract" = { model = "fast", max_tokens = 8192 }
 "graphiti.extract" = { model = "fast", max_tokens = 8192 }
-"bench.answer" = { model = "fast", max_tokens = 1024 }
+"bench.answer" = { model = "fast", max_tokens = 2500 }
 "bench.judge" = { model = "fast", max_tokens = 1024 }
 "life_timeline.write" = { model = "writer", max_tokens = 16000 }
 "life_timeline.style" = { model = "writer", max_tokens = 16000 }
