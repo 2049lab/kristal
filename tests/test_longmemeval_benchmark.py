@@ -178,3 +178,43 @@ def test_synthetic_end_to_end_ingest_sort_no_leak_wrong_cases_and_checkpoint_res
     res2 = harness.run(preset_name="mem0", out_dir=out_dir, max_cases=3, workers=1, mock=True)
     assert len(res2["rows"]) == 3
     assert [x["case_id"] for x in res2["report"]["ingest"]] == [cases[2].case_id]
+
+
+def test_parallel_case_workers_and_max_sessions_never_leak_ground_truth(tmp_path: Path, monkeypatch):
+    entries = [
+        {
+            "question_id": f"par_{i}",
+            "question_type": "multi-session",
+            "question": f"Question number {i}?",
+            "question_date": "2023/06/01 (Thu) 10:00",
+            "answer": f"secret_gold_{i}",
+            "answer_session_ids": ["s_second"],
+            "haystack_session_ids": ["s_first", "s_second"],
+            "haystack_dates": ["2023/05/01 (Mon) 09:00", "2023/05/10 (Wed) 09:00"],
+            "haystack_sessions": [
+                [{"role": "user", "content": f"First session {i}.", "has_answer": False}],
+                [{"role": "user", "content": f"Second session {i}.", "has_answer": True}],
+            ],
+        }
+        for i in range(3)
+    ]
+    fake_data = tmp_path / "par_lme.json"
+    fake_data.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setenv("KRISTAL_LONGMEMEVAL_DATA", str(fake_data))
+
+    harness = LongMemEvalHarness()
+    # max_sessions 仅按原始前缀切片，绝不偷看 answer_session_ids 将 s_second 提上来
+    sliced = harness.load_cases(max_sessions=1)
+    assert [s[0] for s in sliced[0].payload["sessions"]] == ["s_first"]
+    payload_dump = json.dumps(sliced[0].payload)
+    assert "secret_gold_" not in payload_dump
+    assert "has_answer" not in payload_dump
+    assert "answer_session_ids" not in payload_dump
+
+    par_out = tmp_path / "par_out"
+    res = harness.run(preset_name="mem0", out_dir=par_out, case_workers=2, workers=1, mock=True)
+    assert [r["qid"] for r in res["rows"]] == ["par_0", "par_1", "par_2"]
+    assert not (par_out / "_work").exists()
+    assert res["report"]["case_workers"] == 2
+    assert "dataset_sha256" in res["report"]
+    assert res["report"]["dataset_sha256_matches_official"] is False

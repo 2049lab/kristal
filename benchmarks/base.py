@@ -14,6 +14,8 @@ import os
 import re
 import shutil
 import statistics
+import subprocess
+import sys
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -648,10 +650,167 @@ class BenchmarkHarness(ABC):
                 "\n".join(json.dumps(x, ensure_ascii=False) for x in lines_out) + "\n", encoding="utf-8"
             )
 
+    def _run_parallel_cases(
+        self,
+        *,
+        cases: Sequence[EvalCase],
+        done_qids: dict[str, dict[str, Any]],
+        run_dir: Path,
+        pred_file: Path,
+        preset_name: str,
+        config_path: str | None,
+        max_sessions: int | None,
+        max_questions: int | None,
+        workers: int,
+        eff_rpm: int,
+        eff_tpm: int,
+        skip_ingest: bool,
+        cleanup_remote: bool,
+        keep_sqlite: bool,
+        mock: bool,
+        case_workers: int,
+        case_timeout: int,
+        case_retries: int,
+    ) -> dict[str, Any]:
+        """多槽位隔离子进程并发调度：每个 case 拥有独立 SQLite 工作目录，落盘即清理，支持断点续跑与按官方顺序归并。"""
+        total_questions = sum(len(c.questions) for c in cases)
+        pending_cases = [c for c in cases if any(q.qid not in done_qids for q in c.questions)]
+        work_root = run_dir / "_work"
+        work_root.mkdir(parents=True, exist_ok=True)
+        file_lock = threading.Lock()
+        rows_by_qid: dict[str, dict[str, Any]] = dict(done_qids)
+        ingest_stats: list[dict[str, Any]] = []
+        t_wall0 = time.time()
+
+        mod_name = type(self).__module__
+        if mod_name == "__main__":
+            main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+            mod_name = getattr(main_spec, "name", None) or f"benchmarks.{self.suite_name}.runner"
+
+        def run_one_case(case: EvalCase) -> None:
+            last_err = ""
+            wdir = work_root / case.case_id
+            for attempt in range(1, max(1, case_retries + 1) + 1):
+                shutil.rmtree(wdir, ignore_errors=True)
+                wdir.mkdir(parents=True, exist_ok=True)
+                cmd = [
+                    sys.executable, "-m", mod_name,
+                    "--preset", preset_name,
+                    "--out-dir", str(wdir),
+                    "--case-id", case.case_id,
+                    "--workers", str(max(1, workers)),
+                    "--case-workers", "1",
+                ]
+                if config_path:
+                    cmd.extend(["--config", config_path])
+                if max_sessions is not None:
+                    cmd.extend(["--max-sessions", str(max_sessions)])
+                if max_questions is not None:
+                    cmd.extend(["--max-questions", str(max_questions)])
+                if eff_rpm > 0:
+                    cmd.extend(["--max-rpm", str(eff_rpm)])
+                if eff_tpm > 0:
+                    cmd.extend(["--max-tpm", str(eff_tpm)])
+                if skip_ingest:
+                    cmd.append("--skip-ingest")
+                if cleanup_remote:
+                    cmd.append("--cleanup-remote")
+                if keep_sqlite:
+                    cmd.append("--keep-sqlite")
+                if mock:
+                    cmd.append("--mock")
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(60, case_timeout))
+                    sub_pred = wdir / "predictions.jsonl"
+                    if proc.returncode == 0 and sub_pred.exists():
+                        new_rows = [
+                            json.loads(ln) for ln in sub_pred.read_text(encoding="utf-8").splitlines() if ln.strip()
+                        ]
+                        sub_rep_file = wdir / "report.json"
+                        sub_ingest = (
+                            json.loads(sub_rep_file.read_text(encoding="utf-8")).get("ingest", [])
+                            if sub_rep_file.exists() else []
+                        )
+                        with file_lock:
+                            with pred_file.open("a", encoding="utf-8") as fp:
+                                for r in new_rows:
+                                    rows_by_qid[r["qid"]] = r
+                                    fp.write(json.dumps(r, ensure_ascii=False) + "\n")
+                            ingest_stats.extend(sub_ingest)
+                            done_n = sum(1 for c_it in cases for q_it in c_it.questions if q_it.qid in rows_by_qid)
+                            cur_rows = [
+                                rows_by_qid[q_it.qid]
+                                for c_it in cases for q_it in c_it.questions if q_it.qid in rows_by_qid
+                            ]
+                            cur_acc = round(100.0 * sum(1 for r in cur_rows if r["correct"]) / max(1, len(cur_rows)), 2)
+                            print(f"[{self.suite_name}] progress {done_n}/{total_questions} | "
+                                  f"running_acc={cur_acc}% (case={case.case_id})", flush=True)
+                        if not keep_sqlite:
+                            shutil.rmtree(wdir, ignore_errors=True)
+                        return
+                    tail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-600:]
+                    last_err = f"rc={proc.returncode}: {tail}"
+                except subprocess.TimeoutExpired:
+                    last_err = f"timeout after {case_timeout}s"
+                time.sleep(min(10, 2 * attempt))
+            raise RuntimeError(f"Case {case.case_id} failed after {case_retries + 1} attempts: {last_err}")
+
+        if pending_cases:
+            with ThreadPoolExecutor(max_workers=case_workers) as pool:
+                futures = [pool.submit(run_one_case, c) for c in pending_cases]
+                for fut in futures:
+                    fut.result()
+
+        ordered_rows = [rows_by_qid[q.qid] for c in cases for q in c.questions if q.qid in rows_by_qid]
+        tmp_pred = run_dir / "predictions.jsonl.tmp"
+        tmp_pred.write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in ordered_rows) + ("\n" if ordered_rows else ""),
+            encoding="utf-8",
+        )
+        tmp_pred.replace(pred_file)
+        if not keep_sqlite:
+            shutil.rmtree(work_root, ignore_errors=True)
+
+        if self.per_case_subdirs:
+            for c in cases:
+                c_rows = [r for r in ordered_rows if r["case_id"] == c.case_id]
+                c_dir = run_dir / c.case_id
+                c_dir.mkdir(parents=True, exist_ok=True)
+                (c_dir / "predictions.jsonl").write_text(
+                    "\n".join(json.dumps(r, ensure_ascii=False) for r in c_rows) + ("\n" if c_rows else ""),
+                    encoding="utf-8",
+                )
+                save(c_dir / "report.json", {
+                    "suite": self.suite_name, "case_id": c.case_id, "preset": preset_name,
+                    "summary": summarize_eval_rows(c_rows),
+                })
+                self.export_wrong_cases(c, c_rows, c_dir)
+        else:
+            self.export_wrong_cases(None, ordered_rows, run_dir)
+
+        summary = summarize_eval_rows(ordered_rows)
+        extra_fields = self.extra_report_fields(ordered_rows, run_dir)
+        report = {
+            "suite": self.suite_name,
+            "preset": preset_name,
+            "segments_fed_to_answerer": PRESETS[preset_name].feed_segments_to_answerer,
+            "predictions_file": str(pred_file),
+            "sqlite_retained": keep_sqlite,
+            "mock": mock,
+            "case_workers": case_workers,
+            **extra_fields,
+            "ingest": ingest_stats,
+            "eval_wall_seconds": round(time.time() - t_wall0, 2),
+            "summary": summary,
+        }
+        save(run_dir / "report.json", report)
+        return {"report": report, "rows": ordered_rows, "run_dir": str(run_dir)}
+
     def run(self, *, preset_name: str = "full", config_path: str | None = "local/kristal_eval.toml",
             out_dir: Path | None = None, case_id: str | None = None, case_offset: int = 0,
             max_cases: int | None = None, max_sessions: int | None = None,
-            max_questions: int | None = None, workers: int = 2, max_rpm: int = 0, max_tpm: int = 0,
+            max_questions: int | None = None, workers: int = 2, case_workers: int = 1,
+            case_timeout: int = 2400, case_retries: int = 2, max_rpm: int = 0, max_tpm: int = 0,
             skip_ingest: bool = False, cleanup_remote: bool = False, keep_sqlite: bool = False,
             mock: bool = False) -> dict[str, Any]:
         preset = PRESETS[preset_name]
@@ -689,9 +848,17 @@ class BenchmarkHarness(ABC):
             cases = cases[case_offset:end_idx]
 
         total_questions = sum(len(c.questions) for c in cases)
-        k = self.open_kristal(run_dir, preset, config_path, mock=mock)
         eff_rpm = max_rpm or int(os.environ.get("KRISTAL_BENCH_MAX_RPM") or "0")
         eff_tpm = max_tpm or int(os.environ.get("KRISTAL_BENCH_MAX_TPM") or "0")
+        if case_workers > 1 and len(cases) > 1:
+            return self._run_parallel_cases(
+                cases=cases, done_qids=done_qids, run_dir=run_dir, pred_file=pred_file,
+                preset_name=preset_name, config_path=config_path, max_sessions=max_sessions,
+                max_questions=max_questions, workers=workers, eff_rpm=eff_rpm, eff_tpm=eff_tpm,
+                skip_ingest=skip_ingest, cleanup_remote=cleanup_remote, keep_sqlite=keep_sqlite,
+                mock=mock, case_workers=case_workers, case_timeout=case_timeout, case_retries=case_retries,
+            )
+        k = self.open_kristal(run_dir, preset, config_path, mock=mock)
         meter = CallMeter(SlidingRateLimiter(eff_rpm, eff_tpm) if (eff_rpm > 0 or eff_tpm > 0) else None)
         meter.attach(k)
         gen = k.runtime.pipeline.generator
@@ -881,7 +1048,10 @@ def standard_cli(harness: BenchmarkHarness, default_preset: str = "full") -> Non
     ap.add_argument("--max-cases", type=int, default=None)
     ap.add_argument("--max-sessions", type=int, default=None)
     ap.add_argument("--max-questions", type=int, default=None)
-    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=2, help="单 case 内问题并发评测线程数")
+    ap.add_argument("--case-workers", type=int, default=1, help="跨 case 隔离子进程并发槽位数（如全量 500 题设 3）")
+    ap.add_argument("--case-timeout", type=int, default=2400, help="多槽位并发模式下单 case 超时秒数")
+    ap.add_argument("--case-retries", type=int, default=2, help="多槽位并发模式下单 case 失败自动重试次数")
     ap.add_argument("--max-rpm", type=int, default=0, help="60 秒滑动窗口最大请求数上限（0 表示不额外限速）")
     ap.add_argument("--max-tpm", type=int, default=0, help="60 秒滑动窗口最大 Token 上限（0 表示不额外限速）")
     ap.add_argument("--skip-ingest", action="store_true")
@@ -899,6 +1069,9 @@ def standard_cli(harness: BenchmarkHarness, default_preset: str = "full") -> Non
         max_sessions=args.max_sessions,
         max_questions=args.max_questions,
         workers=args.workers,
+        case_workers=args.case_workers,
+        case_timeout=args.case_timeout,
+        case_retries=args.case_retries,
         max_rpm=args.max_rpm,
         max_tpm=args.max_tpm,
         skip_ingest=args.skip_ingest,
