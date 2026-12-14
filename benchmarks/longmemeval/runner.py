@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import statistics
 import urllib.request
@@ -35,8 +36,14 @@ from kristal.domain.ports import Generator, PromptSpec
 
 DATA_FILE = DATA_DIR / "longmemeval" / "longmemeval_s_cleaned.json"
 URL = "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json"
+OFFICIAL_DATASET_SHA256 = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
 _DATE_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s*(?:\([^)]*\))?\s*(\d{2}:\d{2})?")
 INGEST_BATCH_SIZE = 32
+
+
+def _resolve_data_file() -> Path:
+    env_override = os.environ.get("KRISTAL_LONGMEMEVAL_DATA", "").strip()
+    return Path(env_override) if env_override else DATA_FILE
 
 OFFICIAL_QUESTION_TYPES = (
     "single-session-user",
@@ -305,10 +312,11 @@ class LongMemEvalHarness(BenchmarkHarness):
 
     def load_cases(self, *, max_cases: int | None = None, max_sessions: int | None = None,
                    max_questions: int | None = None) -> list[EvalCase]:
-        if not DATA_FILE.exists():
-            DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-            urllib.request.urlretrieve(URL, DATA_FILE)
-        raw = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+        data_file = _resolve_data_file()
+        if not data_file.exists():
+            data_file.parent.mkdir(parents=True, exist_ok=True)
+            urllib.request.urlretrieve(URL, data_file)
+        raw = json.loads(data_file.read_text(encoding="utf-8"))
         cap = max_cases if max_cases is not None else max_questions
         if cap is not None and cap < len(raw):
             # 小样本验证按 7 个能力桶（6 类可答题型 + abstention）分层轮询取样，确保每种题型与拒答均被覆盖
@@ -339,12 +347,8 @@ class LongMemEvalHarness(BenchmarkHarness):
                 entry["haystack_sessions"],
             )))
             if max_sessions is not None and len(indexed_sessions) > max_sessions:
-                # 仅在显式指定小切片冒烟时保留证据会话并补足干扰会话；正式评测 max_sessions=None 全量原样保留
-                ev_sids = set(entry.get("answer_session_ids") or [])
-                must = [s for s in indexed_sessions if s[1][0] in ev_sids or any(t.get("has_answer") for t in s[1][2])]
-                rest = [s for s in indexed_sessions if s not in must]
-                chosen_idxs = {s[0] for s in (must + rest)[:max_sessions]}
-                indexed_sessions = [s for s in indexed_sessions if s[0] in chosen_idxs]
+                # 仅在显式指定小切片冒烟时截取前 N 场原始会话（绝不读取任何答案标注字段）；正式评测 max_sessions=None 全量原样保留
+                indexed_sessions = indexed_sessions[:max_sessions]
 
             # 按公开会话发生时间升序排列（同时间保持原相对次序），确保知识更新与双时态图谱按真实时间线演进
             indexed_sessions.sort(key=lambda item: (_parse_lme_date(item[1][1]), item[0]))
@@ -474,10 +478,13 @@ class LongMemEvalHarness(BenchmarkHarness):
             "hypotheses_file": str(hyp_file),
             "official_longmemeval": compute_official_longmemeval_metrics(rows),
         }
-        if DATA_FILE.exists():
-            out["dataset_sha256"] = hashlib.sha256(DATA_FILE.read_bytes()).hexdigest()
+        data_file = _resolve_data_file()
+        if data_file.exists():
+            sha = hashlib.sha256(data_file.read_bytes()).hexdigest()
+            out["dataset_sha256"] = sha
+            out["dataset_sha256_matches_official"] = sha == OFFICIAL_DATASET_SHA256
         return out
 
 
 if __name__ == "__main__":
-    standard_cli(LongMemEvalHarness())
+    standard_cli(LongMemEvalHarness(), default_preset="fast_fusion_segments")

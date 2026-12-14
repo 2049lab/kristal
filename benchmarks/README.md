@@ -67,3 +67,60 @@ python -m benchmarks.perltqa.runner --preset full_zh --config local/kristal_eval
 ```
 
 To re-evaluate a different retrieval preset against an already-ingested SQLite database without re-running ingestion, pass `--out-dir <existing_run_dir> --skip-ingest`. To cap client-side request rates against provider quotas, pass `--max-rpm <N> --max-tpm <M>`.
+
+---
+
+## 4. Reproducing LongMemEval-S (500 Questions, ICLR 2025)
+
+`benchmarks.longmemeval.runner` evaluates all **500 questions** (`470` answerable across 6 official tasks + `30` `_abs` false-premise abstention questions, `23,867` full conversations) from the official cleaned release [`xiaowu0162/longmemeval-cleaned`](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) (`longmemeval_s_cleaned.json`, SHA-256 `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442`).
+
+### Protocol & Anti-Leakage Guarantees
+
+1. **Zero ground-truth leakage**: Only raw `role`, `content`, and public `haystack_dates` are ingested into Kristal (`has_answer` and `answer_session_ids` are completely stripped before `EvalCase.payload` construction). The answer prompt receives only the retrieved Kristal context package, public `question_date`, and `question` — never `question_type` or `abstention` flags.
+2. **Chronological ingestion & intra-day clamping**: `211/500` cases in the upstream dataset list `haystack_sessions` out of chronological order; the adapter sorts sessions ascending by public `haystack_dates` and clamps per-turn timestamps within `23:59:59` of the session day so late-night conversations never drift into the following calendar date.
+3. **Official grading alignment & upstream export**: Built-in judging mirrors all 5 per-task grading branches of [`xiaowu0162/LongMemEval` `src/evaluation/evaluate_qa.py`](https://github.com/xiaowu0162/LongMemEval/blob/main/src/evaluation/evaluate_qa.py) and reports both Overall Micro Accuracy (`500` questions) and 6-Task Macro-Averaged Accuracy (`print_qa_metrics.py`). Every run also writes `hypotheses.jsonl` (`{"question_id", "hypothesis"}`) for direct scoring with the upstream repository.
+
+### Step-by-Step Full 500-Question Run (`fast_fusion_segments`)
+
+1. Install Kristal with Mem0 support in a Python 3.11 environment:
+   ```bash
+   python -m pip install -e ".[mem0]"
+   ```
+2. Start a dedicated open-source Hindsight HTTP service (`hindsight-api==1.3.2` with embedded `pg0-embedded==0.18.1`) in a separate Python 3.11+ environment pointed at your OpenAI-compatible model endpoints:
+   ```bash
+   pip install "hindsight-api==1.3.2" "pg0-embedded==0.18.1"
+   export HINDSIGHT_API_LLM_PROVIDER="openai"
+   export HINDSIGHT_API_LLM_BASE_URL="https://api.openai.com/v1"
+   export HINDSIGHT_API_LLM_API_KEY="$OPENAI_API_KEY"
+   export HINDSIGHT_API_LLM_MODEL="gpt-4.1-mini"
+   export HINDSIGHT_API_EMBEDDINGS_PROVIDER="openai"
+   export HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL="https://api.openai.com/v1"
+   export HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY="$OPENAI_API_KEY"
+   export HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL="text-embedding-3-small"
+   hindsight-api --host 127.0.0.1 --port 8888
+   ```
+3. Copy `benchmarks/configs/public_template.toml` to `local/kristal_eval.toml`, configure your OpenAI-compatible generation, embedding, and rerank endpoints, and run all 500 questions across isolated concurrent case workers (automatically checkpointing per question in `predictions.jsonl` and cleaning temporary per-case state via `--cleanup-remote`):
+   ```bash
+   export HINDSIGHT_BASE_URL="http://127.0.0.1:8888"
+   # Optional for air-gapped environments: export KRISTAL_LONGMEMEVAL_DATA="/path/to/longmemeval_s_cleaned.json"
+
+   python -m benchmarks.longmemeval.runner \
+     --preset fast_fusion_segments \
+     --config local/kristal_eval.toml \
+     --out-dir benchmarks/results/longmemeval/reproduction_500q \
+     --case-workers 3 \
+     --workers 1 \
+     --max-rpm 13 \
+     --max-tpm 115000 \
+     --cleanup-remote
+   ```
+4. *(Optional)* Independently verify `hypotheses.jsonl` with the upstream LongMemEval evaluation scripts:
+   ```bash
+   git clone https://github.com/xiaowu0162/LongMemEval.git /tmp/LongMemEval
+   python /tmp/LongMemEval/src/evaluation/evaluate_qa.py gpt-4o \
+     benchmarks/results/longmemeval/reproduction_500q/hypotheses.jsonl \
+     benchmarks/data/longmemeval/longmemeval_s_cleaned.json
+   python /tmp/LongMemEval/src/evaluation/print_qa_metrics.py \
+     benchmarks/results/longmemeval/reproduction_500q/hypotheses.jsonl.eval-results-gpt-4o \
+     benchmarks/data/longmemeval/longmemeval_s_cleaned.json
+   ```
