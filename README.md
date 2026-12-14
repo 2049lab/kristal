@@ -91,8 +91,8 @@ At write time, the deployment and the writing app determine which facets receive
 At read time, an app can query any combination of enabled facets across sources and engines in one call.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kristal-flow.gif">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/kristal-flow-light.gif">
+  <source media="(prefers-color-scheme: dark)" type="image/svg+xml" srcset="docs/assets/kristal-flow.svg">
+  <source media="(prefers-color-scheme: light)" type="image/svg+xml" srcset="docs/assets/kristal-flow-light.svg">
   <img alt="Memory engines process shared source segments. Each app selects facets and receives a context package subject to its access permissions." src="https://raw.githubusercontent.com/2049lab/kristal/main/docs/assets/kristal-flow-light.gif" width="100%">
 </picture>
 
@@ -174,7 +174,10 @@ approval to retrieve the corresponding records. See [access and authorization](h
 
 ## Benchmarks
 
-**LoCoMo-10** · Best score **95.19%** · 1,540 questions · [Benchmark code](https://github.com/2049lab/kristal/blob/main/benchmarks/README.md)
+| Benchmark | Questions | Best score |
+| --- | ---: | ---: |
+| [LoCoMo-10](https://github.com/2049lab/kristal/blob/main/benchmarks/README.md#3-running-evaluations) | 1,540 | **95.19%** |
+| [LongMemEval-S](https://github.com/2049lab/kristal/blob/main/benchmarks/README.md#4-reproducing-longmemeval-s-500-questions-iclr-2025) | 500 | **95.80%** |
 
 ## Deployment
 
