@@ -27,9 +27,13 @@ No custom `kind/subtype` definitions are required; every benchmark maps onto Kri
 | `mem0` | `mem0` | Per-type rerank | `false` |
 | `hindsight` | `hindsight` (HTTP service) | Per-type rerank | `false` |
 | `graphiti` | `graphiti` (bi-temporal KG) | Per-type rerank | `false` |
-| `fusion` | `mem0 + hindsight + graphiti` | **Yes** (`dedup=true`, `max_hits=12`, `min_score=0.05`) | `false` |
-| `fusion_segments` | `mem0 + hindsight + graphiti` | **Yes** (`dedup=true`, `max_hits=12`, `min_score=0.05`) | **`true`** |
-| `full_zh` | `life_timeline + social_graph + mem0 + hindsight + graphiti` + `Profile(me)` | **Yes** (`dedup=true`, `max_hits=12`, `min_score=0.05`) | **`true`** |
+| `fast_fusion` | `mem0 + hindsight` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`, conflict tiebreaker) | `false` (on conflict only) |
+| `fast_fusion_segments` | `mem0 + hindsight` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`, conflict tiebreaker) | **`true`** |
+| `fusion` | `mem0 + hindsight + graphiti` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`, conflict tiebreaker) | `false` (on conflict only) |
+| `fusion_segments` | `mem0 + hindsight + graphiti` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`) | **`true`** |
+| `full` | `life_timeline + social_graph + mem0 + hindsight + graphiti` + `Profile(me)` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`, conflict tiebreaker) | `false` (on conflict only) |
+| `full_segments` | `life_timeline + social_graph + mem0 + hindsight + graphiti` + `Profile(me)` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`) | **`true`** |
+| `full_zh` | `life_timeline + social_graph + mem0 + hindsight + graphiti` + `Profile(me)` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`, conflict tiebreaker) | `false` (on conflict only) |
 
 ---
 
@@ -62,4 +66,4 @@ python -m benchmarks.groupmembench.runner --preset fusion_segments --config loca
 python -m benchmarks.perltqa.runner --preset full_zh --config local/kristal_eval.toml --max-cases 1 --max-sessions 2 --max-questions 4
 ```
 
-To re-evaluate a different retrieval preset against an already-ingested SQLite database without re-running ingestion, pass `--out-dir <existing_run_dir> --skip-ingest`.
+To re-evaluate a different retrieval preset against an already-ingested SQLite database without re-running ingestion, pass `--out-dir <existing_run_dir> --skip-ingest`. To cap client-side request rates against provider quotas, pass `--max-rpm <N> --max-tpm <M>`.
