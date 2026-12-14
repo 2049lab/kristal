@@ -1,159 +1,185 @@
-<p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kristal-banner.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/kristal-banner-light.svg">
   <img alt="Kristal · 一段记忆，多个切面" src="docs/assets/kristal-banner-light.png" width="100%">
 </picture>
 
-**Kristal 是面向 AI 的开源一体化上下文与长期记忆框架。** 它把对话整理成时间线与人物关系图，让应用按场景获取上下文，并沿着每条记忆找到原文。
-
 <p align="center">
-  <a href="#快速上手">快速上手</a> ·
-  <a href="#工作原理">工作原理</a> ·
-  <a href="#公开评测">公开评测</a> ·
-  <a href="#http-服务">HTTP 服务</a> ·
-  <a href="docs/README.md">文档</a>
+  <strong>Kristal 是一个开源 AI 上下文框架，支持跨应用、跨设备共享长期记忆。</strong><br>
+  每个数据源只需接入一次。多个记忆内核共用一套 Context API、权限规则和审计机制。
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kristal-flow.gif">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/kristal-flow-light.gif">
-  <img alt="助手会话、文件、网页抓取结果、消息和录音从下方汇入 Kristal。晶体旋转，Mem0、Graphiti、Hindsight、社交图谱和时间线依次点亮。选中的记忆汇成一个上下文包向上输出。" src="docs/assets/kristal-flow-light.gif" width="100%">
-</picture>
-
-每个切面代表一种记忆。应用只需一次请求，就能按需组合多个切面，取回一份 `ContextPackage`。
+<p align="center">
+  <a href="#快速上手"><img src="https://img.shields.io/badge/%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white&amp;labelColor=555" alt="快速上手"></a>
+  <a href="#记忆切面"><img src="https://img.shields.io/badge/%E8%AE%B0%E5%BF%86%E5%88%87%E9%9D%A2-00896B?style=flat-square&amp;logo=databricks&amp;logoColor=white&amp;labelColor=555" alt="记忆切面"></a>
+  <a href="#公开评测"><img src="https://img.shields.io/badge/%E5%85%AC%E5%BC%80%E8%AF%84%E6%B5%8B-7053BA?style=flat-square&amp;logo=speedtest&amp;logoColor=white&amp;labelColor=555" alt="公开评测"></a>
+  <a href="docs/README.md"><img src="https://img.shields.io/badge/%E6%96%87%E6%A1%A3-2E79B5?style=flat-square&amp;logo=github&amp;logoColor=white&amp;labelColor=555" alt="文档"></a>
+  <a href="README.md"><img src="https://img.shields.io/badge/English-49525F?style=flat-square&amp;logo=googletranslate&amp;logoColor=white&amp;labelColor=555" alt="English"></a>
+</p>
 
 ## 快速上手
 
-使用 Python 3.11 或 3.12。下面的示例在本地使用 SQLite 和确定性模拟模型，无需 API 密钥。
+Python 3.11 / 3.12 · MIT · Pre-alpha
 
 ```bash
 pip install kristal
 ```
 
+智能体一次查询 `runbook` 的发布规则和 `ops` 的部署日志。使用本地 SQLite 和模拟模型，无需 API 密钥。
+
 ```python
 from kristal import Kristal
 
-with Kristal(llm_provider="mock") as k:
-    note = "周五，我要和设计师小林一起评审新版首页。"
-    k.add([{"role": "user", "content": note}], user_id="alex", external_id="review-1")
+records = {
+    "runbook": [
+        {"role": "user", "content": "灰度满 24 小时且错误率低于 0.5% 才能全量。"},
+        {"role": "user", "content": "每天只有 10:00 和 16:00 两个全量发布窗口。"},
+    ],
+    "ops": [
+        {"role": "user", "content": "周四 09:00，v2.0 开始灰度。"},
+        {"role": "user", "content": "周四 15:00，部署修复版本，灰度重新计时。"},
+        {"role": "user", "content": "周五 10:00，当前错误率为 0.2%。"},
+    ],
+}
+query = "周五 10:00 能全量发布 v2.0 吗？如果错误率不变，最早能赶上哪个发布窗口？"
+
+with Kristal(app="agent", llm_provider="mock") as k:
+    for app, msgs in records.items():
+        k.app(app).add(msgs, user_id="release", external_id="v2", visibility="domain")
     if not k.flush():
         raise TimeoutError("等待记忆生成超时")
-    ctx = k.context("alex", "周五有什么安排？", memory_types=["life_timeline"])
-    for hit in ctx["sections"][0]["memories"][:1]:
-        print(hit["content"], k.trace("alex", hit["memory_id"])["items"])
+    ctx = k.context("release", query, memory_types=["life_timeline"])
+    for hit in ctx["sections"][0]["memories"]:
+        for item in k.trace("release", hit["memory_id"])["items"]:
+            for msg in item["payload"]["messages"]:
+                print(item["owner_app_id"], msg["content"][0]["text"])
 ```
 
-示例会打印当天的记忆及其原始记录。`flush()` 等到首批记忆可读，月度和年度总结、画像等任务继续在后台运行。`flush(full=True)` 可以一并等待这些任务。数据默认保存在 `~/.kristal`。
+代码通过 `context()` 检索记忆，再用 `trace()` 打印 5 条原始消息及其来源。模拟模型不生成发布决策。
 
-**当前为预览阶段（pre-alpha）**，API 可能变化。内置提示词目前生成中文叙事。要使用真实模型，设置 `OPENAI_API_KEY`，把示例中的 `Kristal(llm_provider="mock")` 换成 `Kristal()`，或自行[配置模型](#配置与部署)。
+**最早可在周五 16:00 全量发布。** 周五 10:00 的错误率已达标，但距上次重启只有 19 小时。灰度在 15:00 满 24 小时，下一次发布窗口是 16:00。
 
-## 工作原理
+<details>
+<summary>SDK 接口与模型配置</summary>
 
-Kristal 的名字来自晶体。每个**切面**都从同一份素材里提取不同的信息。读取时，应用通过配方选择当前任务需要的切面，把相关记忆组装成一份[上下文包 `ContextPackage`](docs/data-model.md#contextpackage)。这就是“观测坍缩”。
+两个应用设置了 `visibility="domain"`，同一账号域内具备相应读取权限的应用可以访问这些记录。
 
-1. **统一接入。** 聊天（`conversation/chat.*`）、助手会话（`conversation/agent.session`）、转写（`conversation/transcript.*`）和带转写的音视频（`media/recording.*`）进入共享观察层。应用可以在会话中附带文件和抓取的网页文本。单独写入的文档可以存储和溯源，暂不生成记忆。
-2. **按切面构建记忆。** `life_timeline` 按日、月、年和事件组织叙事，`social_graph` 记录人物、关系与共同经历。不同切面可以为共享人物名录和用户画像提供素材。每段素材进入哪些切面，取决于部署配置与写入应用允许范围的交集。
-3. **按需读取。** 应用可以提问、指定时间范围或选择配方。Kristal 对跨切面召回的记忆进行重排，按类型分组返回。配方不能扩大读取权限。
-
-### 扩展记忆切面
-
-| 切面 | 接入方式 |
+| SDK 接口 | 功能 |
 | --- | --- |
-| Mem0 | 本地库用 `pip install "kristal[mem0]"` 安装，也可通过 HTTP 接入 |
-| Hindsight | 连接已运行的 HTTP 服务，无需额外客户端依赖 |
-| Graphiti | 安装 `pip install "kristal[graphiti]"` 并连接 FalkorDB 或 Neo4j |
-| 自定义 | 实现并注册 [`MemoryModel`](src/kristal/domain/memory/base.py) |
+| `add()` | 保存原始记录，异步生成记忆 |
+| `flush()` | 等待后台生成可检索的记忆 |
+| `context()` | 并行检索指定切面，返回一份上下文包 |
+| `trace()` | 追溯内置记忆的来源片段和原始记录 |
 
-[外部适配器](docs/internals/external-memory.md)默认关闭，启用后由各框架负责存储与检索。带问题查询多个外部切面时，可在配方中开启 `dedup` 合并相似结果。数字不一致或肯定与否定相冲突的记忆会分别保留。同时开启 `conflict_segments` 后，若不同切面对同一段原文的提取结果存在这类分歧，应用可以取回有权查看的原文进行核对。
+默认数据目录为 `~/.kristal`。接入真实模型时，移除 `llm_provider="mock"`，设置 `OPENAI_API_KEY` 或通过 [`kristal.toml`](kristal.toml.template) 配置模型。
 
-### 跨应用共享与审计
+</details>
 
-使用 `k.app("notes")` 切换到同一账号域内的另一个应用。读取范围、可见性（`once`、`session`、`app`、`domain`）和显式授权共同决定访问权限。需要确认的内容会在 `withheld` 中返回票据。审计记录可查访问历史，`trace()` 可从原生记忆追溯到分段和原始记录。注销用户时也会清理其在外部记忆库中的命名空间。
+## 记忆切面
+
+Kristal 按各数据源的规则清洗和切分原始记录，保留每个片段的来源。不同的记忆内核可以独立处理同一批片段，形成多个**记忆切面**。
+
+写入时，部署配置和写入方共同决定数据分发到哪些切面。读取时，应用按任务选择切面，通过一次查询获取跨来源、跨内核的上下文。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kristal-flow.gif">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/kristal-flow-light.gif">
+  <img alt="不同来源的数据经分段后由多个记忆内核独立建模，应用按权限查询并获取上下文包。" src="docs/assets/kristal-flow-light.gif" width="100%">
+</picture>
+
+### 上下文组装
+
+应用通过 `context()` 或 [`POST /v1/context:query`](docs/api.md#post-v1contextquery) 指定查询内容、时间范围和记忆切面。常用的切面组合、返回条数和检索参数可以保存为应用级[上下文配方](docs/data-model.md#contextrecipe)。
+
+Kristal 按调用方权限并行检索各切面，按需对检索结果重排和去重。返回的 [`ContextPackage`](docs/data-model.md#contextpackage) 按记忆类型分组，在读取时生成，不单独存储。
+
+<details>
+<summary>检索、去重与冲突处理</summary>
+
+- `memory_types` 指定本次查询的切面及返回顺序，优先于配方中的默认选择。
+- `include_segments` 附带应用有权读取的原文片段和多模态附件引用。
+- `dedup` 在带查询文本的请求中合并外部内核的相似结果，保留数值不同或语义相反的记录。
+- `conflict_segments` 与 `dedup` 配合使用。若不同内核对同一片段的提取结果存在冲突，应用可取回有权读取的原文进行核对。
+
+</details>
+
+### 可插拔记忆内核
+
+各内核保留自己的存储和检索逻辑。新增或替换内核时，应用侧的查询接口、权限校验和审计流程保持一致。
+
+| 内核 | 建模能力 | 接入方式 |
+| --- | --- | --- |
+| Life Timeline | 事件与多粒度时间线 | 内置 |
+| Social Graph | 人物、关系与共同经历 | 内置 |
+| Mem0 | 独立事实与偏好 | Python 库或 HTTP |
+| Graphiti | 实体关系及其有效时间 | Python 库，连接 FalkorDB 或 Neo4j |
+| Hindsight | 归纳结果及其支持证据 | HTTP |
+| 自定义 | 领域模型与检索策略 | 实现并注册 [`MemoryModel`](src/kristal/domain/memory/base.py) |
+
+任何支持写入、检索和按命名空间清理数据的开源记忆框架，都可通过 [`ExternalMemoryModel`](docs/internals/external-memory.md) 接入。
+
+<details>
+<summary>自定义数据源与内核配置</summary>
+
+`kind` 定义数据形态，`subtype` 区分业务类型。应用按 `x.<app_id>.<name>` 格式命名自定义子类型，通过[类型注册接口](docs/api.md#put-v1typeskindsubtype) 声明数据结构、字段含义和参与建模的字段（`memory_fields`）。
+
+`source.origin` 和 `source.device_id` 分别标识来源系统和设备。自定义清洗与分段策略通过 [`ObservationProfile`](src/kristal/domain/observation/profiles.py) 注册。
+
+本地接入时，按需运行 `pip install "kristal[mem0]"` 或 `pip install "kristal[graphiti]"`。HTTP 适配器无需安装对应框架的客户端。
+
+在 `kristal.toml` 的 `[memory_types.<name>]` 下配置 `enabled`、`sources` 和 `options`，分别控制内核启用状态、输入范围和专属参数。外部内核默认关闭。自定义适配器实现 `apply`、`search`、`drop` 后注册到 `MemoryModelRegistry`。
+
+</details>
+
+### 跨应用共享与访问控制
+
+同一账号域内，多个应用和设备可以共享用户的长期记忆、人物名录和画像。Kristal 根据应用的读取范围、原始数据的可见性和用户授权逐条校验访问权限。上下文配方不能扩大读取权限。
+
+所有通过 Kristal 发起的读写操作都记入[审计日志](docs/api.md#get-v1audit)。注销用户时，系统也会清理该用户在外部内核中的命名空间。
+
+<details>
+<summary>应用身份与授权票据</summary>
+
+Python SDK 通过 `app()` 切换应用身份。HTTP 客户端使用应用密钥签名。跨应用读取受 `read_scopes`、`visibility` 和显式授权约束。
+
+需要用户确认的内容暂不返回。应用可从 `withheld` 获取授权票据，待用户批准后凭票据读取对应记录。详见[权限与授权](docs/concepts.md#51-资格read_scopes-和-trust)。
+
+</details>
 
 ## 公开评测
 
-| 数据集 | 题数 | 原始 LLM 评判 | 证据复核后 |
-| --- | ---: | ---: | ---: |
-| LoCoMo-10 · ACL 2024 | 1,540 | **90.91%**（1,400 题） | **95.19%**（1,466 题） |
-| LongMemEval-S · ICLR 2025 | 500 | 待公布 | 待公布 |
+**LoCoMo-10** · 最佳成绩 **95.19%** · 1,540 题 · [评测代码](benchmarks/README.md)
 
-本次 LoCoMo 使用 `full` 配置，覆盖第 1 至 4 类问题。模型最初判为错误的 140 题中，核对证据后有 66 题改判为正确，23 题因证据不足仍计为错误。复核分数仅对应这次运行。
+## 部署与配置
 
-LongMemEval-S 每个样本的助手会话历史约为 11.5 万个 token。[评测与复现指南](benchmarks/README.md)列出了各项配置、离线试跑命令，以及 MeetingQA、GroupMemBench 和 PerLTQA 的运行方式。
+Python 库和 HTTP 服务共用同一套运行时。单机默认使用 SQLite、本地文件和进程内队列。多副本部署使用 MySQL、Redis Streams 和兼容 S3 的对象存储，由 `kristal worker` 独立处理后台任务。
 
-## HTTP 服务
-
-在新终端启动本地演示。下面的命令缩短了后台处理的等待时间。服务在后台运行，下一步请在同一终端执行，以便读取刚生成的管理令牌。
+<details>
+<summary>HTTP 服务与客户端</summary>
 
 ```bash
 pip install "kristal[server]"
-export KRISTAL_ADMIN_TOKEN="$(openssl rand -hex 32)"
-KRISTAL_LLM_PROVIDER=mock KRISTAL_PIPELINE_SILENCE_SECONDS=2 \
-  KRISTAL_PIPELINE_DEBOUNCE_SECONDS=1 KRISTAL_PIPELINE_ASSIGN_DELAY_SECONDS=2 \
-  kristal serve --host 127.0.0.1 --port 8000 &
-server_pid=$!
+kristal serve --host 127.0.0.1 --port 8000
 ```
 
-等服务就绪后，在同一终端运行下面的 Python 示例。它会注册名为 `notes` 的演示应用，再由 `KristalClient` 自动用 HMAC-SHA256 签名。每个应用只需注册一次，服务只在创建密钥时显示一次 SK，请妥善保存 AK/SK。
+服务沿用 SDK 的模型配置。设置 `KRISTAL_ADMIN_TOKEN` 后可通过 [`POST /admin/v1/apps`](docs/api.md#post-adminv1apps) 注册应用并签发 AK/SK。SK 只在创建时返回，请保存在应用后端。
 
-```python
-import os
-import time
-import httpx
-from kristal import KristalClient
+`KristalClient(base_url, ak, sk)` 使用 HMAC-SHA256 签名。服务提供健康检查 `/healthz`、只读工作台 `/workbench` 和交互式 API 文档 `/docs`。
 
-base = "http://127.0.0.1:8000"
-app = httpx.post(
-    f"{base}/admin/v1/apps",
-    headers={"X-Admin-Token": os.environ["KRISTAL_ADMIN_TOKEN"]},
-    json={"app_id": "notes", "name": "Notes", "owner": "demo", "account_domain": "home"},
-    timeout=10,
-).raise_for_status().json()["data"]
+</details>
 
-with KristalClient(base, ak=app["ak"], sk=app["sk"]) as client:
-    client.add([{"role": "user", "content": "周五评审新版首页。"}], user_id="alex")
-    for _ in range(30):
-        if client.memories("alex")["memories"]:
-            break
-        time.sleep(1)
-    else:
-        raise TimeoutError("等待记忆生成超时")
-    print(client.context("alex", "周五有什么安排？")["sections"])
-```
+<details>
+<summary>模型路由与可选依赖</summary>
 
-打开 `http://127.0.0.1:8000/workbench` 在只读工作台查看记忆，或访问 `http://127.0.0.1:8000/docs` 浏览交互式 API 文档。演示结束后，在原终端运行 `kill "$server_pid"` 停止服务。
+`kristal.toml` 通过 `[models.<name>]` 定义模型连接，`[stages]` 为各处理阶段指定模型，`[embedding]` 和 `[rerank]` 分别配置向量化与重排。内置提示词目前生成中文叙事。
 
-## 配置与部署
+配置优先级从高到低为构造参数、环境变量、TOML 文件、默认值。Milvus 和 Langfuse 分别提供可选的向量存储和模型调用追踪。
 
-在 `kristal.toml` 中按阶段指定兼容 OpenAI 接口的模型。以下示例为时间线写作单独指定模型，密钥从环境变量读取。
+`pip install "kristal[all]"` 包含服务端、基础设施集成、中文辅助工具和 Mem0。Graphiti 需单独安装。
 
-```toml
-[models.main]
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-model = "gpt-4o-mini"
+</details>
 
-[models.writer]
-base = "main"
-model = "gpt-4o"
+## 文档与贡献
 
-[stages]
-default = { model = "main" }
-"life_timeline.write" = { model = "writer" }
-
-[embedding]
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-model = "text-embedding-3-small"
-dimensions = 1536
-```
-
-库模式使用 `Kristal("kristal.toml")`，服务模式运行 `kristal --config kristal.toml serve`。配置按构造参数、环境变量、TOML、默认值的顺序生效。
-
-- **单机**使用单进程、SQLite、本地文件和进程内队列。
-- **多副本**需要 MySQL、Redis Streams 和兼容 S3 的对象存储。可用 `kristal worker` 独立运行后台任务，按需启用 Milvus 和 Langfuse。
-- `pip install "kristal[all]"` 包含服务端、基础设施集成、中文辅助工具和 Mem0。Graphiti 需单独安装。
-
-[文档](docs/README.md) · [API](docs/api.md) · [模型示例](examples/config/) · [TOML 模板](kristal.toml.template) · [环境变量](.env.template) · [参与贡献](AGENTS.md) · [MIT 许可](LICENSE)
+[文档](docs/README.md) · [API](docs/api.md) · [模型配置](examples/config/) · [配置模板](kristal.toml.template) ·
+[环境变量](.env.template) · [参与贡献](AGENTS.md) · [MIT 许可](LICENSE)

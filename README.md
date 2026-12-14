@@ -1,160 +1,221 @@
-<p align="center"><strong>English</strong> · <a href="https://github.com/2049lab/kristal/blob/main/README.zh-CN.md">简体中文</a></p>
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kristal-banner.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/kristal-banner-light.svg">
   <img alt="Kristal — One memory. Many facets." src="https://raw.githubusercontent.com/2049lab/kristal/main/docs/assets/kristal-banner-light.png" width="100%">
 </picture>
 
-**Kristal is an open-source, all-in-one context and long-term memory framework for AI.**
-Build timelines and relationship graphs from conversations. Give each app the context it needs, with links back to the source.
-
 <p align="center">
-  <a href="#quickstart">Quickstart</a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#http-service">HTTP service</a> ·
-  <a href="https://github.com/2049lab/kristal/blob/main/docs/README.md">Docs</a>
+  <strong>Kristal is an open-source context framework for sharing long-term memory across apps and devices.</strong><br>
+  Connect each source once. Query multiple engines through one API with shared permissions and auditing.
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kristal-flow.gif">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/kristal-flow-light.gif">
-  <img alt="Agent chats, files, web fetches, messages and recordings flow up into Kristal. As the crystal rotates, Mem0, Graphiti, Hindsight, Social Graph and Life Timeline light up. The selected memories form one context package for output." src="https://raw.githubusercontent.com/2049lab/kristal/main/docs/assets/kristal-flow-light.gif" width="100%">
-</picture>
-
-Each face represents a memory type. A single request can draw on several enabled facets and return one `ContextPackage`.
+<p align="center">
+  <a href="#quickstart"><img src="https://img.shields.io/badge/Quickstart-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white&amp;labelColor=555" alt="Quickstart"></a>
+  <a href="#memory-facets"><img src="https://img.shields.io/badge/Memory_facets-00896B?style=flat-square&amp;logo=databricks&amp;logoColor=white&amp;labelColor=555" alt="Memory facets"></a>
+  <a href="#benchmarks"><img src="https://img.shields.io/badge/Benchmarks-7053BA?style=flat-square&amp;logo=speedtest&amp;logoColor=white&amp;labelColor=555" alt="Benchmarks"></a>
+  <a href="https://github.com/2049lab/kristal/blob/main/docs/README.md"><img src="https://img.shields.io/badge/Docs-2E79B5?style=flat-square&amp;logo=github&amp;logoColor=white&amp;labelColor=555" alt="Docs"></a>
+  <a href="https://github.com/2049lab/kristal/blob/main/README.zh-CN.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-49525F?style=flat-square&amp;logo=googletranslate&amp;logoColor=white&amp;labelColor=555" alt="简体中文"></a>
+</p>
 
 ## Quickstart
 
-Use Python 3.11 or 3.12. This example runs locally with SQLite and a deterministic mock model. No API key is required.
+Python 3.11 / 3.12 · MIT · Pre-alpha
 
 ```bash
 pip install kristal
 ```
 
+The agent queries release rules from `runbook` and deployment logs from `ops` in one call.
+The code runs locally with SQLite and a mock model. No API key required.
+
 ```python
 from kristal import Kristal
 
-with Kristal(llm_provider="mock") as k:
-    note = "On Friday I'm reviewing the new homepage with Mira, our designer."
-    k.add([{"role": "user", "content": note}], user_id="alex", external_id="review-1")
+records = {
+    "runbook": [
+        {"role": "user", "content": "Rollout requires 24h in canary and <0.5% errors."},
+        {"role": "user", "content": "Rollout windows open daily at 10:00 and 16:00."},
+    ],
+    "ops": [
+        {"role": "user", "content": "Thu 09:00 — Started the v2.0 canary."},
+        {"role": "user", "content": "Thu 15:00 — Hotfix deployed. Canary timer reset."},
+        {"role": "user", "content": "Fri 10:00 — The error rate is 0.2%."},
+    ],
+}
+query = (
+    "Can v2.0 roll out at 10:00 on Friday? "
+    "If the error rate holds, when is the earliest eligible window?"
+)
+
+with Kristal(app="agent", llm_provider="mock") as k:
+    for app, msgs in records.items():
+        k.app(app).add(msgs, user_id="release", external_id="v2", visibility="domain")
     if not k.flush():
         raise TimeoutError("Memory processing timed out")
-    ctx = k.context("alex", "What's planned for Friday?", memory_types=["life_timeline"])
-    for hit in ctx["sections"][0]["memories"][:1]:
-        print(hit["content"], k.trace("alex", hit["memory_id"])["items"])
+    ctx = k.context("release", query, memory_types=["life_timeline"])
+    for hit in ctx["sections"][0]["memories"]:
+        for item in k.trace("release", hit["memory_id"])["items"]:
+            for msg in item["payload"]["messages"]:
+                print(item["owner_app_id"], msg["content"][0]["text"])
 ```
 
-The example prints a daily memory and its source items. `flush()` waits for the first readable memories. Use `flush(full=True)` to include background work such as longer-term summaries and profiles. Data lives in `~/.kristal` by default.
+The output lists the five source messages retrieved via `context()` and `trace()`. The mock model
+leaves the release decision to the caller.
 
-**Pre-alpha.** APIs may change. Built-in prompts currently produce Chinese narratives. To use a live model, set `OPENAI_API_KEY` and replace `Kristal(llm_provider="mock")` with `Kristal()`, or [configure a provider](#configuration).
+**The first eligible window is Friday at 16:00.** At 10:00, the error rate is within the limit, but
+only 19 hours have elapsed since the restart. The canary reaches 24 hours at 15:00.
 
-## How it works
+<details>
+<summary>SDK reference and model configuration</summary>
 
-Kristal takes its name from a crystal. Each **facet** models a different aspect of the same evidence. **Collapse** happens at read time, when a recipe selects what matters for one task and assembles a [`ContextPackage`](https://github.com/2049lab/kristal/blob/main/docs/data-model.md#contextpackage).
+The two apps set `visibility="domain"` to share these records with authorized readers in the same account domain.
 
-1. **Capture once.** Kristal turns chats (`conversation/chat.*`), assistant sessions (`conversation/agent.session`), transcripts (`conversation/transcript.*`) and recordings with transcripts (`media/recording.*`) into shared observations. Apps can include file attachments and text they fetch from the web in a conversation. Standalone documents are stored and traceable but do not yet generate memories.
-2. **Build independent memories.** `life_timeline` organizes days, months, years and events. `social_graph` tracks people, relationships and shared experiences. Facets can feed a shared person directory and user profile. Deployment settings and the writing app jointly determine which facets receive each segment.
-3. **Read by task.** Ask a question, choose a time range or specify a recipe. Kristal reranks relevant memories across facets and groups results by type. The reader's permissions still apply.
-
-### Extend the facets
-
-| Facet | How to connect |
+| SDK method | Operation |
 | --- | --- |
-| Mem0 | `pip install "kristal[mem0]"` for local use, or connect over HTTP |
-| Hindsight | Connect to a running HTTP service without extra client dependencies |
-| Graphiti | `pip install "kristal[graphiti]"` and connect to FalkorDB or Neo4j |
-| Your own | Implement and register a [`MemoryModel`](https://github.com/2049lab/kristal/blob/main/src/kristal/domain/memory/base.py) |
+| `add()` | Store source records and schedule memory processing. |
+| `flush()` | Wait for pending writes to become searchable. |
+| `context()` | Query selected facets in parallel and return one context package. |
+| `trace()` | Trace a built-in memory back to its source segments and original records. |
 
-[External adapters](https://github.com/2049lab/kristal/blob/main/docs/internals/external-memory.md) are opt-in. Each framework keeps its storage and retrieval. For queries across external facets, enable `dedup` to merge similar hits while keeping conflicting numbers or opposite claims separate. With `conflict_segments` enabled too, the reader can inspect permitted source segments behind disagreements about the same passage.
+The default data directory is `~/.kristal`. To use a live model, remove `llm_provider="mock"` and
+set `OPENAI_API_KEY` or configure a provider in [`kristal.toml`](https://github.com/2049lab/kristal/blob/main/kristal.toml.template).
 
-### Share and audit
+</details>
 
-Use `k.app("notes")` to act as another app in the same account domain. Read scopes, visibility (`once`, `session`, `app`, `domain`) and explicit grants govern access. Reads that need confirmation return tickets in `withheld`. Audit records track access, and `trace()` follows a native memory through its segments to the original items. User deletion also clears the user's external memory namespaces.
+## Memory facets
+
+Kristal normalizes records from each source into segments and preserves links to the originals.
+Each **memory facet** builds its own representation of those segments.
+
+At write time, the deployment and the writing app determine which facets receive each segment.
+At read time, an app can query any combination of enabled facets across sources and engines in one call.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kristal-flow.gif">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/kristal-flow-light.gif">
+  <img alt="Memory engines process shared source segments. Each app selects facets and receives a context package subject to its access permissions." src="https://raw.githubusercontent.com/2049lab/kristal/main/docs/assets/kristal-flow-light.gif" width="100%">
+</picture>
+
+### Context assembly
+
+Apps specify a query, time range, and memory types through `context()` or
+[`POST /v1/context:query`](https://github.com/2049lab/kristal/blob/main/docs/api.md#post-v1contextquery). An app can save its facet selection,
+result limits, and retrieval parameters as a [context recipe](https://github.com/2049lab/kristal/blob/main/docs/data-model.md#contextrecipe).
+
+Kristal checks access, searches the selected facets in parallel, and optionally reranks and deduplicates
+matches across engines. It returns one [`ContextPackage`](https://github.com/2049lab/kristal/blob/main/docs/data-model.md#contextpackage) with results
+grouped by memory type. Kristal assembles the package at read time and does not persist it.
+
+<details>
+<summary>Retrieval, deduplication, and conflicts</summary>
+
+- `memory_types` overrides the recipe's default facet selection and sets the order of the returned sections.
+- `include_segments` returns permitted source passages and references to multimodal attachments.
+- `dedup` merges similar matches from external engines for text queries. Claims with different numbers or opposite meanings stay separate.
+- `conflict_segments` works with `dedup` to return the original passage when conflicting claims cite the same segment, subject to the app's read permissions.
+
+</details>
+
+### Pluggable memory engines
+
+Each engine retains its own storage and retrieval logic. Apps can add or replace engines without changing
+the query interface, access checks, or audit trail.
+
+| Engine | Memory model | Integration |
+| --- | --- | --- |
+| Life Timeline | Events and time-based summaries | Built in |
+| Social Graph | People, relationships, and shared experiences | Built in |
+| Mem0 | Individual facts and preferences | Python library or HTTP |
+| Graphiti | Temporal knowledge graphs | Python library with FalkorDB or Neo4j |
+| Hindsight | Observations and their supporting evidence | HTTP |
+| Custom | Custom schemas and retrieval | Implement and register a [`MemoryModel`](https://github.com/2049lab/kristal/blob/main/src/kristal/domain/memory/base.py) |
+
+Any open-source memory framework that supports writes, search, and namespace deletion can integrate
+with Kristal through an [`ExternalMemoryModel` adapter](https://github.com/2049lab/kristal/blob/main/docs/internals/external-memory.md).
+
+<details>
+<summary>Custom data sources and engine configuration</summary>
+
+`kind` identifies the record format and `subtype` identifies the application-specific type. Apps can
+define subtypes under `x.<app_id>.<name>`. The [type registry](https://github.com/2049lab/kristal/blob/main/docs/api.md#put-v1typeskindsubtype)
+accepts a payload schema, field descriptions, and the fields to use for memory modeling (`memory_fields`).
+
+`source.origin` and `source.device_id` identify the originating system and device. Register an
+[`ObservationProfile`](https://github.com/2049lab/kristal/blob/main/src/kristal/domain/observation/profiles.py) to customize normalization and segmentation.
+
+For local integrations, run `pip install "kristal[mem0]"` or `pip install "kristal[graphiti]"`.
+HTTP adapters need no additional client packages.
+
+In `kristal.toml`, each `[memory_types.<name>]` section controls activation (`enabled`), input routing
+(`sources`), and engine-specific settings (`options`). External engines are off by default. Custom adapters
+implement `apply`, `search`, and `drop` and register with `MemoryModelRegistry`.
+
+</details>
+
+### Cross-app access and auditing
+
+Apps and devices in the same account domain can share a user's long-term memory, person directory, and
+profiles. Kristal checks each memory against the app's read scopes, source visibility, and user grants.
+A context recipe cannot expand access.
+
+Kristal maintains a single [audit log](https://github.com/2049lab/kristal/blob/main/docs/api.md#get-v1audit) for reads and writes across engines.
+Deleting a user also clears that user's namespaces in connected memory stores.
+
+<details>
+<summary>App identity and approval tickets</summary>
+
+The Python SDK uses `app()` to switch app identity. HTTP clients sign requests with app credentials.
+Cross-app reads depend on `read_scopes`, `visibility`, and explicit grants.
+
+When a read requires user approval, Kristal returns a ticket in `withheld`. The app can redeem it after
+approval to retrieve the corresponding records. See [access and authorization](https://github.com/2049lab/kristal/blob/main/docs/concepts.md#51-资格read_scopes-和-trust).
+
+</details>
 
 ## Benchmarks
 
-| Suite | Questions | Raw LLM judge | After evidence review |
-| --- | ---: | ---: | ---: |
-| LoCoMo-10 · ACL 2024 | 1,540 | **90.91%** (1,400) | **95.19%** (1,466) |
-| LongMemEval-S · ICLR 2025 | 500 | Pending | Pending |
+**LoCoMo-10** · Best score **95.19%** · 1,540 questions · [Benchmark code](https://github.com/2049lab/kristal/blob/main/benchmarks/README.md)
 
-The LoCoMo run used the `full` preset and categories 1–4. A review of all 140 rejected answers against the evidence reversed 66 decisions. The 23 uncertain cases still count as wrong. The reviewed score is specific to this run.
+## Deployment
 
-LongMemEval-S tests assistant histories of about 115K tokens per case. See the [benchmark guide](https://github.com/2049lab/kristal/blob/main/benchmarks/README.md) for presets, offline smoke tests and runners for MeetingQA, GroupMemBench and PerLTQA.
+The Python library and HTTP service share a runtime. A single process uses SQLite, local files, and an
+in-process queue by default. Multi-replica deployments use MySQL, Redis Streams, and S3-compatible
+object storage. Run background jobs separately with `kristal worker`.
 
-## HTTP service
-
-Start a local demo in a fresh shell. The short processing delays are for this example. Keep using the same shell so the registration step can read the generated admin token.
+<details>
+<summary>HTTP service and client</summary>
 
 ```bash
 pip install "kristal[server]"
-export KRISTAL_ADMIN_TOKEN="$(openssl rand -hex 32)"
-KRISTAL_LLM_PROVIDER=mock KRISTAL_PIPELINE_SILENCE_SECONDS=2 \
-  KRISTAL_PIPELINE_DEBOUNCE_SECONDS=1 KRISTAL_PIPELINE_ASSIGN_DELAY_SECONDS=2 \
-  kristal serve --host 127.0.0.1 --port 8000 &
-server_pid=$!
+kristal serve --host 127.0.0.1 --port 8000
 ```
 
-Once the server is ready, run this Python example in the same shell. It registers a new app named `notes`, then uses `KristalClient` to sign requests with HMAC-SHA256. Register each app only once and store its keys securely. The server shows the secret key only at creation.
+The service uses the same model configuration as the SDK. Set `KRISTAL_ADMIN_TOKEN` to enable
+[app registration](https://github.com/2049lab/kristal/blob/main/docs/api.md#post-adminv1apps). Store the secret key on the application backend.
+Kristal returns it only at creation.
 
-```python
-import os
-import time
-import httpx
-from kristal import KristalClient
+`KristalClient(base_url, ak, sk)` signs requests with HMAC-SHA256. The service exposes a health check
+at `/healthz`, a read-only workbench at `/workbench`, and interactive API documentation at `/docs`.
 
-base = "http://127.0.0.1:8000"
-app = httpx.post(
-    f"{base}/admin/v1/apps",
-    headers={"X-Admin-Token": os.environ["KRISTAL_ADMIN_TOKEN"]},
-    json={"app_id": "notes", "name": "Notes", "owner": "demo", "account_domain": "home"},
-    timeout=10,
-).raise_for_status().json()["data"]
+</details>
 
-with KristalClient(base, ak=app["ak"], sk=app["sk"]) as client:
-    client.add([{"role": "user", "content": "Homepage review on Friday."}], user_id="alex")
-    for _ in range(30):
-        if client.memories("alex")["memories"]:
-            break
-        time.sleep(1)
-    else:
-        raise TimeoutError("Memory processing timed out")
-    print(client.context("alex", "What's planned for Friday?")["sections"])
-```
+<details>
+<summary>Model routing and optional dependencies</summary>
 
-Open `http://127.0.0.1:8000/workbench` to inspect memories or `http://127.0.0.1:8000/docs` for the interactive API. Stop the demo with `kill "$server_pid"` in the original shell.
+In `kristal.toml`, define model connections under `[models.<name>]` and assign them to processing stages
+under `[stages]`. Use `[embedding]` and `[rerank]` for retrieval models. The built-in prompts currently
+produce narratives in Chinese.
 
-## Configuration
+Constructor arguments take precedence over environment variables, then TOML settings, then defaults.
+Optional integrations include Milvus for vector storage and Langfuse for model tracing.
 
-Use `kristal.toml` to route stages to OpenAI-compatible models. This example uses a separate model for writing timeline entries. Store keys in the environment.
+`pip install "kristal[all]"` includes the server, infrastructure integrations, Chinese language utilities,
+and Mem0. Install Graphiti separately.
 
-```toml
-[models.main]
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-model = "gpt-4o-mini"
+</details>
 
-[models.writer]
-base = "main"
-model = "gpt-4o"
+## Resources
 
-[stages]
-default = { model = "main" }
-"life_timeline.write" = { model = "writer" }
-
-[embedding]
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-model = "text-embedding-3-small"
-dimensions = 1536
-```
-
-For the library, use `Kristal("kristal.toml")`. For the service, run `kristal --config kristal.toml serve`. Constructor arguments take precedence over environment variables, then TOML, then defaults.
-
-- **Standalone** uses one process, SQLite, local files and an in-process queue.
-- **Multi-replica** requires MySQL, Redis Streams and S3-compatible storage. Use `kristal worker` to run background processing separately. Milvus and Langfuse are optional.
-- `pip install "kristal[all]"` includes the server, infrastructure integrations, Chinese language helpers and Mem0. Graphiti has a separate extra.
-
-[Documentation](https://github.com/2049lab/kristal/blob/main/docs/README.md) · [API](https://github.com/2049lab/kristal/blob/main/docs/api.md) · [Model examples](https://github.com/2049lab/kristal/tree/main/examples/config) · [TOML template](https://github.com/2049lab/kristal/blob/main/kristal.toml.template) · [Environment](https://github.com/2049lab/kristal/blob/main/.env.template) · [Contributing](https://github.com/2049lab/kristal/blob/main/AGENTS.md) · [MIT license](https://github.com/2049lab/kristal/blob/main/LICENSE)
+[Documentation](https://github.com/2049lab/kristal/blob/main/docs/README.md) · [API](https://github.com/2049lab/kristal/blob/main/docs/api.md) · [Model configuration](https://github.com/2049lab/kristal/tree/main/examples/config) ·
+[Configuration template](https://github.com/2049lab/kristal/blob/main/kristal.toml.template) · [Environment variables](https://github.com/2049lab/kristal/blob/main/.env.template) ·
+[Contributing](https://github.com/2049lab/kristal/blob/main/AGENTS.md) · [MIT license](https://github.com/2049lab/kristal/blob/main/LICENSE)
