@@ -14,6 +14,7 @@
   <a href="#memory-facets"><img src="https://img.shields.io/badge/Memory_facets-00896B?style=flat-square&amp;logo=databricks&amp;logoColor=white&amp;labelColor=555" alt="Memory facets"></a>
   <a href="#benchmarks"><img src="https://img.shields.io/badge/Benchmarks-7053BA?style=flat-square&amp;logo=speedtest&amp;logoColor=white&amp;labelColor=555" alt="Benchmarks"></a>
   <a href="https://github.com/2049lab/kristal/blob/main/docs/README.md"><img src="https://img.shields.io/badge/Docs-2E79B5?style=flat-square&amp;logo=github&amp;logoColor=white&amp;labelColor=555" alt="Docs"></a>
+  <a href="https://github.com/2049lab/kristal/blob/main/contribution.md"><img src="https://img.shields.io/badge/Contributing-C45132?style=flat-square&amp;logo=git&amp;logoColor=white&amp;labelColor=555" alt="Contributing"></a>
   <a href="https://github.com/2049lab/kristal/blob/main/README.zh-CN.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-49525F?style=flat-square&amp;logo=googletranslate&amp;logoColor=white&amp;labelColor=555" alt="简体中文"></a>
 </p>
 
@@ -217,8 +218,13 @@ and Mem0. Install Graphiti separately.
 
 </details>
 
+## Contributing
+
+Kristal follows GitHub Flow. Create a short-lived branch from the latest `main` and open a PR against `main`.
+See the [contribution guide](https://github.com/2049lab/kristal/blob/main/contribution.md) for branch names, local checks, and merge requirements.
+
 ## Resources
 
 [Documentation](https://github.com/2049lab/kristal/blob/main/docs/README.md) · [API](https://github.com/2049lab/kristal/blob/main/docs/api.md) · [Model configuration](https://github.com/2049lab/kristal/tree/main/examples/config) ·
 [Configuration template](https://github.com/2049lab/kristal/blob/main/kristal.toml.template) · [Environment variables](https://github.com/2049lab/kristal/blob/main/.env.template) ·
-[Contributing](https://github.com/2049lab/kristal/blob/main/AGENTS.md) · [MIT license](https://github.com/2049lab/kristal/blob/main/LICENSE)
+[Engineering guide](https://github.com/2049lab/kristal/blob/main/AGENTS.md) · [MIT license](https://github.com/2049lab/kristal/blob/main/LICENSE)

@@ -14,6 +14,7 @@
   <a href="#记忆切面"><img src="https://img.shields.io/badge/%E8%AE%B0%E5%BF%86%E5%88%87%E9%9D%A2-00896B?style=flat-square&amp;logo=databricks&amp;logoColor=white&amp;labelColor=555" alt="记忆切面"></a>
   <a href="#公开评测"><img src="https://img.shields.io/badge/%E5%85%AC%E5%BC%80%E8%AF%84%E6%B5%8B-7053BA?style=flat-square&amp;logo=speedtest&amp;logoColor=white&amp;labelColor=555" alt="公开评测"></a>
   <a href="docs/README.md"><img src="https://img.shields.io/badge/%E6%96%87%E6%A1%A3-2E79B5?style=flat-square&amp;logo=github&amp;logoColor=white&amp;labelColor=555" alt="文档"></a>
+  <a href="contribution.md"><img src="https://img.shields.io/badge/%E5%8F%82%E4%B8%8E%E8%B4%A1%E7%8C%AE-C45132?style=flat-square&amp;logo=git&amp;logoColor=white&amp;labelColor=555" alt="参与贡献"></a>
   <a href="README.md"><img src="https://img.shields.io/badge/English-49525F?style=flat-square&amp;logo=googletranslate&amp;logoColor=white&amp;labelColor=555" alt="English"></a>
 </p>
 
@@ -184,5 +185,8 @@ kristal serve --host 127.0.0.1 --port 8000
 
 ## 文档与贡献
 
+Kristal 采用 GitHub Flow。从最新的 `main` 创建短期分支，完成后向 `main` 提交 PR。
+分支命名、本地检查和合并要求见[贡献指南](contribution.md)。
+
 [文档](docs/README.md) · [API](docs/api.md) · [模型配置](examples/config/) · [配置模板](kristal.toml.template) ·
-[环境变量](.env.template) · [参与贡献](AGENTS.md) · [MIT 许可](LICENSE)
+[环境变量](.env.template) · [开发规范](AGENTS.md) · [MIT 许可](LICENSE)
