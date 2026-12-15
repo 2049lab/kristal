@@ -61,6 +61,7 @@ defaults (SQLite, in-process queue, local directory, vectors in the database).
 ```
 kristal/
 ├── AGENTS.md          this guide
+├── contribution.md    GitHub Flow, local checks, and pull request requirements
 ├── README.md          overview, quickstart, configuration
 ├── LICENSE            MIT
 ├── pyproject.toml     package metadata and dependencies
@@ -68,7 +69,7 @@ kristal/
 ├── docs/              documentation, see §2
 ├── src/kristal/       framework code, see §3
 ├── tests/             tests by layer, see §7; sample data in tests/fixtures/mock_data (fictional)
-├── .github/           CI
+├── .github/           CI, code owners, contributor entry point, and PR template
 ├── examples/          example configuration (model providers)
 ├── benchmarks/        public benchmark harnesses (not packaged; datasets and results are gitignored)
 └── scripts/           maintenance and load-test scripts
@@ -341,8 +342,10 @@ cp .env.template .env                                     # optional; kristal.to
 ## 8. Git and pull requests
 
 - `main` is always releasable: tests pass and the server starts.
-- Work on branches (`feat/<topic>`, `fix/<topic>`, `docs/<topic>`) and merge through pull requests with at least one
-  review and green CI.
+- Follow [GitHub Flow](contribution.md). Branch from the latest `main`, keep the branch short-lived, and target
+  `main` directly. See the [contribution guide](contribution.md#create-a-branch) for branch prefixes.
+- Before squash-merging, sync with `main`, pass all five [CI checks](.github/workflows/ci.yml), resolve review
+  threads, and obtain [code owner](.github/CODEOWNERS) approval. Changes to the diff invalidate prior approvals.
 - One commit does one thing. **Commit messages, PR titles and descriptions are in English**: an imperative summary line
   (≤ 72 characters), a blank line, then *why* the change was made.
 - Protocol changes and the matching code change belong in the same pull request.
