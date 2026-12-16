@@ -160,8 +160,11 @@ class Kristal:
         for i, m in enumerate(messages):
             role = m.get("role")
             role = role if role == "user" or role in keep else "participant"
+            raw_content = m["content"]
+            content = [dict(b) for b in raw_content] if isinstance(raw_content, list) else [
+                {"type": "text", "text": str(raw_content)}]
             msg: dict[str, Any] = {"id": str(m.get("id") or f"m{i}"), "role": role, "at": m.get("at") or now,
-                                   "content": [{"type": "text", "text": str(m["content"])}]}
+                                   "content": content}
             if role in ("user", "participant"):
                 sender: dict[str, Any] = {"id": "user" if role == "user" else str(m.get("name") or m.get("role") or "other")}
                 if m.get("name"):

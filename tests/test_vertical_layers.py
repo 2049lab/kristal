@@ -482,3 +482,107 @@ def test_forward_compatibility_zero_ddl_and_list_performance(tmp_path):
         assert full_page["total"] == 500 and len(full_page["items"]) == 20
         assert full_page["items"][0]["payload"]["content"][0]["text"] == heavy_note
         assert light_ms < 250 and full_ms < 500, f"Unexpected latency: light={light_ms:.1f}ms full={full_ms:.1f}ms"
+
+
+def test_exact_roundtrip_fidelity_for_items_and_segments_with_multimodal(tmp_path):
+    """验证全部 5 类 Item（含多模态图片/音频/自定义 JSON 块）原样进原样出，以及 Segment 返回结构与 context(include_segments=True) 严格一致。"""
+    from kristal.api.objects import TypeDefinition
+
+    with Kristal(data_dir=tmp_path / "rt", storage="sqlite", pipeline="local", app="rt-app",
+                 llm_provider="mock", pipeline_silence_seconds=1, pipeline_debounce_seconds=1) as k:
+        img_bytes = b"\x89PNG\r\n\x1a\nfidelity-image-bytes"
+        aud_bytes = b"ID3fidelity-audio-bytes"
+        b_img = k.put_blob(img_bytes, user_id="u_rt", mime_type="image/png", name="menu.png")
+        b_aud = k.put_blob(aud_bytes, user_id="u_rt", mime_type="audio/mp4", name="meeting.m4a")
+        k.services.config.put_type(k._caller("u_rt"), "custom", "x.rt-app.clip", TypeDefinition(version="1"))
+
+        # 简写 k.add(messages=[...]) 直接传多模态内容块数组也原样保留
+        k.add(messages=[{
+            "id": "mm1",
+            "role": "user",
+            "at": "2026-12-16T09:30:00+08:00",
+            "content": [
+                {"type": "text", "text": "看这张架构白板"},
+                {"type": "image", "ref": {"blob_id": b_img["blob_id"]}, "mime_type": "image/png", "name": "menu.png"},
+            ],
+        }], user_id="u_rt", external_id="short-mm", subtype="chat.im")
+
+        raw_items = [
+            {
+                "schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "chat.im",
+                "external_id": "conv-full", "occurred_at": "2026-12-16T10:00:00+08:00",
+                "source": {"origin": "macos", "device_id": "mac-pro"},
+                "context": {"description": "点餐群聊", "focus": ["偏好"]},
+                "metadata": {"room": "r1", "flags": {"starred": True}},
+                "payload": {
+                    "title": "午餐讨论",
+                    "messages": [{
+                        "id": "m1", "role": "user", "at": "2026-12-16T10:00:05+08:00",
+                        "content": [
+                            {"type": "text", "text": "菜单在这里"},
+                            {"type": "image", "ref": {"blob_id": b_img["blob_id"]}, "mime_type": "image/png",
+                             "name": "menu.png", "caption": "今日菜单"},
+                            {"type": "json", "data": {"custom_card_id": 99}},
+                        ],
+                    }],
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+                "external_id": "media-rec", "occurred_at": "2026-12-16T11:00:00+08:00",
+                "payload": {
+                    "media_type": "audio", "duration_ms": 15000, "ref": {"blob_id": b_aud["blob_id"]},
+                    "transcript": {"segments": [{"time_ms": [1000, 6000], "role": "user", "text": "确认上线窗口。"}]},
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "photo",
+                "external_id": "media-photo", "occurred_at": "2026-12-16T12:00:00+08:00",
+                "payload": {"media_type": "image", "ref": {"blob_id": b_img["blob_id"]}, "caption": "现场照片"},
+            },
+            {
+                "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+                "external_id": "doc-note", "occurred_at": "2026-12-16T13:00:00+08:00",
+                "payload": {
+                    "title": "设计纪要", "content": [{"type": "text", "text": "纵横切面统一"}],
+                    "attachments": [{"type": "image", "ref": {"blob_id": b_img["blob_id"]}}],
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.heart_rate",
+                "external_id": "evt-hr", "occurred_at": "2026-12-16T14:00:00+09:00",
+                "payload": {"value": 70, "unit": "bpm", "attributes": {"resting": True}},
+            },
+            {
+                "schema_version": "1.0", "kind": "custom", "kind_version": "1", "subtype": "x.rt-app.clip",
+                "type_version": "1", "external_id": "cust-clip", "occurred_at": "2026-12-16T15:00:00+08:00",
+                "payload": {"url": "https://example.org", "nested": {"tags": ["a", "b"]}},
+            },
+        ]
+        assert all(r["status"] == "accepted" for r in k.add(items=raw_items, user_id="u_rt"))
+        assert k.flush(timeout=30)
+
+        # 1. Item 层：全部字段（含 occurred_at 原始时区偏移、嵌套 JSON、多模态引用）100% 原样进原样出
+        by_ext = {x["external_id"]: x for x in k.items("u_rt", page=1, page_size=20)["items"]}
+        for orig in raw_items:
+            got = by_ext[orig["external_id"]]
+            for key in ("schema_version", "kind", "kind_version", "subtype", "type_version", "external_id",
+                        "occurred_at", "source", "context", "metadata", "payload"):
+                if key in orig:
+                    assert got[key] == orig[key]
+        assert by_ext["short-mm"]["payload"]["messages"][0]["content"][1]["ref"]["blob_id"] == b_img["blob_id"]
+        assert k.read_blob("u_rt", b_img["blob_id"]) == img_bytes
+        assert k.read_blob("u_rt", b_aud["blob_id"]) == aud_bytes
+
+        # 2. Segment 层：多模态 inline 图片附件与音频 clip 附件齐全，且与 context(include_segments=True) 返回的段逐字段一致
+        segs = {s["subtype"]: s for s in k.segments("u_rt", page=1, page_size=20)["segments"]}
+        chat_seg = segs["chat.im"]
+        assert chat_seg["attachments"][0]["role"] == "inline"
+        assert chat_seg["attachments"][0]["ref"]["blob_id"] == b_img["blob_id"]
+        assert any(m.get("name") == "我" for m in chat_seg["mentions"])
+
+        rec_seg = segs["recording.meeting"]
+        assert rec_seg["attachments"][0]["role"] == "clip"
+        assert rec_seg["attachments"][0]["range_ms"] == [1000, 6000]
+        ctx_segs = k.context("u_rt", memory_types=["life_timeline"], include_segments=True)["segments"]
+        assert ctx_segs == [rec_seg]
