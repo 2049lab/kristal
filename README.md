@@ -179,6 +179,7 @@ approval to retrieve the corresponding records. See [access and authorization](h
 | --- | ---: | ---: |
 | [LoCoMo-10](https://github.com/2049lab/kristal/blob/main/benchmarks/README.md#3-running-evaluations) | 1,540 | **95.19%** |
 | [LongMemEval-S](https://github.com/2049lab/kristal/blob/main/benchmarks/README.md#4-reproducing-longmemeval-s-500-questions-iclr-2025) | 500 | **95.80%** |
+| [MeetingQA](https://github.com/2049lab/kristal/blob/main/benchmarks/README.md#5-reproducing-meetingqa-295-questions-iclr-2026) | 295 | **96.61%** |
 
 ## Deployment
 

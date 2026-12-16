@@ -458,12 +458,17 @@ class CallMeter:
         gen.run = metered_run  # type: ignore[method-assign]
 
         ret = k.services.ctx.retrieval
+        if ret is not None and self._limiter is not None and self._limiter.enabled:
+            ret.embed_timeout = max(ret.embed_timeout, 90.0)
+            ret.rerank_timeout = max(ret.rerank_timeout, 90.0)
         if ret is not None and ret.embedder is not None:
             emb = ret.embedder
             orig_embed = emb.embed
 
             def metered_embed(texts: list[str], **kw: Any) -> list[list[float]]:
                 mname = getattr(emb, "model", type(emb).__name__)
+                if self._limiter is not None and self._limiter.enabled:
+                    self._limiter.acquire(max(50, sum(len(str(t)) for t in texts) // 3))
                 t0 = time.perf_counter()
                 try:
                     return orig_embed(texts, **kw)
@@ -478,6 +483,8 @@ class CallMeter:
 
             def metered_score(query: str, docs: list[str]) -> list[float]:
                 mname = getattr(rk, "model", type(rk).__name__)
+                if self._limiter is not None and self._limiter.enabled:
+                    self._limiter.acquire(max(100, (len(query) + sum(len(str(d)) for d in docs)) // 3))
                 t0 = time.perf_counter()
                 try:
                     return orig_score(query, docs)
@@ -526,6 +533,9 @@ class BenchmarkHarness(ABC):
 
     suite_name: str
     per_case_subdirs: bool = True
+    # Source-segment excerpt budget for the answer prompt; suites with long single-thread sources (meetings) raise it.
+    segment_render_count: int = 4
+    segment_render_chars: int = 2000
 
     @abstractmethod
     def load_cases(self, *, max_cases: int | None = None, max_sessions: int | None = None,
@@ -906,7 +916,8 @@ class BenchmarkHarness(ABC):
                     pkg = k.context(case.user_id, q_query, recipe=preset.name)
                     search_ms = round((time.perf_counter() - t0) * 1000, 1)
                     ctx_text = render_context_package(
-                        pkg, user_prof, include_segments=preset.feed_segments_to_answerer, query=q_query
+                        pkg, user_prof, include_segments=preset.feed_segments_to_answerer, query=q_query,
+                        max_segments=self.segment_render_count, max_segment_chars=self.segment_render_chars,
                     )
                     t_ans = time.perf_counter()
                     if type(self).answer_question is BenchmarkHarness.answer_question:

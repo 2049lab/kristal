@@ -124,3 +124,41 @@ To re-evaluate a different retrieval preset against an already-ingested SQLite d
      benchmarks/results/longmemeval/reproduction_500q/hypotheses.jsonl.eval-results-gpt-4o \
      benchmarks/data/longmemeval/longmemeval_s_cleaned.json
    ```
+
+---
+
+## 5. Reproducing MeetingQA (295 Questions, ICLR 2026)
+
+`benchmarks.meetingqa.runner` evaluates all **295 evidence-linked questions** across **50 pooled multi-speaker product and engineering meetings** (`3,616` utterances, `115` distinct speakers; `23` of the `50` meetings carry no questions and act as similarity-dense distractors) from the official [`facebookresearch/AssoMem`](https://github.com/facebookresearch/AssoMem) release (`dataset/MeetingQA/meeting_qa_raw.json`, SHA-256 `1a4a525c4bfc5b1a6f3249f49735aca9d8fc526f609695cf504a06370ae8c46d`).
+
+### Protocol & Anti-Leakage Guarantees
+
+1. **Zero ground-truth leakage**: Only `speaker_id` and `transcript_message` are ingested into Kristal (`queries`, reference answers, `search_query`, and companion `topic` summaries are never passed to Kristal). Evidence utterances remain in `QuestionItem.extra` solely for post-hoc recall metrics and wrong-case auditing.
+2. **Single pooled workspace & speaker attribution**: All 50 meetings are ingested into one shared workspace user (`meetingqa_workspace`) whose `me` profile represents a non-speaking `Meeting Recorder`, while all 115 speakers are registered as distinct `Person` entries so multi-party attribution never collapses onto first-person `"me"`.
+3. **Neutral weekday timeline**: Because the upstream dataset carries no calendar timestamps, meetings are placed on consecutive weekdays with speaking-rate turn intervals, and the answer prompt quotes spoken deadline phrases verbatim (`"end of day Friday"`, `"next week"`) rather than converting synthetic dates.
+4. **Dual official judges & upstream export**: Every answer is graded by both the AssoMem paper's LLM-as-a-Judge prompt (Appendix D, `Win` / `Lose`, primary `correct` verdict matching published `Acc@6`) and the released repository's `INSTRUCTION_JUDGE` (`correct` / `incorrect`, parsed strictly so `"incorrect"` never matches `"correct"`), alongside Token F1, utterance-level evidence recall, and `hypotheses.jsonl` export.
+
+### Step-by-Step Full 295-Question Run (`fusion_segments`)
+
+1. Install Kristal with Mem0 and Graphiti support in a Python 3.11+ environment:
+   ```bash
+   python -m pip install -e ".[mem0,graphiti]"
+   ```
+2. Start a dedicated FalkorDB instance (e.g., port `6379`) and an open-source Hindsight HTTP service (`hindsight-api==1.3.2` with `pg0-embedded==0.18.1` on port `8888`, see Section 4 Step 2).
+3. Copy `benchmarks/configs/public_template.toml` to `local/kristal_eval.toml`, configure your OpenAI-compatible generation, embedding, and rerank endpoints, and run all 295 questions over the 50 pooled meetings:
+   ```bash
+   export HINDSIGHT_BASE_URL="http://127.0.0.1:8888"
+   export FALKORDB_HOST="127.0.0.1"
+   export FALKORDB_PORT="6379"
+   # Optional for air-gapped environments: export KRISTAL_MEETINGQA_DATA="/path/to/meeting_qa_raw.json"
+
+   python -m benchmarks.meetingqa.runner \
+     --preset fusion_segments \
+     --config local/kristal_eval.toml \
+     --out-dir benchmarks/results/meetingqa/reproduction_295q \
+     --workers 2 \
+     --max-rpm 96 \
+     --max-tpm 135000 \
+     --keep-sqlite
+   ```
+4. *(Optional)* Score the exported `hypotheses.jsonl` (`{"question_id", "question", "golden_answer", "hypothesis"}`) directly with the upstream [`facebookresearch/AssoMem`](https://github.com/facebookresearch/AssoMem) evaluation utilities (`evaluation/generation_metrics.py`).
