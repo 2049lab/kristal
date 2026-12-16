@@ -1,0 +1,51 @@
+name: PR Guardrails
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-guardrails-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-hygiene:
+    name: PR metadata and repository guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Classify diff scope
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          MERGE_BASE="$(git merge-base "$BASE_SHA" HEAD)"
+          DOCS_ONLY="$(python .github/scripts/check_repo_guards.py --base "$MERGE_BASE" --head HEAD --print-docs-only)"
+          echo "merge_base=$MERGE_BASE" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
+
+      - name: Validate PR title and template sections
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          PR_DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
+        run: python .github/scripts/check_pr_metadata.py
+
+      - name: Check repository layout, hygiene, and documentation links
+        env:
+          MERGE_BASE: ${{ steps.scope.outputs.merge_base }}
+        run: python .github/scripts/check_repo_guards.py --base "$MERGE_BASE" --head HEAD
