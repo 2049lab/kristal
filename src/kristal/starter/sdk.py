@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, BinaryIO, Iterable, Iterator, Mapping, Sequence
 
 from kristal.api.common import Access, Caller
 from kristal.domain.errors import DomainError
@@ -20,6 +22,28 @@ from kristal.domain.errors import DomainError
 from .config import settings_from
 
 KristalError = DomainError
+_BLOB_CHUNK = 1 << 20
+
+
+def _file_sha256(path: Path, max_bytes: int) -> tuple[int, str]:
+    from kristal.domain.errors import too_large
+    size = path.stat().st_size
+    if size > max_bytes:
+        raise too_large("文件超过大小限制", limit=max_bytes)
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for part in iter(lambda: f.read(_BLOB_CHUNK), b""):
+            h.update(part)
+    return size, h.hexdigest()
+
+
+def _file_chunks(path: Path) -> Iterator[bytes]:
+    with open(path, "rb") as f:
+        while True:
+            part = f.read(_BLOB_CHUNK)
+            if not part:
+                break
+            yield part
 
 # 库调用时的默认节奏：调用方通常一次交给一整段对话，不必等长录音那样的静默期【初值】
 LIBRARY_DEFAULTS = dict(pipeline_silence_seconds=2, pipeline_debounce_seconds=1, pipeline_assign_delay_seconds=2,
@@ -219,16 +243,151 @@ class Kristal:
         from kristal.api.capture.items import ItemsGetRequest
         from kristal.api.memory.types.life_timeline import LifeTimelineGetRequest
         from kristal.api.memory.types.social_graph import SocialGraphGetRequest
+        from kristal.application.support import partial
         caller = self._caller(user_id, _app)
         got = self.services.life_timeline.get(caller, _req(LifeTimelineGetRequest, memory_ids=[memory_id],
                                                            include_segments=True))
         if not got.get("memories") and not got.get("withheld"):
             got = self.services.social_graph.get(caller, _req(SocialGraphGetRequest, memory_ids=[memory_id],
                                                               include_segments=True))
+        if not got.get("memories") and not got.get("withheld") and self.services.authorization.memories is not None:
+            reader = self.services.authorization.memories
+            scope = reader.scope(caller, None)
+            readable, held = reader.by_ids(scope, [memory_id])
+            if readable or held:
+                mems, segs = reader.render(scope, readable, True)
+                withheld = reader.withheld(scope, held, "context")
+                got = partial(withheld, memories=mems, segments=segs or [])
         ids = sorted({i["item_id"] for m in got.get("memories", []) for s in m.get("sources", [])
                       for i in s.get("items", [])})
         items = self.services.items.get_many(caller, ItemsGetRequest(item_ids=ids))["items"] if ids else []
         return {**got, "items": items}
+
+    # ---------------- 发现与目录 ----------------
+
+    def types(self, *, kind: str | None = None, subtype: str | None = None,
+              _app: str | None = None) -> dict[str, Any]:
+        """支持的数据类型清单（平台标准类型 + 当前 app 自定义类型）。"""
+        caller = Caller(_app or self.app_id, self.account_domain, None, None, "aksk")
+        return self.services.config.types(caller, kind, subtype)
+
+    def origins(self) -> dict[str, Any]:
+        """标准数据源（source.origin）清单。"""
+        return self.services.config.origins()
+
+    def memory_types(self) -> dict[str, Any]:
+        """当前实例已启用的记忆切面及其订阅的数据范围（sources）。"""
+        return self.services.config.memory_types()
+
+    def catalog(self, user_id: str, *, owner_app_id: str | None = None, scope: str | None = None,
+                limit: int = 50, cursor: str | None = None, _app: str | None = None) -> dict[str, Any]:
+        """该用户名下实际有哪些 (owner_app_id, kind, subtype) 类别的数据、条数与时间范围。"""
+        from kristal.application.support import clamp_limit
+        return self.services.authorization.catalog(self._caller(user_id, _app), owner_app_id, scope,
+                                                   clamp_limit(limit), cursor)
+
+    # ---------------- 多模态文件（流式防大文件占内存） ----------------
+
+    def put_blob(self, data: bytes | bytearray | memoryview | str | Path | BinaryIO, *, user_id: str,
+                 mime_type: str, name: str | None = None, _app: str | None = None) -> dict[str, Any]:
+        """上传或落盘多模态文件（支持本地路径、文件流或字节，按 1 MiB 分块流式处理与 SHA256 秒传去重）。"""
+        from kristal.application.capture.blobs import MAX_BLOB_BYTES
+        caller = self._caller(user_id, _app)
+        if isinstance(data, (bytes, bytearray, memoryview)):
+            raw = bytes(data)
+            sha = hashlib.sha256(raw).hexdigest()
+            chunks: Iterable[bytes] = (raw[i : i + _BLOB_CHUNK] for i in range(0, len(raw), _BLOB_CHUNK))
+            return self.services.blobs.put_direct(caller, chunks, mime_type=mime_type, name=name,
+                                                  known_size=len(raw), known_sha256=sha)
+        if isinstance(data, (str, Path)):
+            path = Path(data).expanduser()
+            if not path.is_file():
+                raise FileNotFoundError(f"文件不存在：{path}")
+            size, sha = _file_sha256(path, MAX_BLOB_BYTES)
+            return self.services.blobs.put_direct(caller, _file_chunks(path), mime_type=mime_type,
+                                                  name=name or path.name, known_size=size, known_sha256=sha)
+        if hasattr(data, "read"):
+            stream_chunks = iter(lambda: data.read(_BLOB_CHUNK), b"")
+            return self.services.blobs.put_direct(caller, stream_chunks, mime_type=mime_type, name=name)
+        raise TypeError("data 必须是 bytes、文件路径（str / Path）或二进制可读流")
+
+    def blob(self, user_id: str, blob_id: str, *, purpose: str | None = None,
+             _app: str | None = None) -> dict[str, Any]:
+        """读取文件元信息（本地存储时附带磁盘只读路径 path，0 字节读入内存）。"""
+        access = Access(purpose=purpose) if purpose else None
+        return self.services.blobs.local_meta(self._caller(user_id, _app), blob_id, access)
+
+    @contextmanager
+    def open_blob(self, user_id: str, blob_id: str, *, purpose: str | None = None,
+                  _app: str | None = None) -> Iterator[BinaryIO]:
+        """以二进制流方式打开文件内容（适合大音频/视频流式读取）。"""
+        access = Access(purpose=purpose) if purpose else None
+        stream = self.services.blobs.open_stream(self._caller(user_id, _app), blob_id, access)
+        try:
+            yield stream
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+
+    def read_blob(self, user_id: str, blob_id: str, *, purpose: str | None = None,
+                  _app: str | None = None) -> bytes:
+        """读取文件完整字节内容（适合图片、小附件；大文件请用 blob()['path'] 或 open_blob()）。"""
+        with self.open_blob(user_id, blob_id, purpose=purpose, _app=_app) as stream:
+            return stream.read()
+
+    # ---------------- 观察段（Segment 纵切面） ----------------
+
+    def segments(self, user_id: str, *, kinds: list[str] | None = None, subtypes: list[str] | None = None,
+                 owner_app_ids: list[str] | None = None, thread_ids: list[str] | None = None,
+                 observation_ids: list[str] | None = None, person_ids: list[str] | None = None,
+                 time_range: Mapping[str, str] | None = None, include_entries: bool = True,
+                 order: str = "desc", page: int = 1, page_size: int = 20, purpose: str | None = None,
+                 _app: str | None = None) -> dict[str, Any]:
+        """按类型、人物、素材线与时间范围分页查询观察段（docs/api.md §5）。"""
+        from kristal.api.observation.segments import SegmentsListRequest
+        req = _req(SegmentsListRequest, kinds=kinds, subtypes=subtypes, owner_app_ids=owner_app_ids,
+                   thread_ids=thread_ids, observation_ids=observation_ids, person_ids=person_ids,
+                   time_range=time_range, include_entries=include_entries, order=order, page=page,
+                   page_size=page_size, access=Access(purpose=purpose) if purpose else None)
+        return self.services.segments.list(self._caller(user_id, _app), req)
+
+    def get_segments(self, user_id: str, segment_ids: Sequence[str], *, purpose: str | None = None,
+                     _app: str | None = None) -> dict[str, Any]:
+        """按 segment_id 批量读取完整观察段详情。"""
+        from kristal.api.observation.segments import SegmentsGetRequest
+        req = _req(SegmentsGetRequest, segment_ids=list(segment_ids),
+                   access=Access(purpose=purpose) if purpose else None)
+        return self.services.segments.get_many(self._caller(user_id, _app), req)
+
+    # ---------------- 原文（Item 纵切面） ----------------
+
+    def items(self, user_id: str, *, kinds: list[str] | None = None, subtypes: list[str] | None = None,
+              owner_app_ids: list[str] | None = None, origins: list[str] | None = None,
+              device_ids: list[str] | None = None, thread_ids: list[str] | None = None,
+              external_ids: list[str] | None = None, time_range: Mapping[str, str] | None = None,
+              include_payload: bool = True, order: str = "desc", page: int = 1, page_size: int = 20,
+              purpose: str | None = None, _app: str | None = None) -> dict[str, Any]:
+        """按类型、来源、会话线与时间范围分页查询原始 Item（docs/api.md §5）。"""
+        from kristal.api.capture.items import ItemsListRequest
+        req = _req(ItemsListRequest, kinds=kinds, subtypes=subtypes, owner_app_ids=owner_app_ids, origins=origins,
+                   device_ids=device_ids, thread_ids=thread_ids, external_ids=external_ids, time_range=time_range,
+                   include_payload=include_payload, order=order, page=page, page_size=page_size,
+                   access=Access(purpose=purpose) if purpose else None)
+        return self.services.items.list(self._caller(user_id, _app), req)
+
+    def get_items(self, user_id: str, item_ids: Sequence[str], *, purpose: str | None = None,
+                  _app: str | None = None) -> dict[str, Any]:
+        """按 item_id 批量读取原始 Item。"""
+        from kristal.api.capture.items import ItemsGetRequest
+        req = _req(ItemsGetRequest, item_ids=list(item_ids), access=Access(purpose=purpose) if purpose else None)
+        return self.services.items.get_many(self._caller(user_id, _app), req)
+
+    def item(self, user_id: str, item_id: str, *, purpose: str | None = None,
+             _app: str | None = None) -> dict[str, Any]:
+        """按 item_id 读取单条原始 Item。"""
+        return self.services.items.get(self._caller(user_id, _app), item_id,
+                                       Access(purpose=purpose) if purpose else Access())
 
     def persons(self, user_id: str, _app: str | None = None) -> dict[str, Any]:
         """这个用户的社交图谱里的人物。"""
@@ -294,8 +453,44 @@ class _AppView:
     def trace(self, *a: Any, **kw: Any) -> dict[str, Any]:
         return self._k.trace(*a, _app=self.app_id, **kw)
 
+    def types(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.types(*a, _app=self.app_id, **kw)
+
+    def catalog(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.catalog(*a, _app=self.app_id, **kw)
+
+    def put_blob(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.put_blob(*a, _app=self.app_id, **kw)
+
+    def blob(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.blob(*a, _app=self.app_id, **kw)
+
+    def open_blob(self, *a: Any, **kw: Any):
+        return self._k.open_blob(*a, _app=self.app_id, **kw)
+
+    def read_blob(self, *a: Any, **kw: Any) -> bytes:
+        return self._k.read_blob(*a, _app=self.app_id, **kw)
+
+    def segments(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.segments(*a, _app=self.app_id, **kw)
+
+    def get_segments(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.get_segments(*a, _app=self.app_id, **kw)
+
+    def items(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.items(*a, _app=self.app_id, **kw)
+
+    def get_items(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.get_items(*a, _app=self.app_id, **kw)
+
+    def item(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.item(*a, _app=self.app_id, **kw)
+
     def persons(self, *a: Any, **kw: Any) -> dict[str, Any]:
         return self._k.persons(*a, _app=self.app_id, **kw)
+
+    def person(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        return self._k.person(*a, _app=self.app_id, **kw)
 
     def audit(self, *a: Any, **kw: Any) -> dict[str, Any]:
         return self._k.audit(*a, _app=self.app_id, **kw)

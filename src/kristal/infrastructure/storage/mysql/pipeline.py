@@ -33,6 +33,20 @@ class MySQLObservationRepo:
             f"SELECT * FROM {self.t} WHERE account_domain=%s AND user_id=%s AND pending IS NOT NULL "
             f"AND pending NOT IN ('', '[]')", (domain, user))]
 
+    def ids_of_threads(self, domain: str, user: str, thread_ids: Sequence[str],
+                       owner_app_ids: Sequence[str] = ()) -> list[str]:
+        tids = list(dict.fromkeys(thread_ids))
+        if not tids:
+            return []
+        sql = (f"SELECT observation_id FROM {self.t} WHERE account_domain=%s AND user_id=%s "
+               f"AND thread_id IN ({placeholders(len(tids))})")
+        params: list[Any] = [domain, user, *tids]
+        owners = list(dict.fromkeys(owner_app_ids))
+        if owners:
+            sql += f" AND owner_app_id IN ({placeholders(len(owners))})"
+            params.extend(owners)
+        return [r["observation_id"] for r in self.db.fetch_all(sql, tuple(params))]
+
     @staticmethod
     def _obs(r: dict[str, Any]) -> Observation:
         return Observation(r["observation_id"], r["account_domain"], r["user_id"], r["owner_app_id"], r["kind"],
@@ -201,6 +215,37 @@ class MySQLSegmentRepo:
         return [self._seg(r) for r in self.db.fetch_all(self._select(
             "s.account_domain=%s AND s.user_id=%s AND s.start_ms >= %s AND s.start_ms < %s AND s.superseded=0 "
             "ORDER BY s.start_ms"), (domain, user, ms(lo), ms(hi)))]
+
+    def query_user(self, domain: str, user: str, *, label_ids: Sequence[str] = (), kinds: Sequence[str] = (),
+                   owner_app_ids: Sequence[str] = (), observation_ids: Sequence[str] = (),
+                   segment_ids: Sequence[str] = (), lo: datetime | None = None, hi: datetime | None = None,
+                   light: bool = True) -> list[Segment]:
+        conds = ["s.account_domain=%s", "s.user_id=%s", "s.superseded=0"]
+        params: list[Any] = [domain, user]
+        post_filters: list[tuple[str, set[str]]] = []
+        for col, attr, vals in (("s.label_id", "label_id", label_ids),
+                                ("s.kind", "kind", [str(k) for k in kinds]),
+                                ("s.owner_app_id", "owner_app_id", owner_app_ids),
+                                ("s.observation_id", "observation_id", observation_ids),
+                                ("s.segment_id", "segment_id", segment_ids)):
+            uniq = list(dict.fromkeys(vals))
+            if not uniq:
+                continue
+            if len(uniq) <= 200:
+                conds.append(f"{col} IN ({placeholders(len(uniq))})")
+                params.extend(uniq)
+            else:
+                post_filters.append((attr, set(uniq)))
+        if lo is not None:
+            conds.append("s.end_ms >= %s")
+            params.append(ms(lo))
+        if hi is not None:
+            conds.append("s.start_ms < %s")
+            params.append(ms(hi))
+        rows = [self._seg(r) for r in self.db.fetch_all(self._select(" AND ".join(conds), light=light), tuple(params))]
+        for attr, wanted in post_filters:
+            rows = [x for x in rows if str(getattr(x, attr)) in wanted]
+        return rows
 
     def on_day(self, domain: str, user: str, day: date) -> list[Segment]:
         segs = [self._seg(r) for r in self.db.fetch_all(self._select(

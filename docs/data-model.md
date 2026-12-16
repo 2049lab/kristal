@@ -472,11 +472,12 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | `segment_id` | `string` | 是 | ID，前缀 `seg_` |
 | `observation_id` | `string` | 是 | 属于哪条 Observation |
 | `owner_app_id` | `string` | 是 | 写入方，同 Observation |
+| `owner_app_name` | `string` | 是 | 写入方的显示名 |
 | `kind`、`subtype` | `enum`、`string` | 是 | 同 Observation |
 | `time_range` | `[time, time]` | 是 | 这一段的自然时间范围 |
 | `utc_offset` | `string` | 是 | 这一段按哪个时区换算用户当地的时间，如 `+08:00`：取开头那条内容的发生时间的偏移。这一段算用户的哪一天 = 开始时间在这个偏移下的日期（[规则](concepts.md#时间和时区)） |
-| `entries` | [SegmentEntry](#segmententry)`[]` | 是 | **清洗后的内容**，按时间顺序：音频是一句一句的话，对话是一条一条消息，文档是一个一个段落，event 是一条一条读数 |
-| `text` | `string` | 是 | 由 `entries` 渲染的纯文本，给模型和展示直接用，如“`[14:05:12] 张三：这周先把检索方案定下来`”逐行排列；人物已换成当前名字 |
+| `entries` | [SegmentEntry](#segmententry)`[]` | 条件 | **清洗后的内容**，按时间顺序：音频是一句一句的话，对话是一条一条消息，文档是一个一个段落，event 是一条一条读数。`segments:list` 传 `include_entries = false` 时不返回 |
+| `text` | `string` | 条件 | 由 `entries` 渲染的纯文本，给模型和展示直接用，如“`[14:05:12] 张三：这周先把检索方案定下来`”逐行排列；人物已换成当前名字。`segments:list` 传 `include_entries = false` 时不返回 |
 | `data` | `object` | 是 | 这类数据专属的结构化结果，如 event 一天的降采样曲线和统计值；没有时为空对象。结构按 kind / subtype 定义 |
 | `title` | `string` | 是 | 一句话标题 |
 | `summary` | `string` | 是 | 这一段发生了什么，客观描述，不针对任何一种记忆 |

@@ -12,12 +12,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from kristal.api.capture.items import (DataDeleteRequest, ItemsBatchRequest, ItemsGetRequest, ReprocessRequest,
-                                          SetVisibilityRequest)
-from kristal.api.common import Access, Caller
+from kristal.api.capture.items import (DataDeleteRequest, ItemsBatchRequest, ItemsGetRequest, ItemsListRequest,
+                                          ReprocessRequest, SetVisibilityRequest)
+from kristal.api.common import Access, Caller, bounds_of
 from kristal.api.objects import ItemIn
 from kristal.domain import timeutil
-from kristal.domain.access.reading import Decision, view_item
+from kristal.domain.access.reading import Decision, judge_item, view_item
 from kristal.domain.capture.repositories import blob_refs
 from kristal.domain.capture.threads import check_thread_consistent, check_thread_id, default_thread_id
 from kristal.domain.capture.validation import check_sizes, validate_payload, validate_schema
@@ -391,6 +391,110 @@ class ItemAppService:
         audit(self.ctx, caller, "items.get", decision_of(withheld), [i["item_id"] for i in items], req.access, perms,
               withheld, owners)
         return partial(withheld, items=items, not_found=missing)
+
+    def list(self, caller: Caller, req: ItemsListRequest) -> dict:
+        require_scope(caller, "items:read")
+        domain, user = require_user(caller)
+        lo, hi = bounds_of(req.time_range)
+        desc = req.order == "desc"
+        reader = reader_app(self.ctx, caller)
+        settings = self.ctx.permissions.of_user(domain, user)
+        rc = read_ctx(reader, req.access)
+
+        rows = self.ctx.items.list_light(
+            domain, user,
+            owner_app_ids=req.owner_app_ids or (),
+            kinds=req.kinds or (),
+            thread_ids=req.thread_ids or (),
+            external_ids=req.external_ids or (),
+        )
+        origins = set(req.origins) if req.origins else None
+        devices = set(req.device_ids) if req.device_ids else None
+
+        allowed: list[ItemRecord] = []
+        whole_held: list[tuple[ItemRecord, str]] = []
+        perms: list[str] = []
+        for r in rows:
+            if req.subtypes and not any(subtype_matches(s, r.subtype) for s in req.subtypes):
+                continue
+            if origins is not None and (r.source or {}).get("origin") not in origins:
+                continue
+            if devices is not None and (r.source or {}).get("device_id") not in devices:
+                continue
+            at = timeutil.ts_key(r.occurred_at)
+            if (lo is not None and at < lo) or (hi is not None and at >= hi):
+                continue
+            decision, setting = judge_item(r, settings, rc)
+            if decision is Decision.NOT_FOUND:
+                continue
+            if decision is Decision.WITHHELD:
+                whole_held.append((r, str(r.visibility)))
+                continue
+            allowed.append(r)
+
+        key_fn = lambda r: (timeutil.ts_key(r.occurred_at), r.item_id)
+        allowed.sort(key=key_fn, reverse=desc)
+        whole_held.sort(key=lambda pair: key_fn(pair[0]), reverse=desc)
+
+        total = len(allowed)
+        offset = (req.page - 1) * req.page_size
+        page_light = allowed[offset : offset + req.page_size]
+        has_more = offset + req.page_size < total
+
+        prev_bound = key_fn(allowed[offset - 1]) if offset > 0 and allowed else None
+        last_bound = key_fn(page_light[-1]) if has_more and page_light else None
+        col = WithheldCollector(self.ctx, caller, "items", req.access)
+        owners: set[str] = set()
+
+        for r, vis in whole_held:
+            k = key_fn(r)
+            if page_light or offset > 0:
+                if prev_bound is not None and not (k < prev_bound if desc else k > prev_bound):
+                    continue
+                if last_bound is not None and not (k >= last_bound if desc else k <= last_bound):
+                    continue
+            col.add(r, vis)
+            owners.add(r.owner_app_id)
+
+        items_out: list[dict[str, Any]] = []
+        if page_light:
+            if req.include_payload:
+                full_map = self.ctx.items.get_many(domain, user, [r.item_id for r in page_light])
+                views: list[tuple[ItemRecord, Any]] = []
+                for r in page_light:
+                    full = full_map.get(r.item_id)
+                    if full is None:
+                        continue
+                    v = self._view(caller, full, col, req.access, settings)
+                    if v.decision is Decision.NOT_FOUND:
+                        continue
+                    views.append((full, v))
+                attrs = self.ctx.people.attributions_out([replace(rec, payload=v.payload) for rec, v in views
+                                                          if v.payload is not None])
+                for rec, v in views:
+                    owners.add(rec.owner_app_id)
+                    if v.payload is not None:
+                        items_out.append(item_out(self.ctx, rec, v.payload, attrs.get(rec.item_id)))
+                    if v.setting:
+                        perms.append(v.setting.permission_id)
+            else:
+                for r in page_light:
+                    owners.add(r.owner_app_id)
+                    _, setting = judge_item(r, settings, rc)
+                    if setting:
+                        perms.append(setting.permission_id)
+                    summary = r.to_dict(self.ctx.app_name(r.owner_app_id))
+                    summary.pop("payload", None)
+                    items_out.append(summary)
+
+        withheld = col.build()
+        audit(self.ctx, caller, "items.list", decision_of(withheld), [i["item_id"] for i in items_out], req.access,
+              perms, withheld, owners)
+        step("查询原文", f"第 {req.page} 页（每页 {req.page_size}）：返回 {len(items_out)}/{total} 条",
+             page=req.page, page_size=req.page_size, total=total, has_more=has_more,
+             include_payload=req.include_payload, item_ids=[i["item_id"] for i in items_out])
+        return partial(withheld, items=items_out, page=req.page, page_size=req.page_size, total=total,
+                       has_more=has_more)
 
     # ================= 删除 =================
     def delete(self, caller: Caller, item_id: str) -> None:

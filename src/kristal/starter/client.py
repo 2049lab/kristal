@@ -6,16 +6,49 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import tempfile
 import time
 import uuid
-from typing import Any, Iterable, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, BinaryIO, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import urlparse
 
 import httpx
 
 from kristal.domain.errors import DomainError
 from kristal.infrastructure import signing
+
+_BLOB_CHUNK = 1 << 20
+
+
+class _HttpBlobStream:
+    """把 httpx.Response 的流式字节包装成可读文件对象（供大文件分块读取）。"""
+
+    def __init__(self, response: httpx.Response):
+        self._resp = response
+        self._iter = response.iter_bytes(_BLOB_CHUNK)
+        self._buf = bytearray()
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            out = bytes(self._buf) + b"".join(self._iter)
+            self._buf.clear()
+            return out
+        while len(self._buf) < size:
+            try:
+                self._buf.extend(next(self._iter))
+            except StopIteration:
+                break
+        out = bytes(self._buf[:size])
+        del self._buf[:size]
+        return out
+
+    def close(self) -> None:
+        self._resp.close()
 
 
 class KristalClient:
@@ -100,6 +133,181 @@ class KristalClient:
                       for i in s.get("items", [])})
         items = self._call("POST", "/v1/items:get", user_id, {"item_ids": ids})["items"] if ids else []
         return {**got, "items": items}
+
+    def types(self, *, kind: str | None = None, subtype: str | None = None) -> dict[str, Any]:
+        return self._call("GET", "/v1/types", None, params={"kind": kind, "subtype": subtype})
+
+    def origins(self) -> dict[str, Any]:
+        return self._call("GET", "/v1/origins", None)
+
+    def memory_types(self) -> dict[str, Any]:
+        return self._call("GET", "/v1/memories/types", None)
+
+    def catalog(self, user_id: str, *, owner_app_id: str | None = None, scope: str | None = None,
+                limit: int = 50, cursor: str | None = None) -> dict[str, Any]:
+        return self._call("GET", "/v1/catalog", user_id,
+                          params={"owner_app_id": owner_app_id, "scope": scope, "limit": limit, "cursor": cursor})
+
+    def _resolve_blob_url(self, url: str) -> str:
+        if url.startswith(("http://", "https://")):
+            parsed = urlparse(url)
+            base_parsed = urlparse(self.base)
+            # TestClient / 本地服务默认签出的 http://127.0.0.1:8000 或 http://testserver 与 client.base 对齐
+            if parsed.netloc in ("testserver", "127.0.0.1:8000") and base_parsed.netloc and parsed.netloc != base_parsed.netloc:
+                q = f"?{parsed.query}" if parsed.query else ""
+                return f"{base_parsed.scheme}://{base_parsed.netloc}{parsed.path}{q}"
+            return url
+        return self.base + (url if url.startswith("/") else "/" + url)
+
+    def put_blob(self, data: bytes | bytearray | memoryview | str | Path | BinaryIO, *, user_id: str,
+                 mime_type: str, name: str | None = None) -> dict[str, Any]:
+        from kristal.application.capture.blobs import MAX_BLOB_BYTES
+        from kristal.domain.errors import too_large
+
+        if isinstance(data, (bytes, bytearray, memoryview)):
+            raw = bytes(data)
+            if len(raw) > MAX_BLOB_BYTES:
+                raise too_large("文件超过大小限制", limit=MAX_BLOB_BYTES)
+            size, sha = len(raw), hashlib.sha256(raw).hexdigest()
+            body_gen = lambda: io.BytesIO(raw)
+            resolved_name = name
+        elif isinstance(data, (str, Path)):
+            path = Path(data).expanduser()
+            if not path.is_file():
+                raise FileNotFoundError(f"文件不存在：{path}")
+            size = path.stat().st_size
+            if size > MAX_BLOB_BYTES:
+                raise too_large("文件超过大小限制", limit=MAX_BLOB_BYTES)
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for part in iter(lambda: f.read(_BLOB_CHUNK), b""):
+                    h.update(part)
+            sha = h.hexdigest()
+            body_gen = lambda: open(path, "rb")
+            resolved_name = name or path.name
+        elif hasattr(data, "read"):
+            spool = tempfile.SpooledTemporaryFile(max_size=4 << 20)
+            size = 0
+            h = hashlib.sha256()
+            try:
+                for part in iter(lambda: data.read(_BLOB_CHUNK), b""):
+                    size += len(part)
+                    if size > MAX_BLOB_BYTES:
+                        raise too_large("文件超过大小限制", limit=MAX_BLOB_BYTES)
+                    spool.write(part)
+                    h.update(part)
+                sha = h.hexdigest()
+                resolved_name = name
+                created = self._call("POST", "/v1/blobs", user_id,
+                                     {k: v for k, v in {"sha256": sha, "size": size, "mime_type": mime_type,
+                                                        "name": resolved_name}.items() if v is not None})
+                if created.get("status") != "ready":
+                    up = created["upload"]
+                    spool.seek(0)
+                    r = self._http.request(
+                        up.get("method", "PUT"),
+                        self._resolve_blob_url(up["url"]),
+                        content=iter(lambda: spool.read(_BLOB_CHUNK), b""),
+                        headers=up.get("headers") or {"Content-Type": mime_type},
+                    )
+                    if r.status_code >= 400:
+                        raise DomainError(r.status_code, "internal", f"上传文件失败：{r.text[:200]}")
+                    self._call("POST", f"/v1/blobs/{created['blob_id']}:complete", user_id, {})
+                out: dict[str, Any] = {"blob_id": created["blob_id"], "status": "ready", "size": size,
+                                       "mime_type": mime_type, "sha256": sha}
+                if resolved_name:
+                    out["name"] = resolved_name
+                return out
+            finally:
+                spool.close()
+        else:
+            raise TypeError("data 必须是 bytes、文件路径（str / Path）或二进制可读流")
+
+        created = self._call("POST", "/v1/blobs", user_id,
+                             {k: v for k, v in {"sha256": sha, "size": size, "mime_type": mime_type,
+                                                "name": resolved_name}.items() if v is not None})
+        if created.get("status") != "ready":
+            up = created["upload"]
+            with body_gen() as fh:
+                r = self._http.request(
+                    up.get("method", "PUT"),
+                    self._resolve_blob_url(up["url"]),
+                    content=iter(lambda: fh.read(_BLOB_CHUNK), b""),
+                    headers=up.get("headers") or {"Content-Type": mime_type},
+                )
+            if r.status_code >= 400:
+                raise DomainError(r.status_code, "internal", f"上传文件失败：{r.text[:200]}")
+            self._call("POST", f"/v1/blobs/{created['blob_id']}:complete", user_id, {})
+        out = {"blob_id": created["blob_id"], "status": "ready", "size": size, "mime_type": mime_type, "sha256": sha}
+        if resolved_name:
+            out["name"] = resolved_name
+        return out
+
+    def blob(self, user_id: str, blob_id: str, *, purpose: str | None = None) -> dict[str, Any]:
+        return self._call("GET", f"/v1/blobs/{blob_id}", user_id, params={"purpose": purpose})
+
+    @contextmanager
+    def open_blob(self, user_id: str, blob_id: str, *, purpose: str | None = None) -> Iterator[Any]:
+        meta = self.blob(user_id, blob_id, purpose=purpose)
+        url = self._resolve_blob_url(meta["download"]["url"])
+        with self._http.stream("GET", url) as resp:
+            if resp.status_code >= 400:
+                body = resp.read().decode("utf-8", errors="replace")
+                raise DomainError(resp.status_code, "not_found", f"下载文件失败：{body[:200]}")
+            wrapper = _HttpBlobStream(resp)
+            try:
+                yield wrapper
+            finally:
+                wrapper.close()
+
+    def read_blob(self, user_id: str, blob_id: str, *, purpose: str | None = None) -> bytes:
+        with self.open_blob(user_id, blob_id, purpose=purpose) as stream:
+            return stream.read()
+
+    def segments(self, user_id: str, *, kinds: list[str] | None = None, subtypes: list[str] | None = None,
+                 owner_app_ids: list[str] | None = None, thread_ids: list[str] | None = None,
+                 observation_ids: list[str] | None = None, person_ids: list[str] | None = None,
+                 time_range: Mapping[str, str] | None = None, include_entries: bool = True,
+                 order: str = "desc", page: int = 1, page_size: int = 20,
+                 purpose: str | None = None) -> dict[str, Any]:
+        body = {k: v for k, v in {
+            "kinds": kinds, "subtypes": subtypes, "owner_app_ids": owner_app_ids, "thread_ids": thread_ids,
+            "observation_ids": observation_ids, "person_ids": person_ids, "time_range": time_range,
+            "include_entries": include_entries, "order": order, "page": page, "page_size": page_size,
+            "access": {"purpose": purpose} if purpose else None,
+        }.items() if v is not None}
+        return self._call("POST", "/v1/segments:list", user_id, body)
+
+    def get_segments(self, user_id: str, segment_ids: Sequence[str], *,
+                     purpose: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"segment_ids": list(segment_ids)}
+        if purpose:
+            body["access"] = {"purpose": purpose}
+        return self._call("POST", "/v1/segments:get", user_id, body)
+
+    def items(self, user_id: str, *, kinds: list[str] | None = None, subtypes: list[str] | None = None,
+              owner_app_ids: list[str] | None = None, origins: list[str] | None = None,
+              device_ids: list[str] | None = None, thread_ids: list[str] | None = None,
+              external_ids: list[str] | None = None, time_range: Mapping[str, str] | None = None,
+              include_payload: bool = True, order: str = "desc", page: int = 1, page_size: int = 20,
+              purpose: str | None = None) -> dict[str, Any]:
+        body = {k: v for k, v in {
+            "kinds": kinds, "subtypes": subtypes, "owner_app_ids": owner_app_ids, "origins": origins,
+            "device_ids": device_ids, "thread_ids": thread_ids, "external_ids": external_ids,
+            "time_range": time_range, "include_payload": include_payload, "order": order,
+            "page": page, "page_size": page_size, "access": {"purpose": purpose} if purpose else None,
+        }.items() if v is not None}
+        return self._call("POST", "/v1/items:list", user_id, body)
+
+    def get_items(self, user_id: str, item_ids: Sequence[str], *,
+                  purpose: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"item_ids": list(item_ids)}
+        if purpose:
+            body["access"] = {"purpose": purpose}
+        return self._call("POST", "/v1/items:get", user_id, body)
+
+    def item(self, user_id: str, item_id: str, *, purpose: str | None = None) -> dict[str, Any]:
+        return self._call("GET", f"/v1/items/{item_id}", user_id, params={"purpose": purpose})
 
     def persons(self, user_id: str) -> dict[str, Any]:
         return self._call("GET", "/v1/person/list", user_id, params={"limit": 100})

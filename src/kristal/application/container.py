@@ -31,6 +31,7 @@ from .memory.retrieval import Retrieval
 from .memory.types.life_timeline.events import LifeEventsAppService
 from .memory.types.life_timeline.read import LifeTimelineAppService
 from .memory.types.social_graph.read import SocialGraphAppService
+from .observation.segments import SegmentAppService
 from .platform.admin import AdminAppService
 from .platform.config import ConfigAppService
 from .platform.observe import ObserveAppService
@@ -44,6 +45,7 @@ class Services:
     tokens: TokenAppService
     blobs: BlobAppService
     items: ItemAppService
+    segments: SegmentAppService
     authorization: AuthorizationAppService
     config: ConfigAppService
     observe: ObserveAppService
@@ -82,12 +84,14 @@ def assemble(ctx: AppContext, memory_models=None) -> Services:
     models.bind_policy(ctx.routing)
     config = ConfigAppService(ctx, models)
     reader = MemoryReadService(ctx, models)
+    segments = SegmentAppService(ctx)
     context = ContextAppService(ctx, models, reader)
     life_timeline = LifeTimelineAppService(ctx, models, reader)
     social_graph = SocialGraphAppService(ctx, models, reader)
     authorization = AuthorizationAppService(ctx)
     authorization.memories = reader
-    return Services(ctx, TokenAppService(ctx), BlobAppService(ctx), ItemAppService(ctx), authorization, config,
+    authorization.segments = segments
+    return Services(ctx, TokenAppService(ctx), BlobAppService(ctx), ItemAppService(ctx), segments, authorization, config,
                     ObserveAppService(ctx), AdminAppService(ctx, config), PersonAppService(ctx),
                     IdentityAppService(ctx), context, life_timeline, LifeEventsAppService(ctx, models, reader),
                     social_graph, WorkbenchAppService(ctx, models), MemoryFlushAppService(ctx, models))

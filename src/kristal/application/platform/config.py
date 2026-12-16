@@ -5,6 +5,7 @@ from __future__ import annotations
 from kristal.api.common import Caller
 from kristal.api.objects import AppProfile, TypeDefinition
 from kristal.domain.errors import DomainError, conflict, forbidden, too_large
+from kristal.domain.memory.external import ExternalMemoryModel
 from kristal.domain.memory.recipes import validate_recipes
 from kristal.domain.models import KINDS
 from kristal.domain.scopes import custom_prefix_owner, subtype_matches, valid_name
@@ -54,12 +55,13 @@ class ConfigAppService:
             self.ctx.routing.invalidate(caller.app_id)   # 本实例立即生效；别的实例在短缓存过期后生效
         return data
 
-    def types(self, caller: Caller, kind: str | None, subtype: str | None) -> dict:
-        _require_aksk(caller)
+    def types(self, caller: Caller | None, kind: str | None, subtype: str | None) -> dict:
+        app_id = caller.app_id if caller is not None else None
+        explicit_owner = custom_prefix_owner(subtype.rstrip("*").rstrip(".")) if subtype else None
         out = []
         for t in sorted(self.ctx.types.list(), key=lambda t: (t["kind"], t["subtype"])):
             owner = custom_prefix_owner(t["subtype"])
-            if owner is not None and owner != caller.app_id:
+            if owner is not None and owner != app_id and owner != explicit_owner:
                 continue
             if kind and t["kind"] != kind:
                 continue
@@ -70,6 +72,15 @@ class ConfigAppService:
 
     def origins(self) -> dict:
         return {"origins": sorted(self.ctx.origins.list(), key=lambda o: o["origin"])}
+
+    def memory_types(self) -> dict:
+        if self.memory_models is None:
+            return {"memory_types": []}
+        out = []
+        for model in self.memory_models:
+            mode = "external" if isinstance(model, ExternalMemoryModel) else "builtin"
+            out.append({"memory_type": model.memory_type, "mode": mode, "sources": list(model.sources)})
+        return {"memory_types": out}
 
     def put_type(self, caller: Caller | None, kind: str, subtype: str, definition: TypeDefinition,
                  platform: bool = False) -> dict:

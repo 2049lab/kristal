@@ -27,8 +27,11 @@
 | | [`POST /v1/items/{item_id}:set-visibility`](#post-v1itemsitem_idset-visibility) | 修改密级 | 令牌或 AK/SK（`items:write`） | 必带 |
 | | [`POST /v1/items/{item_id}:reprocess`](#post-v1itemsitem_idreprocess) | 重新处理 | 令牌或 AK/SK（`items:write`） | 必带 |
 | | [`GET /v1/items:lookup`](#get-v1itemslookup) | 用 `external_id` 换 `item_id` | 令牌或 AK/SK（`items:write` 或 `items:read`） | 必带 |
-| 溯源 | [`GET /v1/items/{item_id}`](#get-v1itemsitem_id) | 读原文详情 | 令牌或 AK/SK（`items:read`） | 必带 |
+| 溯源与原文 | [`GET /v1/items/{item_id}`](#get-v1itemsitem_id) | 读原文详情 | 令牌或 AK/SK（`items:read`） | 必带 |
 | | [`POST /v1/items:get`](#post-v1itemsget) | 批量读原文 | 令牌或 AK/SK（`items:read`） | 必带 |
+| | [`POST /v1/items:list`](#post-v1itemslist) | 按类型、来源、会话线与时间范围分页查原文 | 令牌或 AK/SK（`items:read`） | 必带 |
+| 观察段 | [`POST /v1/segments:list`](#post-v1segmentslist) | 按类型、人物、素材线与时间范围分页查成段信息 | 令牌或 AK/SK（`segments:read`） | 必带 |
+| | [`POST /v1/segments:get`](#post-v1segmentsget) | 按 ID 批量读成段信息详情 | 令牌或 AK/SK（`segments:read`） | 必带 |
 | 删除 | [`DELETE /v1/items/{item_id}`](#delete-v1itemsitem_id) | 删除一条 | 令牌或 AK/SK（`items:write`） | 必带 |
 | | [`POST /v1/data:delete`](#post-v1datadelete) | 按条件删除 | AK/SK | 必带 |
 | | [`GET /v1/data/deletions/{deletion_id}`](#get-v1datadeletionsdeletion_id) | 删除进度 | AK/SK | 必带（查注销进度时不带） |
@@ -65,15 +68,16 @@
 | 授权 | [`POST /v1/tickets:approve`](#post-v1ticketsapprove) | 批准票据 | 令牌或 AK/SK（`tickets:approve`） | 必带 |
 | | [`GET /v1/tickets/{ticket_id}/items`](#get-v1ticketsticket_iditems) | 被挡住的数据 ID 翻页 | 令牌或 AK/SK（`tickets:approve`） | 必带 |
 | | [`POST /v1/tickets/{ticket_id}:read`](#post-v1ticketsticket_idread) | 取回已批准的数据 | 令牌或 AK/SK（同原读取接口） | 必带 |
-| | [`GET /v1/catalog`](#get-v1catalog) | 用户名下有哪些类别的数据 | 令牌或 AK/SK（`permissions:manage`） | 必带 |
+| | [`GET /v1/catalog`](#get-v1catalog) | 用户名下有哪些类别的数据 | 令牌或 AK/SK（`permissions:manage`、`items:read`、`segments:read`、`memories:read` 之一） | 必带 |
 | | [`GET /v1/permissions`](#get-v1permissions) | 列出权限设置 | 令牌或 AK/SK（`permissions:manage`） | 必带 |
 | | [`PUT /v1/permissions`](#put-v1permissions) | 新增或修改权限设置 | 令牌或 AK/SK（`permissions:manage`） | 必带 |
 | | [`DELETE /v1/permissions/{permission_id}`](#delete-v1permissionspermission_id) | 删除设置，恢复默认 | 令牌或 AK/SK（`permissions:manage`） | 必带 |
 | 配置 | [`GET /v1/apps`](#get-v1apps) | 账号域内的 app | 令牌或 AK/SK（任意 scope） | 不带 |
 | | [`GET /v1/apps/me/profile`](#get-v1appsmeprofile) | 读 App Profile | AK/SK | 不带 |
 | | [`PUT /v1/apps/me/profile`](#put-v1appsmeprofile) | 覆盖 App Profile | AK/SK | 不带 |
-| | [`GET /v1/types`](#get-v1types) | 类型清单 | AK/SK | 不带 |
-| | [`GET /v1/origins`](#get-v1origins) | 标准 origin 清单 | AK/SK | 不带 |
+| | [`GET /v1/types`](#get-v1types) | 类型清单 | 免认证（带凭证亦不强制校验） | 不带 |
+| | [`GET /v1/origins`](#get-v1origins) | 标准 origin 清单 | 免认证（带凭证亦不强制校验） | 不带 |
+| | [`GET /v1/memories/types`](#get-v1memoriestypes) | 当前启用的记忆类型及其消费范围 | 免认证（带凭证亦不强制校验） | 不带 |
 | | [`PUT /v1/types/{kind}/{subtype}`](#put-v1typeskindsubtype) | 注册自定义类型 | AK/SK | 不带 |
 | 观测 | [`GET /v1/changes`](#get-v1changes) | 拉取变更 | 令牌或 AK/SK（`items:read`、`memories:read`、`permissions:manage`、`persons:read` 之一） | 可选，见接口 |
 | | [`GET /v1/audit`](#get-v1audit) | 查询审计 | AK/SK | 必带 |
@@ -345,8 +349,9 @@ signature = hex(hmac_sha256(SK, canonical))
 | scope | 能调用 |
 |---|---|
 | `items:write` | 写入、修改密级、重新处理、删除一条；`items:lookup` |
-| `memories:read` | 读上下文包、各记忆类型的专属接口（如[人生叙事](#9-人生叙事)）；拉取 `memory.*` 变更 |
-| `items:read` | 溯源读取、`items:lookup`；拉取 `item.*`、`processing.*` 变更 |
+| `memories:read` | 读上下文包、各记忆类型的专属接口（如[人生叙事](#9-人生叙事)）；`catalog`；拉取 `memory.*` 变更 |
+| `segments:read` | 按条件或 ID 读取成段信息（`/v1/segments:list`、`/v1/segments:get`）；`catalog` |
+| `items:read` | 原文按 ID 溯源读取、按条件列表查询（`/v1/items:list`）、`items:lookup`、`catalog`；拉取 `item.*`、`processing.*` 变更 |
 | `blobs:write` | 申请上传、通知完成 |
 | `blobs:read` | 读文件 |
 | `tickets:approve` | 批准票据，票据翻页 |
@@ -900,9 +905,9 @@ GET /v1/items:lookup?kind=conversation&external_id=claude-code-f9431ed6
 
 ---
 
-## 5. 溯源
+## 5. 溯源与纵切面检索
 
-原文只用于溯源：调用方拿到记忆后，按来源（[MemorySource](data-model.md#memorysource) 里的 `item_id`、`locator`）读原文详情。原文只保留最新内容；来源的 `item_version` 比原文当前的 `version` 小时，说明原文后来被覆盖过，记忆正在按新内容更新。不提供按条件筛选或搜索原文。权限按[读取判定](concepts.md#56-读取判定)，响应都是[部分返回](#15-读取响应)。
+除了跨记忆切面组装上下文包（[§7](#7-上下文包)），调用方也可以直接按纵切面消费原始信息（[Item](data-model.md#item)）或成段信息（[Segment](data-model.md#segment)）：既可沿 `Memory → Segment → Item → Blob` 自顶向下溯源，也可按类型、时间范围、来源或出场人物分页检索。原文只保留最新内容；来源的 `item_version` 比原文当前的 `version` 小时，说明原文后来被覆盖过，衍生段与记忆正在按新内容更新。权限统一按[读取判定](concepts.md#56-读取判定)或[配料表](concepts.md#65-记忆的权限配料表)判断，响应均为[部分返回](#15-读取响应)。
 
 ### `GET /v1/items/{item_id}`
 读一条原文的详情。
@@ -1014,7 +1019,91 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 
 **错误**：超过 50 条返回 413；`item_ids` 为空返回 400。
 
-服务生成的清洗结果（条目、纯文本、多模态附件）都在观察层的 [Segment](data-model.md#segment) 里，随上下文包返回（组合规则的 `include_segments`），不另提供按单条原文读取的接口。
+### `POST /v1/items:list`
+按条件和时间范围分页查询原文（如查询尚未切段的 `event/*`、`document/*`、`custom/*` 原始记录，或按会话线 `thread_ids`、来源 `origins` 浏览原文）。
+
+**认证**：令牌或 AK/SK（`items:read`），带用户。审计 `items.list`。
+
+**请求**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kinds` | `enum[]` | 否 | 只看这些 `kind` |
+| `subtypes` | `string[]` | 否 | 只看这些 `subtype`，支持精确匹配与前缀 `recording.*` |
+| `owner_app_ids` | `string[]` | 否 | 只看这些写入方 app |
+| `origins` | `string[]` | 否 | 只看这些 `source.origin`（如 `apple_watch`、`claude_code`） |
+| `device_ids` | `string[]` | 否 | 只看这些 `source.device_id` |
+| `thread_ids` | `string[]` | 否 | 只看这些 `thread_id` 素材线下的原文 |
+| `external_ids` | `string[]` | 否 | 只看这些 `external_id` |
+| `time_range` | [TimeRange](#post-v1datadelete) | 否 | `occurred_at` 时刻落在 `[from, to)` 内（两端带时区，跨时区偏移按真实物理时刻比较） |
+| `include_payload` | `boolean` | 否 | 默认 `true`；为 `false` 时只返回元信息，省略大体积 `payload` 与 `attributions` |
+| `order` | `enum` | 否 | 按 `occurred_at` 排序：`desc`（默认，最新在前）或 `asc` |
+| `page` | `integer` | 否 | 页码，从 `1` 开始，默认 `1` |
+| `page_size` | `integer` | 否 | 每页条数，`1`–`100`，默认 `20` |
+| `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
+
+**响应**：[部分返回](#15-读取响应) + 页码分页信息。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `items` | [Item](data-model.md#item)`[]` | 是 | 当前页能读的 Item（`include_payload = false` 时不含 `payload` 和 `attributions`） |
+| `page` | `integer` | 是 | 当前页码 |
+| `page_size` | `integer` | 是 | 每页条数 |
+| `total` | `integer` | 是 | 满足过滤条件的可读与部分可读 Item 总数 |
+| `has_more` | `boolean` | 是 | 是否还有下一页（`page * page_size < total`） |
+| `complete`、`withheld` | `boolean`、[Withheld](data-model.md#withheld)`[]` | 是 | 当前页时间窗内被挡住、需要用户确认的数据（按“写入方 × subtype”分组签发票据） |
+
+---
+
+### `POST /v1/segments:list`
+按条件和时间范围分页查询观察层成段信息（[Segment](data-model.md#segment)），只返回当前有效的段（不含已被替代的旧段）。
+
+**认证**：令牌或 AK/SK（`segments:read`），带用户。审计 `segments.list`。
+
+**请求**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kinds` | `enum[]` | 否 | 只看这些 `kind` |
+| `subtypes` | `string[]` | 否 | 只看这些 `subtype`，支持精确匹配与前缀 `transcript.*`、`recording.*` |
+| `owner_app_ids` | `string[]` | 否 | 只看这些写入方 app |
+| `thread_ids` | `string[]` | 否 | 只看这些 `thread_id` 素材线切出的段 |
+| `observation_ids` | `string[]` | 否 | 只看这些 `observation_id` 下的段 |
+| `person_ids` | `string[]` | 否 | 只看包含这些人物出场/说话的段（支持 `me` 或 `p_xxx`，自动包含合并进该人物的旧代号） |
+| `time_range` | [TimeRange](#post-v1datadelete) | 否 | 只要与 `[from, to)` 时间区间有交集的段 |
+| `include_entries` | `boolean` | 否 | 默认 `true`；为 `false` 时只返回标题、摘要、标签、时间、人物、附件与来源等轻字段，省略 `entries` 和 `text` |
+| `order` | `enum` | 否 | 按段开始时间排序：`desc`（默认，最新在前）或 `asc` |
+| `page` | `integer` | 否 | 页码，从 `1` 开始，默认 `1` |
+| `page_size` | `integer` | 否 | 每页条数，`1`–`100`，默认 `20` |
+| `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
+
+**响应**：[部分返回](#15-读取响应) + 页码分页信息。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `segments` | [Segment](data-model.md#segment)`[]` | 是 | 当前页能读的 Segment（人物代号已渲染为当前名字） |
+| `page`、`page_size`、`total`、`has_more` | `integer`、`boolean` | 是 | 页码分页元数据 |
+| `complete`、`withheld` | `boolean`、[Withheld](data-model.md#withheld)`[]` | 是 | 当前页时间窗内需要确认的段，批准票据后可经 `tickets/{ticket_id}:read` 取回 |
+
+### `POST /v1/segments:get`
+按 `segment_id` 批量读取完整成段信息详情（含 `entries`、`text`、多模态 `attachments` 与来源 `sources`）。
+
+**认证**：令牌或 AK/SK（`segments:read`），带用户。审计 `segments.get`。
+
+**请求**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `segment_ids` | `string[]` | 是 | 要读哪些段，最多 50 条 `【初值】` |
+| `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
+
+**响应**：[部分返回](#15-读取响应)。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `segments` | [Segment](data-model.md#segment)`[]` | 是 | 能读的完整 Segment，顺序和请求一致 |
+| `not_found` | `string[]` | 是 | 不存在、已作废，或对读取方“不存在”的 `segment_id` |
+| `complete`、`withheld` | `boolean`、[Withheld](data-model.md#withheld)`[]` | 是 | 需要用户确认的段对应的票据分组 |
 
 ---
 
@@ -2235,7 +2324,7 @@ ASR 把每个说话人对上人物后，写转写时在 `sender.person_id` 里�
 ### `POST /v1/tickets/{ticket_id}:read`
 批准后取回这张票据挡住的数据，不重复返回最初读取时已经给过的数据。批准的级别不是“仅一次”时，也可以直接重新调用原来的读取接口。
 
-**认证**：令牌或 AK/SK，scope 同发起读取的接口（如读上下文包、人生叙事时是 `memories:read`，读 Item 时是 `items:read`），带用户。只有发起读取的 app 能调用。审计 `tickets.read`。
+**认证**：令牌或 AK/SK，scope 同发起读取的接口（读上下文包、各记忆类型时是 `memories:read`，读 Segment 时是 `segments:read`，读 Item 时是 `items:read`），带用户。只有发起读取的 app 能调用。审计 `tickets.read`。
 
 **请求**
 
@@ -2275,11 +2364,11 @@ ASR 把每个说话人对上人物后，写转写时在 `sender.person_id` 里�
 **错误**：票据还没有批准返回 403；过期或已用完返回 410 `ticket_expired`。“仅一次”的票据读完即用完。
 
 ### `GET /v1/catalog`
-列出 `X-User-Id` 指定用户名下有哪些类别的数据：“写入方 × kind/subtype”，带数量和时间范围，不含内容。设置页、首次使用时的授权页用它列出可以授权的类别，包括从没设置过、按密级走默认的类别。
+列出 `X-User-Id` 指定用户名下有哪些类别的数据：“写入方 × kind/subtype”，带数量和时间范围，不含内容。设置页、授权页以及上下文消费方可用它了解该用户名下实际有哪些类别的上下文可查。
 
-**认证**：令牌或 AK/SK（`permissions:manage`），带用户。
+**认证**：令牌或 AK/SK（`permissions:manage`、`items:read`、`segments:read`、`memories:read` 之一），带用户。
 
-**能看到哪些**：第一方 app 看到这个用户的全部类别；第三方 app 只看到自己写入的类别（别的 app 有什么数据，对第三方是不可见的）。
+**能看到哪些**：第一方 app 看到这个用户的全部类别；第三方 app 看到自己写入的类别，以及已被其他写入方授权放行（`allow`）的类别（其余未共享的类别对第三方不可见）。
 
 **参数**（都可选）
 
@@ -2525,9 +2614,9 @@ GET /v1/permissions?owner_app_id=watch&grantee_app_id=macos-assistant
 **规则**：整体覆盖，没写的字段即被清空；要改一项，先 GET 再整体 PUT。
 
 ### `GET /v1/types`
-类型清单：平台定义的标准类型，加上本 app 注册的自定义类型。写入前用它确认 subtype 名字和 payload 结构。
+类型清单：平台定义的标准类型（若请求头携带了已知 app 的 `X-App-Key` 或令牌，还包含该 app 注册的自定义类型 `x.<app_id>.*`）。写入或按类型检索前可用它查看支持的 `kind` 与 `subtype`。
 
-**认证**：AK/SK，不带用户。
+**认证**：免认证（可不带凭证；带了凭证也不校验签名，不带用户）。
 
 **参数**（都可选）
 
@@ -2566,7 +2655,7 @@ GET /v1/types?kind=event&subtype=health.*
 ### `GET /v1/origins`
 标准 `source.origin` 清单。写入时 `source.origin` 要么用这里的名字，要么用自定义的 `x.<app_id>.<名字>`，否则这条会被拒绝（[规则](concepts.md#source数据最初产生在哪)）。
 
-**认证**：AK/SK，不带用户。
+**认证**：免认证（可不带凭证；带了凭证也不校验签名，不带用户）。
 
 **参数**：无。
 
@@ -2590,6 +2679,36 @@ GET /v1/types?kind=event&subtype=health.*
     { "origin": "apple_watch", "name": "Apple Watch", "description": "Apple 手表，健康和运动数据" },
     { "origin": "claude_code", "name": "Claude Code", "description": "编程 agent 会话" },
     { "origin": "macos", "name": "macOS", "description": "Mac 系统数据，如截图、app 使用" }
+  ]
+}
+```
+
+### `GET /v1/memories/types`
+列出当前部署已启用的记忆切面及其默认订阅的数据类型范围（`sources`）。
+
+**认证**：免认证（可不带凭证；带了凭证也不校验签名，不带用户）。
+
+**参数**：无。
+
+**响应**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `memory_types` | `MemoryTypeEntry[]` | 是 | 按注册顺序排列的已启用记忆类型 |
+
+**MemoryTypeEntry**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `memory_type` | `string` | 是 | 记忆类型标识，如 `life_timeline`、`social_graph`、`mem0` |
+| `mode` | `enum` | 是 | `builtin`（内置模型）或 `external`（外部记忆框架适配器） |
+| `sources` | `string[]` | 是 | 该记忆类型消费的 `kind/subtype` 模式列表（如 `["conversation/transcript.*", "media/recording.*"]`） |
+
+```json
+{
+  "memory_types": [
+    { "memory_type": "life_timeline", "mode": "builtin", "sources": ["conversation/transcript.*", "media/recording.*"] },
+    { "memory_type": "social_graph", "mode": "builtin", "sources": ["conversation/*", "media/recording.*"] }
   ]
 }
 ```

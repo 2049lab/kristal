@@ -620,6 +620,7 @@ starter/worker.py             kristal worker
 
 
 - GAP、MAX、SILENCE、防抖、车道阈值、锁 TTL、巡检间隔的初值，等真实数据调整。
+- **TODO（`ObservationProfile` 按 `kind/subtype + source.origin` 路由）**：在 `ObservationProfile` 与 `ProfileRegistry.select` 中补充显式的 `origins` 选择器或同 `selector` 下的优先级 `priority`，使同一种 `kind/subtype`（如 `conversation/agent.session` 下来自通用聊天助手与来自 `codex` / `claude_code` 编程助手的会话）可挂载不同的清洗与切段策略，而不受同分注册顺序影响。
 - 尾部闭合要不要给调用方一个“这段录音结束了”的显式信号。
 - 自动聚类（同一个声音、同一张脸跨素材归成一组）和服务主动提出的待确认问题。
 - 集群级的模型限速（现在是每进程的并发上限）。

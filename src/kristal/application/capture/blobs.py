@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, BinaryIO, Iterable
 
 from kristal.api.capture.blobs import BlobCreateRequest, BlobRegisterRequest
 from kristal.api.common import Access, Caller
@@ -91,11 +93,11 @@ class BlobAppService:
         step("上传完成", f"文件 {b.blob_id} 校验通过（{size} 字节），状态 ready", blob=b)
         return {"blob_id": b.blob_id, "status": "ready"}
 
-    def get(self, caller: Caller, blob_id: str, access: Access) -> dict:
+    def _authorized_blob(self, caller: Caller, blob_id: str, access: Access | None) -> BlobRecord:
         require_scope(caller, "blobs:read")
         domain, user = require_user(caller)
         b = self.ctx.blobs.get(blob_id)
-        if b is None or (b.account_domain, b.user_id) != (domain, user):
+        if b is None or (b.account_domain, b.user_id) != (domain, user) or b.status != "ready":
             raise not_found("文件不存在")
         reader = reader_app(self.ctx, caller)
         refs = self.ctx.items.referencing_blob(domain, user, blob_id)
@@ -108,7 +110,58 @@ class BlobAppService:
         if not ok:
             raise not_found("文件不存在")
         audit(self.ctx, caller, "blobs.get", "allow", [blob_id], access, owners=[b.owner_app_id])
+        return b
+
+    def get(self, caller: Caller, blob_id: str, access: Access) -> dict:
+        b = self._authorized_blob(caller, blob_id, access)
         return {**b.to_dict(), "download": {"url": self.ctx.blob_storage.download_url(b), "expires_at": _in(60)}}
+
+    def put_direct(self, caller: Caller, chunks: Iterable[bytes], *, mime_type: str, name: str | None = None,
+                   known_size: int | None = None, known_sha256: str | None = None) -> dict[str, Any]:
+        """库模式直接流式落盘：不经过 HTTP 签名地址中转，按分块流式算哈希、校验上限并原子落盘。"""
+        require_scope(caller, "blobs:write")
+        domain, user = require_user(caller)
+        if not mime_type or "/" not in mime_type:
+            raise schema_invalid("mime_type 必填且格式应为 type/subtype", "$.mime_type")
+        if known_size is not None and known_size > MAX_BLOB_BYTES:
+            raise too_large("文件超过大小限制", limit=MAX_BLOB_BYTES)
+        if known_sha256:
+            same = self.ctx.blobs.find_ready(domain, user, caller.app_id, known_sha256)
+            if same is not None:
+                lp = self.ctx.blob_storage.local_path(same)
+                return {**same.to_dict(), **({"path": str(lp)} if lp is not None else {})}
+        blob = BlobRecord(self.ctx.ids.next("blob"), domain, user, caller.app_id, "", 0, mime_type, "pending", name,
+                          now_iso())
+        size, sha = self.ctx.blob_storage.write_stream(blob, chunks, max_bytes=MAX_BLOB_BYTES)
+        same = self.ctx.blobs.find_ready(domain, user, caller.app_id, sha)
+        if same is not None:
+            self.ctx.blob_storage.remove(blob)
+            lp = self.ctx.blob_storage.local_path(same)
+            return {**same.to_dict(), **({"path": str(lp)} if lp is not None else {})}
+        blob.size, blob.sha256, blob.status = size, sha, "ready"
+        self.ctx.blobs.save(blob)
+        step("本地写入文件", f"文件 {blob.blob_id} 流式写入完成（{size} 字节）", blob=blob)
+        lp = self.ctx.blob_storage.local_path(blob)
+        return {**blob.to_dict(), **({"path": str(lp)} if lp is not None else {})}
+
+    def local_meta(self, caller: Caller, blob_id: str, access: Access | None = None) -> dict[str, Any]:
+        """库模式获取已授权文件的元信息（本地存储时附带磁盘只读路径 path，0 字节读入内存）。"""
+        b = self._authorized_blob(caller, blob_id, access)
+        lp: Path | None = self.ctx.blob_storage.local_path(b)
+        out = b.to_dict()
+        if lp is not None:
+            out["path"] = str(lp)
+        else:
+            out["download"] = {"url": self.ctx.blob_storage.download_url(b), "expires_at": _in(60)}
+        return out
+
+    def open_stream(self, caller: Caller, blob_id: str, access: Access | None = None) -> BinaryIO:
+        """库模式按流打开已授权文件（供大文件分块读取，不一次性占满内存）。"""
+        b = self._authorized_blob(caller, blob_id, access)
+        stream = self.ctx.blob_storage.open_read(b)
+        if stream is None:
+            raise not_found("文件内容不存在")
+        return stream
 
     # ----- mock OSS（只在没配 OSS 时挂路由）-----
     def _check_url(self, method: str, blob_id: str, expires: str | None, sig: str | None) -> None:

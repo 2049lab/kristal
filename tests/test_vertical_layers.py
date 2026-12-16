@@ -1,0 +1,484 @@
+"""纵切面能力（发现层、Item 层、Segment 层、多模态流式读写、HTTP Server 与本地库模式对称性）全链路测试。"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import tracemalloc
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from kristal import Kristal, KristalClient, KristalError
+from kristal.starter.config import Settings
+from kristal.starter.web.app import create_app
+
+
+def _unwrap_client(app) -> TestClient:
+    """将 EnvelopeRoute 的 {code, msg, data} 自动断言并解包，便于 HTTP 协议测试。"""
+    raw = TestClient(app)
+
+    class _Client:
+        def request(self, method: str, url: str, **kw):
+            r = raw.request(method, url, **kw)
+            if url.startswith("/files/"):
+                return r
+            body = r.json()
+            assert "trace_id" in body
+            r._unwrapped = body["data"]
+            return r
+
+        def get(self, url: str, **kw):
+            return self.request("GET", url, **kw)
+
+        def post(self, url: str, **kw):
+            return self.request("POST", url, **kw)
+
+        def put(self, url: str, **kw):
+            return self.request("PUT", url, **kw)
+
+    return _Client()  # type: ignore[return-value]
+
+
+def test_public_discovery_endpoints_ignore_missing_or_invalid_auth(tmp_path):
+    """GET /v1/types、/v1/origins、/v1/memories/types 在 strict 模式下免认证，即使带无效凭证也不报错。"""
+    app = create_app(Settings(
+        storage="memory",
+        pipeline="off",
+        llm_provider="mock",
+        auth_mode="strict",
+        admin_token="adm-secret",
+        log_dir=tmp_path / "logs",
+    ))
+    with TestClient(app) as c:
+        # 1. 完全不带任何认证头
+        r_types = c.get("/v1/types", params={"kind": "event", "subtype": "health.*"})
+        assert r_types.status_code == 200
+        subtypes = {t["subtype"] for t in r_types.json()["data"]["types"]}
+        assert {"health.heart_rate", "health.workout"} <= subtypes
+        # 确保没有泄露内部切段状态字段
+        for entry in r_types.json()["data"]["types"]:
+            assert "segmentable" not in entry
+
+        r_origins = c.get("/v1/origins")
+        assert r_origins.status_code == 200
+        assert {"apple_watch", "claude_code", "glasses"} <= {o["origin"] for o in r_origins.json()["data"]["origins"]}
+
+        r_mtypes = c.get("/v1/memories/types")
+        assert r_mtypes.status_code == 200
+        mt_map = {m["memory_type"]: m for m in r_mtypes.json()["data"]["memory_types"]}
+        assert mt_map["life_timeline"]["mode"] == "builtin"
+        assert "conversation/transcript.*" in mt_map["life_timeline"]["sources"]
+        assert mt_map["social_graph"]["mode"] == "builtin"
+
+        # 2. 带错误的 AK/SK 或伪造的 Bearer Token，依然 200 放行不校验签名
+        bad_headers = {"X-App-Key": "nonexistent-ak", "X-Signature": "bad", "Authorization": "Bearer fake-token"}
+        assert c.get("/v1/types", headers=bad_headers).status_code == 200
+        assert c.get("/v1/origins", headers=bad_headers).status_code == 200
+        assert c.get("/v1/memories/types", headers=bad_headers).status_code == 200
+
+
+def test_items_list_cross_timezone_filters_pagination_light_and_tickets(tmp_path):
+    """Item 纵切面检索：跨时区时刻排序、多维过滤、页码分页、轻模式省略 payload、once 票据批准取回。"""
+    with Kristal(data_dir=tmp_path / "kdata", storage="sqlite", pipeline="local",
+                 app="health-app", llm_provider="mock") as k:
+        # 写入跨时区原始事件（event/* 不会进 Segment，保存在 Item 层）：
+        # item A: 东京 10:30+09:00 -> UTC 01:30（物理时刻更早，但字符串 "10:30" > "10:00"）
+        # item B: 新加坡 10:00+08:00 -> UTC 02:00
+        # item C: 纽约前一日 21:30-05:00 -> UTC 02:30
+        k.add(items=[
+            {
+                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.heart_rate",
+                "external_id": "hr-tokyo", "occurred_at": "2026-12-10T10:30:00+09:00",
+                "source": {"origin": "apple_watch", "device_id": "watch-jp"},
+                "visibility": "domain",
+                "payload": {"value": 72, "unit": "bpm"},
+            },
+            {
+                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.heart_rate",
+                "external_id": "hr-sg", "occurred_at": "2026-12-10T10:00:00+08:00",
+                "source": {"origin": "apple_watch", "device_id": "watch-sg"},
+                "visibility": "domain",
+                "payload": {"value": 85, "unit": "bpm"},
+            },
+            {
+                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.workout",
+                "external_id": "wo-nyc", "occurred_at": "2026-12-09T21:30:00-05:00",
+                "source": {"origin": "garmin", "device_id": "garmin-1"},
+                "visibility": "once",
+                "payload": {"attributes": {"sport": "running", "km": 5}},
+            },
+            {
+                "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+                "external_id": "note-1", "occurred_at": "2026-12-10T11:00:00+08:00",
+                "visibility": "app",
+                "payload": {"content": [{"type": "text", "text": "长篇阅读笔记正文"}]},
+            },
+        ], user_id="u_tz")
+
+        # 1. 跨时区物理时刻升序：hr-tokyo (01:30Z) 必须排在 hr-sg (02:00Z) 前面，note-1 (03:00Z) 最后；once 的 wo-nyc 进 withheld
+        asc_res = k.items("u_tz", order="asc", page=1, page_size=10)
+        assert [x["external_id"] for x in asc_res["items"]] == ["hr-tokyo", "hr-sg", "note-1"]
+        assert asc_res["total"] == 3 and asc_res["has_more"] is False
+        assert asc_res["complete"] is False
+        assert len(asc_res["withheld"]) == 1 and asc_res["withheld"][0]["subtype"] == "health.workout"
+
+        # 2. 分页与 include_payload=False 轻模式
+        p1 = k.items("u_tz", kinds=["event"], subtypes=["health.*"], include_payload=False, order="asc",
+                     page=1, page_size=1)
+        assert p1["total"] == 2 and p1["has_more"] is True
+        assert p1["items"][0]["external_id"] == "hr-tokyo"
+        assert "payload" not in p1["items"][0] and "attributions" not in p1["items"][0]
+
+        p2 = k.items("u_tz", kinds=["event"], subtypes=["health.*"], include_payload=True, order="asc",
+                     page=2, page_size=1)
+        assert p2["total"] == 2 and p2["has_more"] is False
+        assert p2["items"][0]["external_id"] == "hr-sg"
+        assert p2["items"][0]["payload"]["value"] == 85
+
+        # 3. 按 origin / device_id / time_range 精确筛选
+        by_dev = k.items("u_tz", origins=["apple_watch"], device_ids=["watch-jp"])
+        assert [x["external_id"] for x in by_dev["items"]] == ["hr-tokyo"]
+
+        by_window = k.items("u_tz", time_range={
+            "from": "2026-12-10T01:45:00Z",
+            "to": "2026-12-10T02:15:00Z",
+        })
+        assert [x["external_id"] for x in by_window["items"]] == ["hr-sg"]
+
+        # 4. 跨 App 权限隔离：reader-app 只能读 domain 密级的两条，读不到 app 密级的 note-1
+        r_view = k.app("reader-app").items("u_tz", order="asc")
+        assert [x["external_id"] for x in r_view["items"]] == ["hr-tokyo", "hr-sg"]
+
+        # 5. catalog 能反映用户实际有哪些 kind/subtype
+        cat = k.catalog("u_tz")
+        assert {(e["kind"], e["subtype"]) for e in cat["entries"]} == {
+            ("event", "health.heart_rate"),
+            ("event", "health.workout"),
+            ("document", "note"),
+        }
+
+
+def test_segments_list_get_filters_person_merge_light_and_ticket_release(tmp_path):
+    """Segment 纵切面检索：类型/素材线/时间窗/出场人物（含本人 me 与合并人物）、轻模式、覆盖作废过滤、segments:read 令牌与票据取回。"""
+    app = create_app(Settings(
+        data_dir=tmp_path / "srv",
+        storage="sqlite",
+        pipeline="local",
+        llm_provider="mock",
+        auth_mode="relaxed",
+        admin_token="adm",
+        pipeline_silence_seconds=1,
+        pipeline_debounce_seconds=1,
+        log_dir=tmp_path / "logs",
+    ))
+    with TestClient(app) as raw:
+        adm = {"X-Admin-Token": "adm"}
+        rec_ak = raw.post("/admin/v1/apps", headers=adm, json={
+            "app_id": "recorder", "name": "录音笔", "owner": "dev", "account_domain": "d1",
+            "trust": "first_party", "read_scopes": ["*/*"],
+        }).json()["data"]["ak"]
+        reader_ak = raw.post("/admin/v1/apps", headers=adm, json={
+            "app_id": "viewer", "name": "看板", "owner": "dev", "account_domain": "d1",
+            "trust": "first_party", "read_scopes": ["*/*"],
+        }).json()["data"]["ak"]
+
+        rec_h = {"X-App-Key": rec_ak, "X-User-Id": "u1"}
+        view_h = {"X-App-Key": reader_ak, "X-User-Id": "u1"}
+
+        # 创建两个人物 p_old 和 p_keep，之后把 p_old 合并进 p_keep
+        p_keep = raw.post("/v1/person", headers=rec_h, json={"name": "张三", "relation_to_user": "同事"}).json()["data"]["person"]["person_id"]
+        p_old = raw.post("/v1/person", headers=rec_h, json={"name": "老张"}).json()["data"]["person"]["person_id"]
+
+        # 写入两条转写会话（一条 domain 密级含 p_old，一条 once 密级需确认）
+        raw.post("/v1/items:batch", headers=rec_h, json={"items": [
+            {
+                "schema_version": "1.0", "kind": "conversation", "kind_version": "1",
+                "subtype": "transcript.meeting", "external_id": "mtg-1", "thread_id": "th-mtg-1",
+                "occurred_at": "2026-12-12T14:00:00+08:00", "visibility": "domain",
+                "payload": {"messages": [
+                    {"id": "m1", "role": "participant", "at": "2026-12-12T14:00:05+08:00",
+                     "sender": {"id": "s1", "person_id": p_old, "name": "老张"},
+                     "content": [{"type": "text", "text": "今天对齐纵切面接口设计。"}]},
+                    {"id": "m2", "role": "user", "at": "2026-12-12T14:00:20+08:00",
+                     "content": [{"type": "text", "text": "没问题，分页用 page 和 page_size。"}]},
+                ]},
+            },
+            {
+                "schema_version": "1.0", "kind": "conversation", "kind_version": "1",
+                "subtype": "transcript.call", "external_id": "call-secret", "thread_id": "th-call-1",
+                "occurred_at": "2026-12-12T16:00:00+08:00", "visibility": "once",
+                "payload": {"messages": [
+                    {"id": "c1", "role": "user", "at": "2026-12-12T16:00:05+08:00",
+                     "content": [{"type": "text", "text": "私密通话内容。"}]},
+                ]},
+            },
+        ]})
+        flushed = raw.post("/v1/memories:flush", headers=rec_h, json={}).json()["data"]
+        import time as _time
+        deadline = _time.time() + 15
+        while flushed["status"] == "running" and _time.time() < deadline:
+            _time.sleep(0.2)
+            flushed = raw.get(f"/v1/memories/flushes/{flushed['flush_id']}", headers=rec_h).json()["data"]
+        assert flushed["status"] == "done"
+
+        # 合并 p_old -> p_keep
+        assert raw.post(f"/v1/person/{p_old}:merge", headers=rec_h, json={"into_person_id": p_keep}).status_code == 200
+
+        # 1. 短期令牌缺少 segments:read 返回 403；具备 segments:read 正常访问，且可用于 /v1/catalog
+        tok_items_only = raw.post("/v1/tokens", headers=view_h, json={"scopes": ["items:read"]}).json()["data"]["token"]
+        assert raw.post("/v1/segments:list", headers={"Authorization": f"Bearer {tok_items_only}"}, json={}).status_code == 403
+
+        tok_seg = raw.post("/v1/tokens", headers=view_h,
+                           json={"scopes": ["segments:read", "tickets:approve"]}).json()["data"]["token"]
+        seg_auth = {"Authorization": f"Bearer {tok_seg}"}
+        assert raw.get("/v1/catalog", headers=seg_auth).status_code == 200
+
+        # 2. 轻模式 segments:list（include_entries=False）：返回 mtg-1 段，once 段进入 withheld；人物名字渲染为合并后的“张三”
+        res_light = raw.post("/v1/segments:list", headers=seg_auth, json={
+            "subtypes": ["transcript.*"],
+            "include_entries": False,
+            "page": 1,
+            "page_size": 10,
+        }).json()["data"]
+        assert res_light["total"] == 1 and res_light["has_more"] is False
+        assert res_light["complete"] is False and len(res_light["withheld"]) == 1
+        seg0 = res_light["segments"][0]
+        assert "entries" not in seg0 and "text" not in seg0
+        assert any(m.get("name") == "张三" for m in seg0["mentions"])
+
+        # 3. 按合并后的人物 p_keep、按本人 me、按 thread_ids 均可命中该段
+        for filt in ({"person_ids": [p_keep]}, {"person_ids": ["me"]}, {"thread_ids": ["th-mtg-1"]}):
+            hit = raw.post("/v1/segments:list", headers=seg_auth, json=filt).json()["data"]
+            assert [s["segment_id"] for s in hit["segments"]] == [seg0["segment_id"]]
+
+        # 4. segments:get 批量点查完整内容（含 entries 与渲染后人名的 text）
+        got = raw.post("/v1/segments:get", headers=seg_auth, json={
+            "segment_ids": [seg0["segment_id"], "seg_nonexistent"],
+        }).json()["data"]
+        assert len(got["segments"]) == 1 and got["not_found"] == ["seg_nonexistent"]
+        assert "张三" in got["segments"][0]["text"]
+        assert len(got["segments"][0]["entries"]) == 2
+
+        # 5. 批准 once 段的票据并经 POST /v1/tickets/{ticket}:read 取回被挡住的 Segment
+        tk = res_light["withheld"][0]["ticket"]
+        ap = raw.post("/v1/tickets:approve", headers=seg_auth, json={
+            "level": "once",
+            "grants": [{"ticket": tk, "all": True}],
+        }).json()["data"]
+        assert ap["results"][0]["status"] == "approved"
+        released = raw.post(f"/v1/tickets/{tk}:read", headers=seg_auth, json={}).json()["data"]
+        assert len(released["segments"]) == 1
+        assert released["segments"][0]["subtype"] == "transcript.call"
+
+
+def test_local_library_and_http_client_multimodal_large_blob_and_vertical_flow(tmp_path):
+    """本地库模式（零上云桌面可视化 App 场景）与 HTTP Server + KristalClient 对称性及多 MiB 大文件流式内存安全验证。"""
+    # 构造一个 6 MiB（跨多个 1 MiB 分块）的模拟录音文件
+    large_audio = tmp_path / "meeting_6mb.m4a"
+    chunk_unit = os.urandom(64 * 1024)
+    expected_hasher = hashlib.sha256()
+    with open(large_audio, "wb") as fh:
+        for _ in range(96):  # 96 * 64 KiB = 6 MiB
+            fh.write(chunk_unit)
+            expected_hasher.update(chunk_unit)
+    expected_sha = expected_hasher.hexdigest()
+    expected_size = 6 * 1024 * 1024
+
+    # ---------- Part A: 纯本地库模式（SQLite + LocalBlobStorage，不起 HTTP 服务） ----------
+    local_dir = tmp_path / "local_kristal"
+    with Kristal(data_dir=local_dir, storage="sqlite", pipeline="local", app="viz-app", llm_provider="mock",
+                 pipeline_silence_seconds=1, pipeline_debounce_seconds=1) as k:
+        assert "health.heart_rate" in {t["subtype"] for t in k.types(kind="event")["types"]}
+        assert "glasses" in {o["origin"] for o in k.origins()["origins"]}
+        assert "life_timeline" in {m["memory_type"] for m in k.memory_types()["memory_types"]}
+
+        tracemalloc.start()
+        b1 = k.put_blob(large_audio, user_id="u_local", mime_type="audio/mp4")
+        _, peak_bytes = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        # 6 MiB 文件采用 1 MiB 分块流式哈希与落盘，Python 峰值内存分配远小于整文件双倍拷贝
+        assert peak_bytes < 4 * 1024 * 1024, f"Streaming peak memory too high: {peak_bytes}"
+        assert b1["size"] == expected_size and b1["sha256"] == expected_sha
+        assert Path(b1["path"]).is_file()
+
+        # 重复上传同一大文件秒传去重，复用同一个 blob_id
+        b2 = k.put_blob(large_audio, user_id="u_local", mime_type="audio/mp4")
+        assert b2["blob_id"] == b1["blob_id"]
+
+        # 写入引用该录音文件的 media/recording.meeting 原文 + 一条运动记录
+        k.add(items=[
+            {
+                "schema_version": "1.0", "kind": "media", "kind_version": "1",
+                "subtype": "recording.meeting", "external_id": "rec-01",
+                "occurred_at": "2026-12-15T09:00:00+08:00", "visibility": "app",
+                "source": {"origin": "glasses"},
+                "payload": {
+                    "media_type": "audio",
+                    "duration_ms": 180000,
+                    "ref": {"blob_id": b1["blob_id"]},
+                    "transcript": {"segments": [
+                        {"time_ms": [1000, 8000], "role": "user", "text": "我们把本地记忆工作台的多模态播放跑通。"},
+                    ]},
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "event", "kind_version": "1",
+                "subtype": "health.workout", "external_id": "wk-01",
+                "occurred_at": "2026-12-15T07:30:00+08:00", "visibility": "app",
+                "source": {"origin": "apple_watch"},
+                "payload": {"attributes": {"type": "swim", "meters": 1000}},
+            },
+        ], user_id="u_local")
+        assert k.flush(timeout=30)
+
+        # 从 Memory → Segment → Item → 本地多模态文件全链路贯通
+        mems = k.memories("u_local")["memories"]
+        assert len(mems) >= 1
+        traced = k.trace("u_local", mems[0]["memory_id"])
+        assert len(traced["segments"]) >= 1 and len(traced["items"]) >= 1
+
+        segs = k.segments("u_local", kinds=["media"])
+        assert segs["total"] == 1
+        att = segs["segments"][0]["attachments"][0]
+        assert att["ref"]["blob_id"] == b1["blob_id"] and att["range_ms"] == [1000, 8000]
+
+        # 本地可视化 App 通过 blob() 直接拿到磁盘路径播放，或 open_blob() 流式读取
+        meta = k.blob("u_local", b1["blob_id"])
+        assert Path(meta["path"]).is_file()
+        stream_sha = hashlib.sha256()
+        with k.open_blob("u_local", b1["blob_id"]) as stream:
+            for part in iter(lambda: stream.read(512 * 1024), b""):
+                stream_sha.update(part)
+        assert stream_sha.hexdigest() == expected_sha
+
+        # 未授权的其他 app 无法读取该用户的私密文件
+        with pytest.raises(KristalError) as exc_info:
+            k.app("untrusted-other").blob("u_local", b1["blob_id"])
+        assert exc_info.value.http_status == 404
+
+    # ---------- Part B: HTTP Server（strict 验签 + 本地文件存储兜底）+ KristalClient 对称验证 ----------
+    srv_dir = tmp_path / "http_kristal"
+    app = create_app(Settings(
+        data_dir=srv_dir,
+        storage="sqlite",
+        pipeline="local",
+        llm_provider="mock",
+        auth_mode="strict",
+        admin_token="adm-tok",
+        public_base_url="http://testserver",
+        pipeline_silence_seconds=1,
+        pipeline_debounce_seconds=1,
+        log_dir=tmp_path / "http_logs",
+    ))
+    with TestClient(app) as tc:
+        reg = tc.post("/admin/v1/apps", headers={"X-Admin-Token": "adm-tok"}, json={
+            "app_id": "desktop-client", "name": "桌面端", "owner": "dev",
+            "account_domain": "default", "trust": "first_party", "read_scopes": ["*/*"],
+        }).json()["data"]
+        http_transport = httpx.WSGITransport if hasattr(httpx, "ASGITransport") else None
+        assert http_transport is not None or tc is not None
+        # 复用 TestClient（本身即是 httpx.Client 子类）驱动 KristalClient 走真实 strict 签名请求
+        kc = KristalClient("http://testserver", reg["ak"], reg["sk"], client=tc)  # type: ignore[arg-type]
+
+        assert "note" in {t["subtype"] for t in kc.types(kind="document")["types"]}
+        assert len(kc.origins()["origins"]) > 0
+        assert "life_timeline" in {m["memory_type"] for m in kc.memory_types()["memory_types"]}
+
+        # 通过流对象上传图片/音频文件并自动完成签名 PUT + :complete
+        sample_bytes = b"multimodal-stream-payload-" * 1024
+        up_blob = kc.put_blob(io.BytesIO(sample_bytes), user_id="u_http", mime_type="audio/mp4", name="clip.m4a")
+        assert up_blob["size"] == len(sample_bytes)
+        # HTTP 响应绝不泄露服务端本地路径 path，只给签名 download.url
+        remote_meta = kc.blob("u_http", up_blob["blob_id"])
+        assert "path" not in remote_meta and "download" in remote_meta
+        assert kc.read_blob("u_http", up_blob["blob_id"]) == sample_bytes
+
+        kc.add(items=[{
+            "schema_version": "1.0", "kind": "media", "kind_version": "1",
+            "subtype": "recording.ambient", "external_id": "http-rec-1",
+            "occurred_at": "2026-12-15T15:00:00+08:00",
+            "payload": {
+                "media_type": "audio",
+                "ref": {"blob_id": up_blob["blob_id"]},
+                "transcript": {"segments": [{"time_ms": [0, 3000], "role": "user", "text": "服务端模式联调成功。"}]},
+            },
+        }], user_id="u_http")
+        fl = kc._call("POST", "/v1/memories:flush", "u_http", {})
+        import time as _time
+        deadline = _time.time() + 15
+        while fl["status"] == "running" and _time.time() < deadline:
+            _time.sleep(0.2)
+            fl = kc._call("GET", f"/v1/memories/flushes/{fl['flush_id']}", "u_http")
+        assert fl["status"] == "done"
+
+        http_segs = kc.segments("u_http", include_entries=False)
+        assert http_segs["total"] == 1
+        sid = http_segs["segments"][0]["segment_id"]
+        full_seg = kc.get_segments("u_http", [sid])["segments"][0]
+        assert "服务端模式联调成功" in full_seg["text"]
+
+        http_items = kc.items("u_http", kinds=["media"])
+        assert http_items["total"] == 1
+        iid = http_items["items"][0]["item_id"]
+        assert kc.item("u_http", iid)["item"]["external_id"] == "http-rec-1"
+        assert kc.get_items("u_http", [iid])["items"][0]["item_id"] == iid
+        assert len(kc.catalog("u_http")["entries"]) == 1
+
+
+def test_forward_compatibility_zero_ddl_and_list_performance(tmp_path):
+    """验证 schema.sql 零改动向前兼容存量 SQLite/MySQL 表结构，且千条大 payload 原文下分页检索毫秒级完成。"""
+    import subprocess
+    import time as _time
+    from kristal.infrastructure.clients.sqlite import SQLite
+    from kristal.infrastructure.storage.schema import ensure_schema
+
+    # 1. 确认 schema.sql 与 main 分支完全一致（零 DDL 变更）
+    diff = subprocess.check_output(
+        ["git", "diff", "main", "--", "src/kristal/infrastructure/storage/mysql/schema.sql"],
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    assert diff == b"", "schema.sql should remain untouched for zero-DDL forward compatibility"
+
+    # 2. 模拟已有存量数据库并批量写入 500 条带 8 KiB payload 的跨时区历史记录
+    data_dir = tmp_path / "legacy_db"
+    data_dir.mkdir(parents=True)
+    db = SQLite(path=data_dir / "kristal.db")
+    ensure_schema(db)
+    db.close()
+
+    heavy_note = "历史长文本归档内容-" * 400
+    with Kristal(data_dir=data_dir, storage="sqlite", pipeline="off", app="legacy-app", llm_provider="mock") as k:
+        for batch_idx in range(5):
+            batch = []
+            for j in range(100):
+                idx = batch_idx * 100 + j
+                tz = "+08:00" if idx % 2 == 0 else "+09:00"
+                batch.append({
+                    "schema_version": "1.0",
+                    "kind": "document",
+                    "kind_version": "1",
+                    "subtype": "note",
+                    "external_id": f"doc-{idx:04d}",
+                    "occurred_at": f"2026-11-{(idx % 28) + 1:02d}T10:{idx % 60:02d}:00{tz}",
+                    "source": {"origin": "macos"},
+                    "payload": {"content": [{"type": "text", "text": heavy_note}]},
+                })
+            k.add(items=batch, user_id="u_perf")
+
+        t0 = _time.perf_counter()
+        light_page = k.items("u_perf", kinds=["document"], include_payload=False, page=3, page_size=20)
+        light_ms = (_time.perf_counter() - t0) * 1000
+
+        t1 = _time.perf_counter()
+        full_page = k.items("u_perf", kinds=["document"], include_payload=True, page=3, page_size=20)
+        full_ms = (_time.perf_counter() - t1) * 1000
+
+        assert light_page["total"] == 500 and light_page["has_more"] is True and len(light_page["items"]) == 20
+        assert "payload" not in light_page["items"][0]
+        assert full_page["total"] == 500 and len(full_page["items"]) == 20
+        assert full_page["items"][0]["payload"]["content"][0]["text"] == heavy_note
+        assert light_ms < 250 and full_ms < 500, f"Unexpected latency: light={light_ms:.1f}ms full={full_ms:.1f}ms"

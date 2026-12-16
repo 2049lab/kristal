@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol, Sequence
+from pathlib import Path
+from typing import Any, BinaryIO, Iterable, Protocol, Sequence
 
 from ..models import BlobRecord, ItemRecord, StageStatus
 
@@ -54,6 +55,10 @@ class ItemRepo(Protocol):
                       kinds: Sequence[str] = (), external_ids: Sequence[str] = ()) -> list[ItemRecord]:
         """这个 app 写入的原文，按 item_id 升序取 after_item_id 之后的一页（游标分页，不一次读全量）；
         kinds、external_ids 不为空时下推到查询里。"""
+    def list_light(self, account_domain: str, user_id: str, *, owner_app_ids: Sequence[str] = (),
+                   kinds: Sequence[str] = (), thread_ids: Sequence[str] = (),
+                   external_ids: Sequence[str] = ()) -> list[ItemRecord]:
+        """按用户和可下推条件读取轻量原文元信息（不含大体积 payload），供条件检索、跨时区时间排序和分页使用。"""
     def referencing_blob(self, account_domain: str, user_id: str, blob_id: str) -> list[ItemRecord]: ...
     def catalog(self, account_domain: str, user_id: str) -> list[CatalogRow]: ...
     def delete_user(self, account_domain: str, user_id: str) -> list[str]: ...
@@ -97,6 +102,13 @@ class BlobStorage(Protocol):
     def sha256_of(self, blob: BlobRecord) -> str | None:
         """文件内容的 SHA-256（十六进制小写）；不存在为 None。实现要流式计算，不把整个文件读进内存。"""
     def write(self, blob: BlobRecord, data: bytes) -> None: ...
+    def write_stream(self, blob: BlobRecord, chunks: Iterable[bytes],
+                     max_bytes: int | None = None) -> tuple[int, str]:
+        """流式写入分块数据并返回 (字节数, sha256)，超 max_bytes 时中止并清理临时文件。"""
+    def open_read(self, blob: BlobRecord) -> BinaryIO | None:
+        """返回可读的二进制文件流（调用方负责关闭 / with 使用）；不存在时为 None。"""
+    def local_path(self, blob: BlobRecord) -> Path | None:
+        """本地磁盘存储时返回只读文件路径，对象存储或内存存储返回 None。"""
     def remove(self, blob: BlobRecord) -> None:
         """删文件内容。登记的外部对象（external_key）不归服务管，实现必须跳过。"""
     def external_size(self, key: str) -> int | None:

@@ -58,7 +58,7 @@ class ItemOut(Out):
     subtype: str
     external_id: str
     occurred_at: str
-    payload: dict[str, Any]
+    payload: dict[str, Any] | None = None
     visibility: Visibility
     visibility_source: Literal["declared", "adjusted", "default"]
     created_at: str
@@ -66,7 +66,7 @@ class ItemOut(Out):
     thread_id: str
     observation_id: str | None = None
     processing: Processing
-    attributions: list[dict[str, Any]]
+    attributions: list[dict[str, Any]] | None = None
 
 
 class Locator(Out):

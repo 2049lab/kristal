@@ -5,14 +5,18 @@ from __future__ import annotations
 import copy
 import hashlib
 import hmac
+import io
 import secrets
 import threading
 import time
 from collections import defaultdict
-from typing import Any, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, BinaryIO, Iterable, Sequence
 
 from kristal.domain import timeutil
 from kristal.domain.capture.repositories import CatalogRow, blob_refs
+from kristal.domain.errors import too_large
 from kristal.domain.models import BlobRecord, ItemRecord, Stage, StageStatus
 
 
@@ -87,6 +91,15 @@ class MemoryItemRepo:
                            and i.item_id > after_item_id and (not kinds or i.kind in kinds)
                            and (not external_ids or i.external_id in external_ids)), key=lambda i: i.item_id)
             return [copy.deepcopy(i) for i in rows[:limit]]
+
+    def list_light(self, domain: str, user: str, *, owner_app_ids: Sequence[str] = (), kinds: Sequence[str] = (),
+                   thread_ids: Sequence[str] = (), external_ids: Sequence[str] = ()) -> list[ItemRecord]:
+        with self._lock:
+            return [replace(copy.deepcopy(i), payload={}) for i in self._mine(domain, user)
+                    if (not owner_app_ids or i.owner_app_id in owner_app_ids)
+                    and (not kinds or str(i.kind) in kinds or i.kind in kinds)
+                    and (not thread_ids or i.thread_id in thread_ids)
+                    and (not external_ids or i.external_id in external_ids)]
 
     def referencing_blob(self, domain: str, user: str, blob_id: str) -> list[ItemRecord]:
         with self._lock:
@@ -240,6 +253,27 @@ class MemoryBlobStorage:
     def write(self, blob: BlobRecord, data: bytes) -> None:
         with self._lock:
             self._data[blob.blob_id] = data
+
+    def write_stream(self, blob: BlobRecord, chunks: Iterable[bytes],
+                     max_bytes: int | None = None) -> tuple[int, str]:
+        buf = bytearray()
+        h = hashlib.sha256()
+        for part in chunks:
+            if not part:
+                continue
+            if max_bytes is not None and len(buf) + len(part) > max_bytes:
+                raise too_large("文件超过大小限制", limit=max_bytes)
+            buf.extend(part)
+            h.update(part)
+        self.write(blob, bytes(buf))
+        return len(buf), h.hexdigest()
+
+    def open_read(self, blob: BlobRecord) -> BinaryIO | None:
+        data = self.read(blob)
+        return None if data is None else io.BytesIO(data)
+
+    def local_path(self, blob: BlobRecord) -> Path | None:
+        return None
 
     def remove(self, blob: BlobRecord) -> None:
         if blob.external_key:   # 登记的外部对象归调用方管

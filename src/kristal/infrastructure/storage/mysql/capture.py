@@ -15,6 +15,7 @@ _ITEM_COLS = ("item_id, account_domain, user_id, owner_app_id, kind, subtype, ex
               "kind_version, type_version, payload, source, context, metadata, visibility, visibility_source, "
               "occurred_at, created_at, updated_at, version, segmenting_status, observation_id, "
               "received_version")
+_LIGHT_ITEM_COLS = _ITEM_COLS.replace("payload,", "NULL AS payload,")
 _N_COLS = len(_ITEM_COLS.split(","))  # 插入的占位符个数跟着列走，增删列时不会对不上
 
 
@@ -127,6 +128,28 @@ class MySQLItemRepo:
         if external_ids:
             sql, params = sql + f" AND external_id IN ({','.join(['%s'] * len(external_ids))})", params + tuple(external_ids)
         return [_item(r) for r in self.db.fetch_all(sql + " ORDER BY item_id LIMIT %s", params + (int(limit),))]
+
+    def list_light(self, domain: str, user: str, *, owner_app_ids: Sequence[str] = (), kinds: Sequence[str] = (),
+                   thread_ids: Sequence[str] = (), external_ids: Sequence[str] = ()) -> list[ItemRecord]:
+        sql = f"SELECT {_LIGHT_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s"
+        params: list[Any] = [domain, user]
+        post_filters: list[tuple[str, set[str]]] = []
+        for col, attr, vals in (("owner_app_id", "owner_app_id", owner_app_ids),
+                                ("kind", "kind", [str(k) for k in kinds]),
+                                ("thread_id", "thread_id", thread_ids),
+                                ("external_id", "external_id", external_ids)):
+            uniq = list(dict.fromkeys(vals))
+            if not uniq:
+                continue
+            if len(uniq) <= 200:
+                sql += f" AND {col} IN ({placeholders(len(uniq))})"
+                params.extend(uniq)
+            else:
+                post_filters.append((attr, set(uniq)))
+        rows = [_item(r) for r in self.db.fetch_all(sql, tuple(params))]
+        for attr, wanted in post_filters:
+            rows = [x for x in rows if str(getattr(x, attr)) in wanted]
+        return rows
 
     def referencing_blob(self, domain: str, user: str, blob_id: str) -> list[ItemRecord]:
         rows = self.db.fetch_all(f"SELECT item_id FROM {self.tb} WHERE account_domain=%s AND user_id=%s AND blob_id=%s",
