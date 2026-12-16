@@ -15,8 +15,8 @@ Visibility = Literal["once", "session", "app", "domain"]
 Level = Literal["deny", "once", "session", "app", "domain"]
 Stage = Literal["segmenting"]
 
-SCOPES = ("items:write", "items:read", "memories:read", "blobs:write", "blobs:read", "tickets:approve",
-          "permissions:manage", "persons:read", "persons:write")
+SCOPES = ("items:write", "items:read", "segments:read", "memories:read", "blobs:write", "blobs:read",
+          "tickets:approve", "permissions:manage", "persons:read", "persons:write")
 
 
 @dataclass(frozen=True)

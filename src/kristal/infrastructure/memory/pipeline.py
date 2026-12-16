@@ -37,6 +37,15 @@ class MemoryObservationRepo:
             return [copy.deepcopy(o) for o in self._o.values()
                     if o.account_domain == domain and o.user_id == user and o.pending]
 
+    def ids_of_threads(self, domain: str, user: str, thread_ids: Sequence[str],
+                       owner_app_ids: Sequence[str] = ()) -> list[str]:
+        tset = set(thread_ids)
+        oset = set(owner_app_ids)
+        with self.lock:
+            return [o.observation_id for o in self._o.values()
+                    if (o.account_domain, o.user_id) == (domain, user) and o.thread_id in tset
+                    and (not oset or o.owner_app_id in oset)]
+
     def get(self, domain: str, user: str, observation_id: str) -> Observation | None:
         with self.lock:
             o = self._o.get(observation_id)
@@ -125,6 +134,37 @@ class MemorySegmentRepo:
         with self.lock:
             return sorted((copy.deepcopy(s) for s in self._mine(domain, user)
                            if not s.superseded and lo <= s.start_at < hi), key=lambda s: s.start_at)
+
+    def query_user(self, domain: str, user: str, *, label_ids: Sequence[str] = (), kinds: Sequence[str] = (),
+                   owner_app_ids: Sequence[str] = (), observation_ids: Sequence[str] = (),
+                   segment_ids: Sequence[str] = (), lo: datetime | None = None, hi: datetime | None = None,
+                   light: bool = True) -> list[Segment]:
+        lset = set(label_ids)
+        kset = {str(k) for k in kinds}
+        aset = set(owner_app_ids)
+        oset = set(observation_ids)
+        sset = set(segment_ids)
+        with self.lock:
+            out = []
+            for s in self._mine(domain, user):
+                if s.superseded:
+                    continue
+                if lset and s.label_id not in lset:
+                    continue
+                if kset and str(s.kind) not in kset:
+                    continue
+                if aset and s.owner_app_id not in aset:
+                    continue
+                if oset and s.observation_id not in oset:
+                    continue
+                if sset and s.segment_id not in sset:
+                    continue
+                if lo is not None and s.end_at < lo:
+                    continue
+                if hi is not None and s.start_at >= hi:
+                    continue
+                out.append(copy.deepcopy(s))
+            return out
 
     def on_day(self, domain: str, user: str, day: date) -> list[Segment]:
         with self.lock:

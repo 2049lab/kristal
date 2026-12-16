@@ -75,6 +75,30 @@ class ItemsGetResponse(PartialRead):
     not_found: list[str]
 
 
+class ItemsListRequest(Model):
+    kinds: list[Kind] | None = None
+    subtypes: list[str] | None = None
+    owner_app_ids: list[str] | None = None
+    origins: list[str] | None = None
+    device_ids: list[str] | None = None
+    thread_ids: list[str] | None = None
+    external_ids: list[str] | None = None
+    time_range: TimeRange | None = None
+    include_payload: bool = True
+    order: Literal["desc", "asc"] = "desc"
+    page: int = Field(1, ge=1)
+    page_size: int = Field(20, ge=1, le=100)
+    access: Access | None = None
+
+
+class ItemsListResponse(PartialRead):
+    items: list[ItemOut]
+    page: int
+    page_size: int
+    total: int
+    has_more: bool
+
+
 class Filter(Model):
     kinds: list[Kind] | None = None
     subtypes: list[str] | None = None
@@ -106,6 +130,7 @@ class ItemService(Protocol):
     def lookup(self, caller: Caller, kind: str, external_id: str) -> dict: ...
     def get(self, caller: Caller, item_id: str, access: Access) -> dict: ...
     def get_many(self, caller: Caller, req: ItemsGetRequest) -> dict: ...
+    def list(self, caller: Caller, req: ItemsListRequest) -> dict: ...
     def delete(self, caller: Caller, item_id: str) -> None: ...
     def delete_by_filter(self, caller: Caller, req: DataDeleteRequest) -> dict: ...
     def deletion_status(self, caller: Caller | None, deletion_id: str) -> dict: ...

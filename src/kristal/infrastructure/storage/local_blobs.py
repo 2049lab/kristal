@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 from pathlib import Path
+from typing import BinaryIO, Iterable
 
+from kristal.domain.errors import too_large
 from kristal.domain.models import BlobRecord
 from kristal.infrastructure.memory.capture import MemoryBlobStorage
 
@@ -81,9 +84,39 @@ class LocalBlobStorage(MemoryBlobStorage):
 
     def write(self, blob: BlobRecord, data: bytes) -> None:
         p = self._own(blob)
-        tmp = p.with_suffix(".tmp")
+        tmp = p.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_bytes(data)
         os.replace(tmp, p)    # 先写临时文件再改名：读到的要么是旧的要么是完整的新文件
+
+    def write_stream(self, blob: BlobRecord, chunks: Iterable[bytes],
+                     max_bytes: int | None = None) -> tuple[int, str]:
+        p = self._own(blob)
+        tmp = p.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        size = 0
+        h = hashlib.sha256()
+        try:
+            with open(tmp, "wb") as f:
+                for part in chunks:
+                    if not part:
+                        continue
+                    size += len(part)
+                    if max_bytes is not None and size > max_bytes:
+                        raise too_large("文件超过大小限制", limit=max_bytes)
+                    f.write(part)
+                    h.update(part)
+            os.replace(tmp, p)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return size, h.hexdigest()
+
+    def open_read(self, blob: BlobRecord) -> BinaryIO | None:
+        p = self._path(blob)
+        return open(p, "rb") if p is not None and p.is_file() else None
+
+    def local_path(self, blob: BlobRecord) -> Path | None:
+        p = self._path(blob)
+        return p if p is not None and p.is_file() else None
 
     def remove(self, blob: BlobRecord) -> None:
         if blob.external_key:   # 登记的外部对象归调用方管

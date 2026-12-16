@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from kristal.api.capture.items import (DataDeleteRequest, DeletionResponse, DeletionStatus, ItemGetResponse,
                                           ItemsBatchRequest, ItemsBatchResponse, ItemsGetRequest, ItemsGetResponse,
-                                          LookupResponse, ReprocessRequest, SetVisibilityRequest,
-                                          SetVisibilityResponse)
+                                          ItemsListRequest, ItemsListResponse, LookupResponse, ReprocessRequest,
+                                          SetVisibilityRequest, SetVisibilityResponse)
 from kristal.api.common import Kind
 
 from ...envelope import EnvelopeRoute
@@ -41,6 +41,11 @@ def lookup(kind: Kind, external_id: str, c: Caller = CallerDep, s: Services = Se
 @router.post("/v1/items:get", tags=["溯源"], responses={200: {"model": ItemsGetResponse}}, summary="批量读原文")
 def get_many(body: ItemsGetRequest, c: Caller = CallerDep, s: Services = ServicesDep):
     return s.items.get_many(c, body)
+
+
+@router.post("/v1/items:list", tags=["溯源"], responses={200: {"model": ItemsListResponse}}, summary="按条件分页查原文")
+def list_items(body: ItemsListRequest, c: Caller = CallerDep, s: Services = ServicesDep):
+    return s.items.list(c, body)
 
 
 @router.get("/v1/items/{item_id}", tags=["溯源"], responses={200: {"model": ItemGetResponse}}, summary="读原文详情")

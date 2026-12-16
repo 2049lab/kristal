@@ -9,6 +9,7 @@ from dataclasses import replace
 from kristal.api.access.authorization import ApproveRequest, PermissionPutRequest, TicketReadRequest
 from kristal.api.common import Access, Caller
 from kristal.domain import timeutil
+from kristal.domain.access.labels import PermissionGroup, judge_group
 from kristal.domain.access.permissions import (check_can_set, check_grantee_scope, clear_reader_rows_for_domain,
                                                   plan_setting, validate_target)
 from kristal.domain.access.reading import Decision, view_item
@@ -25,6 +26,7 @@ class AuthorizationAppService:
     def __init__(self, ctx: AppContext):
         self.ctx = ctx
         self.memories = None  # MemoryReadService：取回被挡住的记忆时按票据里的 ID 读（组合根注入）
+        self.segments = None  # SegmentAppService：取回被挡住的观察段时按票据里的 ID 读（组合根注入）
 
     # ---------------- 票据 ----------------
     def _ticket(self, caller: Caller, ticket_id: str) -> Ticket:
@@ -117,7 +119,8 @@ class AuthorizationAppService:
     def ticket_read(self, caller: Caller, ticket_id: str, req: TicketReadRequest) -> dict:
         t = self._ticket(caller, ticket_id)
         is_memory = t.read_kind == "memory"
-        require_scope(caller, "memories:read" if is_memory else "items:read")
+        is_segment = t.read_kind == "segment"
+        require_scope(caller, "memories:read" if is_memory else "segments:read" if is_segment else "items:read")
         if t.approved_level is None:
             raise forbidden("票据还没有批准")
         group = self.ctx.tickets.group(t.read_id)
@@ -132,6 +135,10 @@ class AuthorizationAppService:
             if self.memories is None:
                 raise not_found("记忆读取还没有启用")
             return self.memories.read_released(caller, t, group, access)
+        if is_segment:
+            if self.segments is None:
+                raise not_found("观察段读取还没有启用")
+            return self.segments.read_released(caller, t, group, access)
         released = set().union(*(x.released_item_ids() for x in group))
         reader = reader_app(self.ctx, caller)
         rc = read_ctx(reader, access, released)
@@ -163,13 +170,17 @@ class AuthorizationAppService:
     # ---------------- 数据目录 ----------------
     def catalog(self, caller: Caller, owner_app_id: str | None, scope: str | None, limit: int,
                 cursor: str | None) -> dict:
-        require_scope(caller, "permissions:manage")
+        require_scope(caller, "permissions:manage", "items:read", "segments:read", "memories:read")
         domain, user = require_user(caller)
         reader = reader_app(self.ctx, caller)
+        settings = None if reader.first_party else self.ctx.permissions.of_user(domain, user)
+        rc = None if reader.first_party else read_ctx(reader, None)
         groups: dict[tuple[str, str, str], list] = defaultdict(list)
         for row in self.ctx.items.catalog(domain, user):
             if not reader.first_party and row.owner_app_id != reader.app_id:
-                continue
+                grp = PermissionGroup(row.owner_app_id, row.kind, row.subtype, row.visibility)
+                if judge_group(grp, settings or [], rc) is not Decision.ALLOW:  # type: ignore[arg-type]
+                    continue
             if owner_app_id and row.owner_app_id != owner_app_id:
                 continue
             if scope and not scope_matches(scope, row.kind, row.subtype):

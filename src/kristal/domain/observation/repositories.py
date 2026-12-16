@@ -42,6 +42,10 @@ class ObservationRepo(Protocol):
     def open_of_user(self, account_domain: str, user_id: str) -> list[Observation]:
         """这个用户尾部还没闭合（还有单元在缓冲里）的素材线；会给哪几天产出段看各自的 tail_days。"""
 
+    def ids_of_threads(self, account_domain: str, user_id: str, thread_ids: Sequence[str],
+                       owner_app_ids: Sequence[str] = ()) -> list[str]:
+        """按 thread_id（可选限定 owner_app_ids）反查对应的 observation_id 列表。"""
+
 
 class SegmentRepo(Protocol):
     def commit(self, batch: CommitBatch) -> list[SegmentChange]:
@@ -59,6 +63,13 @@ class SegmentRepo(Protocol):
 
     def between(self, account_domain: str, user_id: str, lo: datetime, hi: datetime) -> list[Segment]:
         """开始时间在 [lo, hi) 内、还没作废的段。"""
+
+    def query_user(self, account_domain: str, user_id: str, *, label_ids: Sequence[str] = (),
+                   kinds: Sequence[str] = (), owner_app_ids: Sequence[str] = (),
+                   observation_ids: Sequence[str] = (), segment_ids: Sequence[str] = (),
+                   lo: datetime | None = None, hi: datetime | None = None,
+                   light: bool = True) -> list[Segment]:
+        """按用户与可下推的配料表、类型、写入方、素材线、候选段 ID 及时间交集查询未作废的段。"""
 
     def on_day(self, account_domain: str, user_id: str, day: date) -> list[Segment]:
         """挂在用户这一天（Segment.local_day）、还没作废的段，按开始时间排（叙事按天收集素材）。"""

@@ -22,6 +22,7 @@ from .controllers.capture import blobs, items
 from .controllers.graph import identity, persons
 from .controllers.memory import context, flush
 from .controllers.memory.types import life_timeline, social_graph
+from .controllers.observation import segments
 from .controllers.platform import admin, config, observe, users, workbench
 
 
@@ -38,7 +39,8 @@ DESCRIPTION = """Kristal 的 HTTP 接口。字段和规则以仓库里的 `docs/
 
 TAGS = [{"name": n, "description": d} for n, d in [
     ("令牌", "后端用 AK/SK 换短期令牌给客户端"), ("文件", "申请上传 → PUT 到对象存储 → 通知完成；或登记已有对象"),
-    ("写入", "批量写入、改密级、重新处理、用 external_id 换 item_id"), ("溯源", "按记忆的出处读原文"),
+    ("写入", "批量写入、改密级、重新处理、用 external_id 换 item_id"), ("溯源", "按条件分页查询或按记忆出处读原文"),
+    ("观察段", "按类型、人物、素材线与时间范围查询成段观察信息"),
     ("删除", "进入观察层的原文（证据）不能删"), ("上下文包", "通用入口：按组合规则跨记忆类型组装上下文"),
     ("人生叙事", "人生叙事的专属接口：按时间和层级列出、逐级下钻、生产状态"),
     ("社交图谱记忆", "社交图谱记忆的专属接口：按亲疏与活跃度列出角色记忆、按人物或 ID 读取、属性图视图"),
@@ -90,8 +92,8 @@ def create_app(settings: Settings | None = None, *, infra=None, task_queue=None)
     app.router.on_shutdown.append(langfuse.shutdown)
     middleware.install(app, base)
     # identity 要在 persons 之前：它的固定路径会被 /v1/person/{person_id} 吃掉
-    for module in (tokens, blobs, items, context, flush, life_timeline, social_graph, identity, persons, authorization, config,
-                   observe, users, admin, workbench):
+    for module in (tokens, blobs, items, segments, context, flush, life_timeline, social_graph, identity, persons,
+                   authorization, config, observe, users, admin, workbench):
         app.include_router(module.router, prefix=base)
     app.include_router(blobs.oss, prefix=base)
 

@@ -3,8 +3,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+import hashlib
+import tempfile
+from pathlib import Path
+from typing import Any, BinaryIO, Iterable
 
+from kristal.domain.errors import too_large
 from kristal.domain.models import BlobRecord
 from kristal.infrastructure.clients.s3 import S3
 
@@ -39,6 +43,37 @@ class S3BlobStorage:
 
     def write(self, blob: BlobRecord, data: bytes) -> None:
         self.s3.put_bytes(self._key(blob), data, blob.mime_type)
+
+    def write_stream(self, blob: BlobRecord, chunks: Iterable[bytes],
+                     max_bytes: int | None = None) -> tuple[int, str]:
+        size = 0
+        h = hashlib.sha256()
+        with tempfile.SpooledTemporaryFile(max_size=4 << 20) as tmp:
+            for part in chunks:
+                if not part:
+                    continue
+                size += len(part)
+                if max_bytes is not None and size > max_bytes:
+                    raise too_large("文件超过大小限制", limit=max_bytes)
+                tmp.write(part)
+                h.update(part)
+            tmp.seek(0)
+            self.s3.client.upload_fileobj(tmp, self.s3.bucket_name, self._key(blob),
+                                          ExtraArgs={"ContentType": blob.mime_type})
+        return size, h.hexdigest()
+
+    def open_read(self, blob: BlobRecord) -> BinaryIO | None:
+        from botocore.exceptions import ClientError
+        try:
+            return self.s3.client.get_object(Bucket=self.s3.bucket_name, Key=self._key(blob))["Body"]
+        except ClientError as e:
+            if e.response.get("ResponseMetadata", {}).get("HTTPStatusCode") in (403, 404) or \
+                    e.response.get("Error", {}).get("Code") in ("403", "404", "NoSuchKey", "NotFound", "AccessDenied"):
+                return None
+            raise
+
+    def local_path(self, blob: BlobRecord) -> Path | None:
+        return None
 
     def remove(self, blob: BlobRecord) -> None:
         if blob.external_key:   # 登记的外部对象归调用方管：只删服务这边的记录

@@ -458,15 +458,16 @@ def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any
     db = open_database(plan, s, infra)
     lease = None
     try:
+        from kristal.infrastructure.storage.catalog import bootstrap_catalog
         if plan.storage == "memory":
             ctx = memory_context(public_url)
+            bootstrap_catalog(ctx)
             if s.mock_data_dir is not None:
                 load_seed(ctx, s.mock_data_dir)
         else:
             if plan.deployment == "standalone":
                 lease = _lease(plan, s, db)
             ctx = _sql_context(plan, s, infra, db, public_url)
-            from kristal.infrastructure.storage.catalog import bootstrap_catalog
             bootstrap_catalog(ctx)
             if s.seed_mock_data and s.mock_data_dir is not None and not ctx.apps.list():
                 load_seed(ctx, s.mock_data_dir)
