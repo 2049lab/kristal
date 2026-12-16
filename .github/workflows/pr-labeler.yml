@@ -1,0 +1,96 @@
+name: PR Triage
+
+# Uses API metadata only (never checks out untrusted PR code) so area, risk-surface,
+# and size labels are applied immediately on fork PRs as well.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-triage-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: Auto-label scope and size
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const prNumber = context.payload.pull_request.number;
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              ...context.repo,
+              pull_number: prNumber,
+              per_page: 100,
+            });
+
+            const wanted = new Set();
+            let linesChanged = 0;
+
+            const areaRules = [
+              ["area:capture", [/^src\/kristal\/[^/]+\/capture\//]],
+              ["area:observation", [/^src\/kristal\/[^/]+\/observation\//]],
+              ["area:memory", [/^src\/kristal\/[^/]+\/memory\//]],
+              ["area:external-memory", [/^src\/kristal\/infrastructure\/memory_frameworks\//, /^src\/kristal\/domain\/memory\/external\.py$/, /^docs\/internals\/external-memory\.md$/]],
+              ["area:graph", [/^src\/kristal\/[^/]+\/graph\//]],
+              ["area:access", [/^src\/kristal\/[^/]+\/access\//]],
+              ["area:pipeline", [/^src\/kristal\/application\/pipeline\//, /^src\/kristal\/infrastructure\/tasks\//, /^src\/kristal\/starter\/worker\.py$/]],
+              ["area:storage", [/^src\/kristal\/infrastructure\/(?:storage|clients|memory)\//]],
+              ["area:sdk-web", [/^src\/kristal\/starter\//, /^src\/kristal\/api\//]],
+              ["area:benchmarks", [/^benchmarks\//, /^tests\/test_.*benchmark\.py$/]],
+              ["area:docs", [/^docs\//, /^README(?:\.zh-CN)?\.md$/, /^AGENTS\.md$/, /^contribution\.md$/]],
+              ["area:ci", [/^\.github\//, /^\.coderabbit\.yaml$/]],
+            ];
+
+            for (const f of files) {
+              linesChanged += (f.additions || 0) + (f.deletions || 0);
+              for (const [label, patterns] of areaRules) {
+                if (patterns.some((re) => re.test(f.filename))) {
+                  wanted.add(label);
+                }
+              }
+              if (/^docs\/(?:concepts|data-model|api)\.md$|^src\/kristal\/api\//.test(f.filename)) {
+                wanted.add("protocol");
+              }
+              if (/schema\.sql$/.test(f.filename)) {
+                wanted.add("schema");
+              }
+            }
+
+            if (linesChanged <= 20) wanted.add("size:XS");
+            else if (linesChanged <= 100) wanted.add("size:S");
+            else if (linesChanged <= 300) wanted.add("size:M");
+            else if (linesChanged <= 700) wanted.add("size:L");
+            else wanted.add("size:XL");
+
+            const managedPrefixes = ["area:", "size:"];
+            const managedExact = new Set(["protocol", "schema"]);
+            const isManaged = (name) =>
+              managedPrefixes.some((p) => name.startsWith(p)) || managedExact.has(name);
+
+            const { data: currentLabels } = await github.rest.issues.listLabelsOnIssue({
+              ...context.repo,
+              issue_number: prNumber,
+            });
+            const currentNames = currentLabels.map((l) => l.name);
+            const nextNames = [
+              ...currentNames.filter((n) => !isManaged(n)),
+              ...[...wanted].sort(),
+            ];
+
+            const same =
+              currentNames.length === nextNames.length &&
+              [...currentNames].sort().every((v, i) => v === [...nextNames].sort()[i]);
+            if (!same) {
+              await github.rest.issues.setLabels({
+                ...context.repo,
+                issue_number: prNumber,
+                labels: nextNames,
+              });
+            }

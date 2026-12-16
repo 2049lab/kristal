@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/2049lab/kristal/blob/main/docs/README.md
+    about: Read the protocol, data model, API reference, and internal architecture docs before opening an issue.
+  - name: Security Vulnerability Report
+    url: https://github.com/2049lab/kristal/security/advisories/new
+    about: Report exploitable security or authorization vulnerabilities privately. Do not file public issues for them.

@@ -1,0 +1,92 @@
+name: Bug report
+description: Report a reproducible bug in Kristal
+title: "[Bug]: "
+type: Bug
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for reproducible bugs in Kristal. Write in English and use **fictional data only**—never include real user conversations, API keys, tokens, or private endpoints.
+
+        Found a security or cross-app authorization vulnerability? Report it privately via [Security Advisories](https://github.com/2049lab/kristal/security/advisories/new) instead.
+
+  - type: dropdown
+    id: runtime_mode
+    attributes:
+      label: Runtime & deployment mode
+      description: How were you running Kristal when the bug occurred?
+      options:
+        - Python SDK — in-memory (`storage="memory"`)
+        - Python SDK — local SQLite (`~/.kristal`)
+        - HTTP service — standalone (`kristal serve`, SQLite + local queue)
+        - HTTP service — cluster (`MySQL` + `Redis` + `S3` / `kristal-worker`)
+        - Benchmark harness (`benchmarks/`)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      description: Which part of Kristal is affected?
+      options:
+        - Capture (items, blobs, validation, rate limits)
+        - Observation (source profiles, threading, segmentation, understanding)
+        - Pipeline (T1–T4 tasks, queues, locks, sweeper, flush)
+        - Memory — Life Timeline / Life Events
+        - Memory — Social Graph
+        - Memory — External framework adapter (Mem0, Graphiti, Hindsight)
+        - Consumption (context query, recall, rerank, deduplication)
+        - Graph (person directory, speaker bindings, profiles, interpretation)
+        - Access (permissions, visibility, labels, tickets, audit, erasure)
+        - Storage / Infrastructure (SQLite, MySQL, Redis, S3, Milvus, LLM router)
+        - SDK / HTTP API / CLI
+        - Documentation / Benchmarks
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Kristal version & Python environment
+      description: Package version or `main` commit SHA, Python version, and OS.
+      placeholder: "kristal 0.1.13 (or main @ 835fb09), Python 3.11.10, macOS 15 / Ubuntu 24.04"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened vs. what you expected
+      description: Describe the actual behavior and the expected behavior per the protocol docs.
+      placeholder: |
+        Expected: ...
+        Actual: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Minimal reproducer
+      description: Self-contained Python snippet, `curl` request, or step-by-step commands using mock/fictional data.
+      placeholder: |
+        ```python
+        from kristal import Kristal
+
+        with Kristal(app="demo", llm_provider="mock") as k:
+            ...
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant traceback or logs
+      description: Optional stack trace or redacted step logs. Strip any secrets or private URLs.
+    validations:
+      required: false

@@ -1,0 +1,115 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+language: en-US
+inheritance: true
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  review_status: true
+  commit_status: true
+  collapse_walkthrough: false
+  sequence_diagrams: true
+  assess_linked_issues: true
+
+  auto_approvals:
+    enabled: true
+    allow_author_approval: false
+
+  slop_detection:
+    enabled: true
+    label: slop
+
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+    base_branches:
+      - main
+    ignore_usernames:
+      - dependabot[bot]
+
+  path_instructions:
+    - path: "src/kristal/**/*.py"
+      instructions: |
+        Target Python 3.11 only (no PEP 695 `type X = ...`, `typing.override`, or `itertools.batched`).
+        Verify strict layer boundaries: `domain` imports nothing from other layers; `api` never imports
+        `application`, `infrastructure`, or `starter`; `infrastructure` never imports `api`, `application`,
+        or `starter`; `application` never imports `starter`. Cross-subdomain calls go through service
+        interfaces or callbacks, never another subdomain's repository. Never use dots in JSON/API/prompt
+        field names.
+    - path: "src/kristal/{application,infrastructure}/**/*.py"
+      instructions: |
+        Kristal runs as multiple stateless replicas. Flag any business state kept in process memory,
+        process-local locks used where cross-instance mutual exclusion is needed, missing timeouts on
+        external I/O, per-item DB/cache/vector/HTTP calls inside loops instead of batching, non-idempotent
+        task handlers, or queries not scoped by `(account_domain, user_id)` with pushed-down authorization.
+    - path: "src/kristal/infrastructure/memory_frameworks/**/*.py"
+      instructions: |
+        External memory framework adapters must stay `default_enabled = False`, lazy-import optional
+        third-party packages inside the adapter only, never spawn external memory daemons in-process,
+        and strictly preserve withdrawal/erasure guarantees (`withdrawn` units and `drop` on user
+        deletion must genuinely delete records and history caches).
+    - path: "src/kristal/{api,starter/web}/**/*.py"
+      instructions: |
+        Controllers parse parameters and delegate to application services with zero business logic or
+        duplicated authorization logic (authorization lives in `domain` only). Public endpoint or schema
+        changes must match `docs/concepts.md`, `docs/data-model.md`, and `docs/api.md` in the same PR.
+
+  pre_merge_checks:
+    override_requested_reviewers_only: true
+    title:
+      mode: error
+      requirements: >-
+        Use English Conventional Commits (`<type>(<scope>): <imperative summary>` or `<type>: <summary>`),
+        at most 72 characters, accurately summarizing the main change in the diff.
+    description:
+      mode: error
+    issue_assessment:
+      mode: warning
+    custom_checks:
+      - name: Protocol, config, and schema sync
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          Pass if the PR makes no public protocol, configuration, or database schema changes, OR if it
+          updates the matching source of truth in the same PR:
+          - Public HTTP endpoints, error codes, or request/response fields -> `docs/concepts.md`,
+            `docs/data-model.md`, and/or `docs/api.md`
+          - New `KRISTAL_*` settings or TOML options -> `.env.template` and/or `kristal.toml.template`
+          - Table/column changes -> `src/kristal/infrastructure/storage/mysql/schema.sql` with upgrade
+            compatibility noted in `## Compatibility & Protocol`.
+          Fail if any of those public contracts changed in code without updating the corresponding file.
+      - name: Open-source hygiene and fictional data
+        mode: error
+        uses_linked_issues: false
+        instructions: |
+          Fail if the PR diff, test fixtures, comments, logs, or attached screenshots/GIFs/videos expose
+          any real user data, real conversations, credentials/tokens, private/internal hostnames or URLs,
+          internal ticket links, or proprietary product names. Sample data and visual proof must use
+          obviously fictional/seeded data only. Pass otherwise.
+      - name: Multi-replica statelessness and boundaries
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          Pass for docs/test/CI-only PRs, or when runtime code preserves Kristal's architecture and
+          multi-replica invariants: no business state stored in process memory, no single-instance leader
+          or local-timer assumptions, idempotent task handlers, and capability additions implemented via
+          extension points (`ObservationProfile`, `MemoryModel`, `ExternalMemoryModel`) rather than
+          hardcoding concrete types into generic T1-T4 orchestration. Fail if a change violates these rules.
+      - name: Prompt and facet evaluation evidence
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          Pass if no prompt wording (`*_prompts.py`, `understanding.py`), model routing, or memory recall/
+          dedup ranking logic was changed, or if only output schema/field formatting was fixed.
+          If prompt wording or retrieval ranking behavior changed, pass only when `## Verification` in the
+          PR description reports evaluation results and the configuration used to reproduce them; fail otherwise.
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+      - contribution.md
+      - docs/internals/architecture.md
+      - docs/internals/external-memory.md

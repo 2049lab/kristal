@@ -66,10 +66,12 @@ kristal/
 ├── LICENSE            MIT
 ├── pyproject.toml     package metadata and dependencies
 ├── .env.template      configuration template without secrets; copy to .env locally (.env is never committed)
+├── kristal.toml.template  TOML configuration template for models, stages, and memory types
+├── .coderabbit.yaml   automated AI code review and pre-merge checks configuration
 ├── docs/              documentation, see §2
 ├── src/kristal/       framework code, see §3
 ├── tests/             tests by layer, see §7; sample data in tests/fixtures/mock_data (fictional)
-├── .github/           CI, code owners, contributor entry point, and PR template
+├── .github/           CI, PR guardrails, triage, issue/PR templates, security policy, and code owners
 ├── examples/          example configuration (model providers)
 ├── benchmarks/        public benchmark harnesses (not packaged; datasets and results are gitignored)
 └── scripts/           maintenance and load-test scripts
@@ -344,10 +346,12 @@ cp .env.template .env                                     # optional; kristal.to
 - `main` is always releasable: tests pass and the server starts.
 - Follow [GitHub Flow](contribution.md). Branch from the latest `main`, keep the branch short-lived, and target
   `main` directly. See the [contribution guide](contribution.md#create-a-branch) for branch prefixes.
-- Before squash-merging, sync with `main`, pass all five [CI checks](.github/workflows/ci.yml), resolve review
+- Before squash-merging, sync with `main`, pass required status checks (`PR metadata and repository guards` and
+  `CI Gate` in [`.github/workflows/`](.github/workflows/)), address automated CodeRabbit pre-merge checks and review
   threads, and obtain [code owner](.github/CODEOWNERS) approval. Changes to the diff invalidate prior approvals.
-- One commit does one thing. **Commit messages, PR titles and descriptions are in English**: an imperative summary line
-  (≤ 72 characters), a blank line, then *why* the change was made.
+- One commit does one thing. **Commit messages, PR titles and descriptions are in English**: PR titles and commit
+  headlines use Conventional Commits (`<type>(<scope>): <imperative summary>`, ≤ 72 characters), followed by a blank
+  line and *why* the change was made.
 - Protocol changes and the matching code change belong in the same pull request.
 - Commit with your own identity; never rewrite other people's authorship.
 - Never commit `.env`, logs, secrets, real user data, `.DS_Store` or `__pycache__`. Never force-push `main`.

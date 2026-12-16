@@ -6,6 +6,9 @@ dist/
 .venv/
 .env
 .idea/workspace.xml
+.idea/misc.xml
+.idea/tasks.xml
+.idea/shelf/
 .DS_Store
 logs/
 .pytest_cache/

@@ -1,0 +1,61 @@
+name: Feature request
+description: Propose a new capability, extension, or protocol improvement
+title: "[Feature]: "
+type: Feature
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to propose new features, source profiles, memory facets, external framework adapters, or protocol improvements. Please write in English.
+
+        **Note:** Changes that add a new source, memory type, external adapter, database table, configuration key, or HTTP endpoint require design alignment before implementation (see [`contribution.md`](https://github.com/2049lab/kristal/blob/main/contribution.md)).
+
+  - type: dropdown
+    id: extension_kind
+    attributes:
+      label: Category / extension point
+      description: Where does this proposal fit in Kristal's architecture?
+      options:
+        - Source profile (`ObservationProfile` for a new `kind/subtype`)
+        - Built-in memory facet (`MemoryModel`)
+        - External memory framework adapter (`ExternalMemoryModel` — library or HTTP)
+        - Context consumption, retrieval, or deduplication
+        - Person directory, identity resolution, or profiles (`graph`)
+        - Access control, tickets, auditing, or erasure (`access`)
+        - Storage, queue, vector index, or model provider (`infrastructure`)
+        - SDK, CLI, HTTP protocol, or workbench
+        - Benchmark harness or evaluation dataset
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to build or solve, and what is missing or awkward today?
+      placeholder: "When connecting multi-app agent sessions alongside meeting transcripts, ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: Sketch how this should work within Kristal's extension points, public API, and multi-replica invariants.
+      placeholder: |
+        - Extension interface / subdomain:
+        - Public protocol or configuration impact (if any):
+        - Multi-replica / concurrency considerations:
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives & additional context
+      description: Workarounds, prior art, open-source frameworks, or trade-offs considered.
+    validations:
+      required: false
