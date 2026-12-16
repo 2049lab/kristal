@@ -1,13 +1,13 @@
-# 接口文档
+# HTTP 接口文档
 
-本文按“先看全流程，再看每个接口”组织。字段类型、必填的写法见[数据结构 · 类型约定](data-model.md#类型约定)，对象定义见[数据结构](data-model.md)，规则见[概念与规则](concepts.md)。
+本文定义 Kristal 作为独立 HTTP 服务运行（`kristal serve`）时的全部接口契约，按“先看全流程与场景选型，再看每个接口”组织。若以嵌入式 Python 库模式（`from kristal import Kristal`）或官方签名客户端（`KristalClient`）集成，请同时参考 **[Python SDK 核心 API 文档](sdk.md)**。字段类型、必填写法见[数据结构 · 类型约定](data-model.md#类型约定)，对象定义见[数据结构](data-model.md)，领域规则见[概念与规则](concepts.md)。
 
-每个接口都按同一个顺序写：**用途 → 认证 → 请求（参数、字段表、样例）→ 响应（字段表、样例）→ 错误 → 规则**
+每个接口都按同一个顺序写：**用途与使用场景 → 认证 → 请求（参数、字段表、真实样例）→ 响应（字段表、真实样例）→ 错误 → 规则**
 
 - [0. 全流程](#0-全流程)
 - [1. 通用约定](#1-通用约定)
-- [2. 令牌](#2-令牌) · [3. 文件](#3-文件) · [4. 写入](#4-写入) · [5. 溯源](#5-溯源) · [6. 删除](#6-删除) · [7. 上下文包](#7-上下文包)
-- [8. 人物](#8-人物) · [9. 人生叙事](#9-人生叙事)
+- [2. 令牌](#2-令牌) · [3. 文件](#3-文件) · [4. 写入](#4-写入) · [5. 溯源与纵切面检索](#5-溯源与纵切面检索) · [6. 删除](#6-删除) · [7. 上下文包](#7-上下文包)
+- [8. 人物](#8-人物) · [9. 人生叙事](#9-人生叙事) · [9.5 社交图谱记忆](#95-社交图谱记忆)
 - [10. 授权](#10-授权) · [11. 配置](#11-配置) · [12. 观测](#12-观测) · [13. 管理接口](#13-管理接口) · [14. 记忆工作台](#14-记忆工作台只读浏览与排查)
 
 ## 接口一览
@@ -907,7 +907,18 @@ GET /v1/items:lookup?kind=conversation&external_id=claude-code-f9431ed6
 
 ## 5. 溯源与纵切面检索
 
-除了跨记忆切面组装上下文包（[§7](#7-上下文包)），调用方也可以直接按纵切面消费原始信息（[Item](data-model.md#item)）或成段信息（[Segment](data-model.md#segment)）：既可沿 `Memory → Segment → Item → Blob` 自顶向下溯源，也可按类型、时间范围、来源或出场人物分页检索。原文只保留最新内容；来源的 `item_version` 比原文当前的 `version` 小时，说明原文后来被覆盖过，衍生段与记忆正在按新内容更新。权限统一按[读取判定](concepts.md#56-读取判定)或[配料表](concepts.md#65-记忆的权限配料表)判断，响应均为[部分返回](#15-读取响应)。
+Kristal 将上下文消费划分为三个**纵向信息层级**（`Item 原始信息 ← Segment 成段观察 ← Memory 知识提炼`）与多个**横向记忆切面**。接入方可根据业务对保真度与概括度的要求，直接选择对应层级的接口：
+
+| 业务场景 | 推荐使用的纵/横切面接口 | 为什么选这一层 |
+|---|---|---|
+| 先探知平台支持哪些 `kind/subtype`、数据源及当前开启的记忆切面 | [`GET /v1/types`](#get-v1types)、[`GET /v1/origins`](#get-v1origins)、[`GET /v1/memories/types`](#get-v1memoriestypes) | 免认证元数据发现，无需用户上下文即可获取协议定义与切面路由 |
+| 先查看某个用户名下实际存有哪些 `kind/subtype` 数据及时间跨度 | [`GET /v1/catalog`](#get-v1catalog) | 按 `(写入方, kind, subtype)` 汇总条数与时间窗，不含正文，适合看板导航与 Agent 查询前探路 |
+| 消费**原始保真数据**（如心率/运动 `event/*`、笔记 `document/*`、自定义业务单据 `custom/*`），或读取完整原始消息与附件引用 | [`POST /v1/items:list`](#post-v1itemslist)、[`POST /v1/items:get`](#post-v1itemsget)、[`GET /v1/items/{item_id}`](#get-v1itemsitem_id) | **Item 层原样进、原样出**（保留全部 `payload`、嵌套 JSON、原始时区偏移与多模态 `blob_id`），覆盖暂未切段的全部数据类型 |
+| 消费**规整后的成段对话/会议切片**（如查某天与某人的当面对话片段、拿摘要目录或按 `range_ms` 播放会议原声切片） | [`POST /v1/segments:list`](#post-v1segmentslist)、[`POST /v1/segments:get`](#post-v1segmentsget) | **Segment 层黄金中间粒度**：碎消息已聚合、长录音已切分、人物代号已渲染成当前名字，比日叙事保留原话细节与原声毫秒区间 |
+| 消费**跨段提炼的长期知识**（人生叙事、事件脉络、社交关系网、外部记忆事实） | [`POST /v1/context:query`](#post-v1contextquery) 或各切面接口（[§9](#9-人生叙事)、[§9.5](#95-社交图谱记忆)） | **Memory 层知识提炼**：支持带自然语言问题跨切面召回、精排与冲突去重 |
+| **自顶向下逐跳溯源**（从一条记忆追查原话段、原始报文及多模态原文件） | `Memory.sources` → [`POST /v1/segments:get`](#post-v1segmentsget) → [`POST /v1/items:get`](#post-v1itemsget) → [`GET /v1/blobs/{blob_id}`](#get-v1blobsblob_id) | 每层保留精确血缘（`segment_id`、`item_id`、`item_version`、`locator`），权限统一校验并写入审计 |
+
+原文只保留最新内容；来源的 `item_version` 比原文当前的 `version` 小时，说明原文后来被覆盖过，衍生段与记忆正在按新内容更新。所有读取接口均按[读取判定](concepts.md#56-读取判定)或[配料表](concepts.md#65-记忆的权限配料表)判断权限，响应均为[部分返回](#15-读取响应)。
 
 ### `GET /v1/items/{item_id}`
 读一条原文的详情。
@@ -1020,7 +1031,12 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 **错误**：超过 50 条返回 413；`item_ids` 为空返回 400。
 
 ### `POST /v1/items:list`
-按条件和时间范围分页查询原文（如查询尚未切段的 `event/*`、`document/*`、`custom/*` 原始记录，或按会话线 `thread_ids`、来源 `origins` 浏览原文）。
+按条件和时间范围分页查询原始信息（[Item](data-model.md#item)）。
+
+**典型使用场景**
+- 按时间窗与 `origins` 查询未接入切段的原始结构化数据（如 Apple Watch / Garmin 上报的 `event/health.*` 运动与心率记录、个人笔记 `document/note`、自定义业务记录 `custom/x.<app>.*`）；
+- 按 `thread_ids` 拉取某次连续录音或长会话下的全部原始分片；
+- 列表页传 `include_payload = false` 先快速拉取元信息目录（服务端不读取大字段 `payload`），用户点开某条后再调 [`POST /v1/items:get`](#post-v1itemsget) 读取完整内容。
 
 **认证**：令牌或 AK/SK（`items:read`），带用户。审计 `items.list`。
 
@@ -1029,7 +1045,7 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `kinds` | `enum[]` | 否 | 只看这些 `kind` |
-| `subtypes` | `string[]` | 否 | 只看这些 `subtype`，支持精确匹配与前缀 `recording.*` |
+| `subtypes` | `string[]` | 否 | 只看这些 `subtype`，支持精确匹配与前缀 `health.*`、`recording.*` |
 | `owner_app_ids` | `string[]` | 否 | 只看这些写入方 app |
 | `origins` | `string[]` | 否 | 只看这些 `source.origin`（如 `apple_watch`、`claude_code`） |
 | `device_ids` | `string[]` | 否 | 只看这些 `source.device_id` |
@@ -1037,10 +1053,27 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 | `external_ids` | `string[]` | 否 | 只看这些 `external_id` |
 | `time_range` | [TimeRange](#post-v1datadelete) | 否 | `occurred_at` 时刻落在 `[from, to)` 内（两端带时区，跨时区偏移按真实物理时刻比较） |
 | `include_payload` | `boolean` | 否 | 默认 `true`；为 `false` 时只返回元信息，省略大体积 `payload` 与 `attributions` |
-| `order` | `enum` | 否 | 按 `occurred_at` 排序：`desc`（默认，最新在前）或 `asc` |
+| `order` | `enum` | 否 | 按 `occurred_at` 物理时刻排序：`desc`（默认，最新在前）或 `asc` |
 | `page` | `integer` | 否 | 页码，从 `1` 开始，默认 `1` |
 | `page_size` | `integer` | 否 | 每页条数，`1`–`100`，默认 `20` |
 | `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
+
+```json
+{
+  "kinds": ["event"],
+  "subtypes": ["health.*"],
+  "origins": ["apple_watch"],
+  "time_range": {
+    "from": "2026-12-16T00:00:00+08:00",
+    "to": "2026-12-17T00:00:00+08:00"
+  },
+  "include_payload": true,
+  "order": "desc",
+  "page": 1,
+  "page_size": 10,
+  "access": { "purpose": "展示今日运动与健康记录" }
+}
+```
 
 **响应**：[部分返回](#15-读取响应) + 页码分页信息。
 
@@ -1053,10 +1086,59 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 | `has_more` | `boolean` | 是 | 是否还有下一页（`page * page_size < total`） |
 | `complete`、`withheld` | `boolean`、[Withheld](data-model.md#withheld)`[]` | 是 | 当前页时间窗内被挡住、需要用户确认的数据（按“写入方 × subtype”分组签发票据） |
 
+```json
+{
+  "items": [
+    {
+      "item_id": "itm_0mxpz46ji8t8ugcr8hs",
+      "owner_app_id": "glasses-app",
+      "owner_app_name": "智能助手",
+      "version": 1,
+      "schema_version": "1.0",
+      "kind": "event",
+      "kind_version": "1",
+      "subtype": "health.workout",
+      "external_id": "wk-20261216-run",
+      "occurred_at": "2026-12-16T07:30:00+08:00",
+      "payload": {
+        "value": 5.2,
+        "unit": "km",
+        "attributes": { "sport": "running", "avg_hr": 148 }
+      },
+      "source": { "origin": "apple_watch", "device_id": "aw-ultra" },
+      "metadata": { "sync_batch": "morning" },
+      "visibility": "app",
+      "visibility_source": "declared",
+      "created_at": "2026-12-16T10:14:23+00:00",
+      "updated_at": "2026-12-16T10:14:23+00:00",
+      "thread_id": "auto:health.workout",
+      "processing": { "segmenting": "skipped" },
+      "attributions": []
+    }
+  ],
+  "page": 1,
+  "page_size": 10,
+  "total": 1,
+  "has_more": false,
+  "complete": true,
+  "withheld": []
+}
+```
+
+**错误与规则**
+- `page < 1`、`page_size` 超出 `1..100`、或 `time_range` 未带时区 / `from >= to` 返回 400 `invalid_request`；缺少 `items:read` 令牌 scope 返回 403。
+- 跨时区写入的 `occurred_at`（如东京 `+09:00` 与新加坡 `+08:00`）一律换算成真实物理时刻排序和筛选，返回值仍原样保留写入时的 `occurred_at` 字符串。
+- 对读取方无资格或被 `deny` 的条目自动排除，不计入 `total`；整条或部分消息需要确认的条目按当前页时间窗聚合进 `withheld`，批准票据后可调 [`POST /v1/tickets/{ticket_id}:read`](#post-v1ticketsticket_idread) 取回。
+
 ---
 
 ### `POST /v1/segments:list`
-按条件和时间范围分页查询观察层成段信息（[Segment](data-model.md#segment)），只返回当前有效的段（不含已被替代的旧段）。
+按条件和时间范围分页查询观察层成段信息（[Segment](data-model.md#segment)），只返回当前有效的段（不含已被覆盖替代的旧段）。
+
+**典型使用场景**
+- **Agent 渐进式上下文检索**：先传 `include_entries = false` 拉取某天或某段时间的成段目录（仅含一句话 `title`、客观 `summary`、`tags`、出场人物 `mentions` 与多模态 `attachments` 索引，体积小、无长对话噪音），挑中相关 `segment_id` 后再调 [`POST /v1/segments:get`](#post-v1segmentsget) 取逐句原话；
+- **按人物查共现片段**：传 `person_ids: ["p_xxx"]` 直接找出某个人物参与说话或出场的所有会议/聊天片段（合并过的人物会自动包含历史旧代号）；
+- **还原整场会议/长会话纪要**：传 `thread_ids` + `order: "asc"` 按自然时间正序拉出整条素材线切出的所有段。
 
 **认证**：令牌或 AK/SK（`segments:read`），带用户。审计 `segments.list`。
 
@@ -1070,23 +1152,93 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 | `thread_ids` | `string[]` | 否 | 只看这些 `thread_id` 素材线切出的段 |
 | `observation_ids` | `string[]` | 否 | 只看这些 `observation_id` 下的段 |
 | `person_ids` | `string[]` | 否 | 只看包含这些人物出场/说话的段（支持 `me` 或 `p_xxx`，自动包含合并进该人物的旧代号） |
-| `time_range` | [TimeRange](#post-v1datadelete) | 否 | 只要与 `[from, to)` 时间区间有交集的段 |
+| `time_range` | [TimeRange](#post-v1datadelete) | 否 | 只要与 `[from, to)` 时间区间有交集的段（`end_at >= from` 且 `start_at < to`） |
 | `include_entries` | `boolean` | 否 | 默认 `true`；为 `false` 时只返回标题、摘要、标签、时间、人物、附件与来源等轻字段，省略 `entries` 和 `text` |
 | `order` | `enum` | 否 | 按段开始时间排序：`desc`（默认，最新在前）或 `asc` |
 | `page` | `integer` | 否 | 页码，从 `1` 开始，默认 `1` |
 | `page_size` | `integer` | 否 | 每页条数，`1`–`100`，默认 `20` |
 | `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
 
+```json
+{
+  "subtypes": ["recording.*"],
+  "person_ids": ["p_0mxpz46jcz9yqqqrnot"],
+  "include_entries": false,
+  "order": "desc",
+  "page": 1,
+  "page_size": 10
+}
+```
+
 **响应**：[部分返回](#15-读取响应) + 页码分页信息。
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `segments` | [Segment](data-model.md#segment)`[]` | 是 | 当前页能读的 Segment（人物代号已渲染为当前名字） |
+| `segments` | [Segment](data-model.md#segment)`[]` | 是 | 当前页能读的 Segment（人物代号已渲染为当前最新名字） |
 | `page`、`page_size`、`total`、`has_more` | `integer`、`boolean` | 是 | 页码分页元数据 |
 | `complete`、`withheld` | `boolean`、[Withheld](data-model.md#withheld)`[]` | 是 | 当前页时间窗内需要确认的段，批准票据后可经 `tickets/{ticket_id}:read` 取回 |
 
+```json
+{
+  "segments": [
+    {
+      "segment_id": "seg_978b0e0239000823251e3dd2",
+      "observation_id": "obs_d6be416e87d66e85786a903f",
+      "owner_app_id": "glasses-app",
+      "owner_app_name": "智能眼镜",
+      "kind": "media",
+      "subtype": "recording.meeting",
+      "time_range": ["2026-12-16T02:00:05+00:00", "2026-12-16T02:00:23+00:00"],
+      "utc_offset": "+08:00",
+      "data": {},
+      "title": "与陈明对齐多端同步压测与文件流式接口",
+      "summary": "陈明提议下周跑完多端上下文同步压测，你确认今天先把本地文件流式接口定下来。",
+      "tags": ["接口设计", "压测"],
+      "mentions": [
+        { "person_id": "p_0mxpz46jcz9yqqqrnot", "confirmed": true, "name": "陈明" },
+        { "person_id": "p_c5ebc273033cc52619cf", "confirmed": true, "name": "我" }
+      ],
+      "attachments": [
+        {
+          "type": "audio",
+          "ref": { "blob_id": "blob_0mxpz46jey6chqtyvfb" },
+          "item_id": "itm_0mxpz46jiqbyqqn2t3i",
+          "item_version": 1,
+          "role": "clip",
+          "anchor_at": "2026-12-16T02:00:05+00:00",
+          "range_ms": [5000, 23000]
+        }
+      ],
+      "sources": [
+        {
+          "item_id": "itm_0mxpz46jiqbyqqn2t3i",
+          "item_version": 1,
+          "owner_app_id": "glasses-app",
+          "owner_app_name": "智能眼镜",
+          "locator": { "time_ms": [5000, 23000] }
+        }
+      ],
+      "visibility": "domain",
+      "created_at": "2026-12-16T10:14:25+00:00"
+    }
+  ],
+  "page": 1,
+  "page_size": 10,
+  "total": 1,
+  "has_more": false,
+  "complete": true,
+  "withheld": []
+}
+```
+
+**错误与规则**
+- 权限与记忆层一样按段的配料表（`label_id`）及指定条目设置（`item_level_blocks`）判断；需要确认的段签发 `read_kind = "segment"` 的票据，批准后用 `segments:read` 调用 `tickets/{ticket_id}:read` 直接取回。
+
 ### `POST /v1/segments:get`
-按 `segment_id` 批量读取完整成段信息详情（含 `entries`、`text`、多模态 `attachments` 与来源 `sources`）。
+按 `segment_id` 批量读取完整成段信息详情（始终包含逐条清洗内容 `entries`、渲染文本 `text`、多模态 `attachments` 与来源 `sources`）。
+
+**典型使用场景**
+- 从 `Memory.sources[].segment_id` 或 `segments:list`（轻模式）选定目标段后，批量拉取完整对话原文与内嵌图片/原声附件定位。
 
 **认证**：令牌或 AK/SK（`segments:read`），带用户。审计 `segments.get`。
 
@@ -1097,6 +1249,13 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 | `segment_ids` | `string[]` | 是 | 要读哪些段，最多 50 条 `【初值】` |
 | `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
 
+```json
+{
+  "segment_ids": ["seg_8b09c3f9364ef3f9a5ee945a", "seg_nonexistent"],
+  "access": { "purpose": "查看助手会话段的完整对话与白板图片引用" }
+}
+```
+
 **响应**：[部分返回](#15-读取响应)。
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1104,6 +1263,82 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 | `segments` | [Segment](data-model.md#segment)`[]` | 是 | 能读的完整 Segment，顺序和请求一致 |
 | `not_found` | `string[]` | 是 | 不存在、已作废，或对读取方“不存在”的 `segment_id` |
 | `complete`、`withheld` | `boolean`、[Withheld](data-model.md#withheld)`[]` | 是 | 需要用户确认的段对应的票据分组 |
+
+```json
+{
+  "segments": [
+    {
+      "segment_id": "seg_8b09c3f9364ef3f9a5ee945a",
+      "observation_id": "obs_bc6278e8f1dde70ccf1dbdfe",
+      "owner_app_id": "glasses-app",
+      "owner_app_name": "智能眼镜",
+      "kind": "conversation",
+      "subtype": "agent.session",
+      "time_range": ["2026-12-16T06:10:00+00:00", "2026-12-16T06:10:08+00:00"],
+      "utc_offset": "+08:00",
+      "entries": [
+        {
+          "at": "2026-12-16T06:10:00+00:00",
+          "end_at": "2026-12-16T06:10:00+00:00",
+          "speaker": "我",
+          "role": "user",
+          "content": [
+            { "type": "text", "text": "这是刚拍的白板草图，帮我记一下重点" },
+            { "type": "image", "ref": { "blob_id": "blob_0mxpz46jgoenpgeqv9w" }, "mime_type": "image/png", "name": "whiteboard.png" }
+          ],
+          "source": { "item_id": "itm_0mxpz46jlxcy53ez3eq", "locator": { "message_id": "m1" } }
+        },
+        {
+          "at": "2026-12-16T06:10:08+00:00",
+          "end_at": "2026-12-16T06:10:08+00:00",
+          "speaker": "智能眼镜",
+          "role": "assistant",
+          "content": [{ "type": "text", "text": "已记录白板架构草图与待办。" }],
+          "source": { "item_id": "itm_0mxpz46jlxcy53ez3eq", "locator": { "message_id": "m2" } }
+        }
+      ],
+      "text": "[14:10:00] 我：这是刚拍的白板草图，帮我记一下重点 [图片：whiteboard.png]\n[14:10:08] 智能眼镜：已记录白板架构草图与待办。",
+      "data": {},
+      "title": "记录白板架构草图重点",
+      "summary": "你上传了白板草图照片并请助手记录重点。",
+      "tags": ["架构草图"],
+      "mentions": [
+        { "person_id": "p_c5ebc273033cc52619cf", "confirmed": true, "name": "我" },
+        { "person_id": "p_c9e3b5bdb5b02be55336", "confirmed": true, "name": "智能眼镜" }
+      ],
+      "attachments": [
+        {
+          "type": "image",
+          "ref": { "blob_id": "blob_0mxpz46jgoenpgeqv9w" },
+          "item_id": "itm_0mxpz46jlxcy53ez3eq",
+          "item_version": 1,
+          "role": "inline",
+          "anchor_at": "2026-12-16T06:10:00+00:00",
+          "locator": { "message_id": "m1" },
+          "mime_type": "image/png",
+          "name": "whiteboard.png"
+        }
+      ],
+      "sources": [
+        {
+          "item_id": "itm_0mxpz46jlxcy53ez3eq",
+          "item_version": 1,
+          "owner_app_id": "glasses-app",
+          "owner_app_name": "智能眼镜",
+          "locator": { "message_id": "m1" }
+        }
+      ],
+      "visibility": "app",
+      "created_at": "2026-12-16T10:14:25+00:00"
+    }
+  ],
+  "not_found": ["seg_nonexistent"],
+  "complete": true,
+  "withheld": []
+}
+```
+
+**错误**：`segment_ids` 为空返回 400；超过 50 条返回 413 `too_large`。
 
 ---
 

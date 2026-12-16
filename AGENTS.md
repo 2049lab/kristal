@@ -87,8 +87,9 @@ The goal of the layout: **contributors only need to read current docs; nothing e
 docs/
 ├── README.md          entry point: reading order, open questions, index
 ├── concepts.md        ┐
-├── data-model.md      │ current external protocol (single source of truth)
-├── api.md             ┘
+├── data-model.md      │ current external protocol & SDK contract (single source of truth)
+├── api.md             │
+├── sdk.md             ┘
 ├── internals/         current internal design: pipeline, storage, models, observability
 ├── design/            proposals under discussion, not yet accepted
 ├── decisions/         accepted decisions (ADRs), append-only

@@ -189,5 +189,5 @@ kristal serve --host 127.0.0.1 --port 8000
 Kristal 采用 GitHub Flow。从最新的 `main` 创建短期分支，完成后向 `main` 提交 PR。
 分支命名、本地检查和合并要求见[贡献指南](contribution.md)。
 
-[文档](docs/README.md) · [API](docs/api.md) · [模型配置](examples/config/) · [配置模板](kristal.toml.template) ·
+[文档](docs/README.md) · [Python SDK](docs/sdk.md) · [HTTP API](docs/api.md) · [模型配置](examples/config/) · [配置模板](kristal.toml.template) ·
 [环境变量](.env.template) · [开发规范](AGENTS.md) · [MIT 许可](LICENSE)
