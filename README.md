@@ -226,6 +226,6 @@ See the [contribution guide](https://github.com/2049lab/kristal/blob/main/contri
 
 ## Resources
 
-[Documentation](https://github.com/2049lab/kristal/blob/main/docs/README.md) · [API](https://github.com/2049lab/kristal/blob/main/docs/api.md) · [Model configuration](https://github.com/2049lab/kristal/tree/main/examples/config) ·
+[Documentation](https://github.com/2049lab/kristal/blob/main/docs/README.md) · [Python SDK](https://github.com/2049lab/kristal/blob/main/docs/sdk.md) · [HTTP API](https://github.com/2049lab/kristal/blob/main/docs/api.md) · [Model configuration](https://github.com/2049lab/kristal/tree/main/examples/config) ·
 [Configuration template](https://github.com/2049lab/kristal/blob/main/kristal.toml.template) · [Environment variables](https://github.com/2049lab/kristal/blob/main/.env.template) ·
 [Engineering guide](https://github.com/2049lab/kristal/blob/main/AGENTS.md) · [MIT license](https://github.com/2049lab/kristal/blob/main/LICENSE)

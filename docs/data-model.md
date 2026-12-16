@@ -583,7 +583,7 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 | `segment_id` | `string` | 是 | 来源 Segment |
 | `title` | `string` | 是 | 这一段的标题 |
 | `time_range` | `[time, time]` | 是 | 这一段的时间范围 |
-| `items` | [SegmentSource](#segmentsource)`[]` | 是 | 这一段的来源原文，可以直接用[溯源接口](api.md#5-溯源)读 |
+| `items` | [SegmentSource](#segmentsource)`[]` | 是 | 这一段的来源原文，可以直接用[溯源与纵切面检索接口](api.md#5-溯源与纵切面检索)读 |
 
 ### LifeTimelineData
 
