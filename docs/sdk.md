@@ -214,6 +214,16 @@ from pathlib import Path
 uploaded = k.put_blob(Path("./arch_sync.m4a"), user_id="u_alex", mime_type="audio/mp4")
 print(uploaded)
 
+# 一次批量流式上传多个文件（最多 20 个，KristalClient 下自动走 POST /v1/blobs:batch 并对重复内容秒传复用）
+batch_blobs = k.put_blobs(
+    [
+        {"data": Path("./slide-1.png"), "mime_type": "image/png"},
+        {"data": Path("./slide-2.png"), "mime_type": "image/png"},
+        {"data": Path("./spec.pdf"), "mime_type": "application/pdf"},
+    ],
+    user_id="u_alex",
+)
+
 # 召回时先拿元信息与本地路径（或远端签名 URL），不把大音频读进内存
 meta = k.blob("u_alex", uploaded["blob_id"], purpose="播放会议片段原声")
 print(meta)
@@ -242,7 +252,8 @@ with k.open_blob("u_alex", uploaded["blob_id"]) as stream:
 ## 3. 原文写入与后台追平（Capture & Flush）
 
 ### 使用场景
-- **快捷对话与 Agent 会话写入 `k.add(messages=[...], ...)`**：快速接入聊天（`chat.im`）、录音转写（`transcript.*`）或通用 AI 助手会话（`agent.session`）。消息支持纯文本或多模态 `ContentBlock` 数组，且原样无损保留 `thinking`、`tool_calls`、分离式工具消息 `tool_call_id` / `is_error`、`model`、`usage`、`message_type`、`visibility`；同一个 `external_id` 再次调用会按消息 `id` 自动增量续写；
+- **快捷对话与 Code Agent 会话写入 `k.add(messages=[...], ...)`**：快速接入聊天（`chat.im`）、录音转写（`transcript.*`）或通用 AI / Code Agent 会话（`agent.session`）。消息支持纯文本或多模态 `ContentBlock` 数组，且原样无损保留 `thinking`、`tool_calls`、分离式工具消息 `tool_call_id` / `is_error`、`content=None` 纯工具轮、`model`、`usage`、`message_type`、`visibility`；同一个 `external_id` 再次调用会按消息 `id` 自动增量续写。
+  - **Code Agent 厂商格式薄转换约定（由调用方在写入前转换）**：Kristal 统一校验标准协议，采集 Claude Code / Anthropic 原始日志时，需把 `thinking`、`tool_use` 提到消息的 `thinking` / `tool_calls`，**并把原始报文中挂在 `role="user"` 下的 `tool_result` 转为 `role="tool"`（配 `tool_call_id`）或填回 `tool_calls[].output`**（切勿保留 `role="user"`，否则工具长输出会被误判为用户本人的话）；原始日志中的 UTC `Z` 时间需换算为当地偏移 `±HH:MM`；单场超长编程会话接近 `2 MiB` 时，换新 `external_id` 并传相同的 `thread_id` 即可无缝分片续写。
 - **完整协议批量写入 `k.add(items=[...], ...)`（单批最多 100 条，逐条返回 `item_id`）**：
   - **多模态媒体与独立文件（`media`）**：支持 `image`、`audio`、`video`、`file`（未解析的 PDF/表格/压缩包等，`media_type="file"`）、`photo`、`screen.*`、`recording.*`；单条可传单个 `ref` 或多文件列表 `files`（最多 20 个）；同一音视频/文件需覆盖更新时，上传新文件后保持相同的 `kind` 与 `external_id`（`thread_id` 不变或不传）再次写入即可原地更新（`item_id` 不变，`version + 1`）；
   - **富文本文档与笔记剪藏（`document`）**：随手笔记 `note`、网页剪藏 `web.clip`、解析后的本地文档 `doc`、网页文章 `web.article`、论文 `paper`，正文 `content` 用 `ContentBlock[]` 按阅读顺序混排文字与图片/附件；
@@ -323,18 +334,82 @@ k.add(
     user_id="u_alex",
     external_id="sess-afternoon",
     subtype="agent.session",
+    title="排查缓存穿透与记录白板草图",
+    context_info={"cwd": "/Users/demo/backend", "git_branch": "fix/cache"},
+    source={"origin": "cursor", "device_id": "mac-01"},
     messages=[
         {
             "id": "m1",
             "role": "user",
             "at": "2026-12-16T14:10:00+08:00",
             "content": [
-                {"type": "text", "text": "这是刚拍的白板草图，帮我记一下重点"},
+                {"type": "text", "text": "这是刚拍的白板草图，顺便帮我查下 cache.py 的 TTL"},
                 {"type": "image", "ref": {"blob_id": "blob_0mxpz46jgoenpgeqv9w"},
                  "mime_type": "image/png", "name": "whiteboard.png"},
             ],
         },
-        {"id": "m2", "role": "assistant", "at": "2026-12-16T14:10:08+08:00", "content": "已记录白板架构草图与待办。"},
+        {
+            "id": "m2",
+            "role": "assistant",
+            "at": "2026-12-16T14:10:04+08:00",
+            "content": None,
+            "thinking": "先读取 cache.py 核对默认过期时间",
+            "tool_calls": [{"id": "tc_01", "name": "read_file", "input": {"path": "cache.py"}, "status": "ok"}],
+            "model": "claude-sonnet-4",
+            "usage": {"input_tokens": 640, "output_tokens": 52},
+        },
+        {
+            "id": "m3",
+            "role": "tool",
+            "tool_call_id": "tc_01",
+            "is_error": False,
+            "at": "2026-12-16T14:10:05+08:00",
+            "content": "DEFAULT_TTL = 300",
+        },
+        {"id": "m4", "role": "assistant", "at": "2026-12-16T14:10:08+08:00", "content": "已记录白板架构草图，当前 `DEFAULT_TTL` 为 300 秒。"},
+    ],
+)
+
+# 批量写入新增基础多模态与网页剪藏（组图列表 media/image、独立原始文件 media/file、网页剪藏 document/web.clip）
+k.add(
+    user_id="u_alex",
+    defaults={"schema_version": "1.0", "kind_version": "1", "occurred_at": "2026-12-16T15:00:00+08:00"},
+    items=[
+        {
+            "kind": "media",
+            "subtype": "image",
+            "external_id": "album-slides-01",
+            "payload": {
+                "media_type": "image",
+                "title": "评审幻灯片组图",
+                "files": [
+                    {"ref": {"blob_id": batch_blobs[0]["blob_id"]}, "mime_type": "image/png", "name": "slide-1.png"},
+                    {"ref": {"blob_id": batch_blobs[1]["blob_id"]}, "mime_type": "image/png", "name": "slide-2.png"},
+                ],
+            },
+        },
+        {
+            "kind": "media",
+            "subtype": "file",
+            "external_id": "spec-pdf-01",
+            "payload": {
+                "media_type": "file",
+                "ref": {"blob_id": batch_blobs[2]["blob_id"]},
+                "mime_type": "application/pdf",
+                "title": "spec.pdf",
+            },
+        },
+        {
+            "kind": "document",
+            "subtype": "web.clip",
+            "external_id": "clip-01",
+            "source": {"origin": "chrome"},
+            "payload": {
+                "title": "SQLite WAL 调优摘录",
+                "url": "https://example.com/wal",
+                "content": [{"type": "text", "format": "markdown", "text": "> `synchronous=NORMAL` 兼顾吞吐与安全。"}],
+            },
+        },
     ],
 )
 
@@ -491,6 +566,14 @@ seg_dir = k.segments("u_alex", person_ids=["p_0mxpz46jcz9yqqqrnot"], include_ent
 
 # 第二步：按选中的 segment_id 批量读取完整逐句内容与附件锚点
 seg_detail = k.get_segments("u_alex", [seg_dir["segments"][0]["segment_id"]])
+
+# 注意：若对尚未接入观察层切段的类型（如 media/file、document/web.clip）调 segments()，将抛出 42203 错误引导改查 k.items()
+try:
+    k.segments("u_alex", subtypes=["web.clip"])
+except KristalError as err:
+    # err.numeric == 42203, err.code == "segmenting_not_supported"
+    # err.details == {"unsupported": ["web.clip"], "supported_scopes": [...]}
+    clips = k.items("u_alex", subtypes=["web.clip"])
 ```
 
 `get_segments()` 输出（含渲染后的人名与原声毫秒区间 `range_ms: [5000, 23000]`）：

@@ -633,11 +633,41 @@ signature = hex(hmac_sha256(SK, canonical))
 |---|---|---|---|
 | `blobs` | `BlobCreateRequest[]` | 是 | 要申请上传的文件列表，`1`–`20` 个，每项字段同 [`POST /v1/blobs`](#post-v1blobs) |
 
+```json
+{
+  "blobs": [
+    { "sha256": "535c551e423c1274d316ca2b8ce1d9fa8a46111c8679b3abc3e5e422e726e1c5", "size": 482133, "mime_type": "image/png", "name": "slide-1.png" },
+    { "sha256": "b49cce4def77254c04f2846c276977a18ba802104ac8e4584da7cc49bde4a2d5", "size": 1048576, "mime_type": "application/pdf", "name": "spec.pdf" }
+  ]
+}
+```
+
 **响应**
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `results` | `BlobCreateResponse[]` | 是 | 与 `blobs` 顺序一一对应；状态为 `pending` 的逐个 `PUT` 后调用 `:complete`，状态为 `ready` 的表示秒传复用可直接引用 |
+| `results` | `BlobCreateResponse[]` | 是 | 与 `blobs` 顺序一一对应；状态为 `pending` 的逐个 `PUT` 后调用 `:complete`，状态为 `ready` 的表示秒传复用可直接引用；同一批次内哈希相同的条目自动复用同一个 `blob_id` |
+
+```json
+{
+  "results": [
+    {
+      "blob_id": "blob_0mxq1t6kfuphly6m0dl",
+      "status": "pending",
+      "upload": {
+        "method": "PUT",
+        "url": "https://oss.example.com/…?signature=…",
+        "headers": { "Content-Type": "image/png" },
+        "expires_at": "2026-11-05T16:15:00+08:00"
+      }
+    },
+    {
+      "blob_id": "blob_0mxq1t6kfkmvnaw2yyi",
+      "status": "ready"
+    }
+  ]
+}
+```
 
 **错误**：超过 20 个或单个文件 `size` 超过 200 MiB 返回 413 `payload_too_large`；`blobs` 为空返回 400 `invalid_request`。
 
@@ -767,7 +797,61 @@ signature = hex(hmac_sha256(SK, canonical))
 }
 ```
 
-样例二：其他 kind 的完整 Item 见 [examples/items/](examples/items/)，放进 `items` 数组即可，如 [Agent 会话](examples/items/conversation-agent-session.json)、[截图](examples/items/media-screen-screenshot.json)、[网页](examples/items/document-web-article.json)、[阅读笔记](examples/items/custom-reading-note.json)。
+样例二：一次批量写入多图组图（`media/image` 的 `files` 列表）、独立原始文件（`media/file`）与网页剪藏（`document/web.clip`）：
+
+```json
+{
+  "defaults": {
+    "schema_version": "1.0",
+    "kind_version": "1",
+    "occurred_at": "2026-12-18T10:00:00+08:00"
+  },
+  "items": [
+    {
+      "kind": "media",
+      "subtype": "image",
+      "external_id": "album-whiteboard-01",
+      "source": { "origin": "ios" },
+      "payload": {
+        "media_type": "image",
+        "title": "白板架构草图组图",
+        "files": [
+          { "ref": { "blob_id": "blob_0mxq1t6kfuphly6m0dl" }, "mime_type": "image/png", "name": "slide-1.png", "width": 1920, "height": 1080 },
+          { "ref": { "blob_id": "blob_0mxq1t6kfx91ab23cde" }, "mime_type": "image/png", "name": "slide-2.png", "width": 1920, "height": 1080 }
+        ]
+      }
+    },
+    {
+      "kind": "media",
+      "subtype": "file",
+      "external_id": "raw-spec-pdf",
+      "source": { "origin": "macos" },
+      "payload": {
+        "media_type": "file",
+        "ref": { "blob_id": "blob_0mxq1t6kfkmvnaw2yyi" },
+        "mime_type": "application/pdf",
+        "title": "spec.pdf",
+        "description": "架构评审原件"
+      }
+    },
+    {
+      "kind": "document",
+      "subtype": "web.clip",
+      "external_id": "clip-sqlite-wal",
+      "source": { "origin": "chrome" },
+      "payload": {
+        "title": "SQLite WAL 调优摘录",
+        "url": "https://example.com/wal",
+        "content": [
+          { "type": "text", "format": "markdown", "text": "> `synchronous=NORMAL` 在 WAL 下兼顾安全与吞吐。" }
+        ]
+      }
+    }
+  ]
+}
+```
+
+样例三：其他 kind 的完整 Item 见 [examples/items/](examples/items/)，放进 `items` 数组即可，如 [Agent 会话](examples/items/conversation-agent-session.json)、[截图](examples/items/media-screen-screenshot.json)、[网页](examples/items/document-web-article.json)、[阅读笔记](examples/items/custom-reading-note.json)。
 
 **响应**：请求本身合法时一律 200，结果逐条给出，顺序和请求一致；一条被拒绝不影响同批其他条目。
 
@@ -828,8 +912,9 @@ signature = hex(hmac_sha256(SK, canonical))
 | 幂等 | 幂等键是 `(账号域, user_id, app, kind, external_id)`，网络重试安全 |
 | 发生时间 | `occurred_at` 必填，所有发生时间都写用户当时所在地的时区偏移，如 `2026-11-17T20:00:00+08:00`、`2026-11-17T12:00:00+00:00`；不能写 `Z`，不能不带偏移。这条数据算用户的哪一天按它的偏移算（[规则](concepts.md#时间和时区)） |
 | 标的物归组 | 同一写入方、同一 `thread_id` 的 Item 归入同一条 Observation；不传时按 kind 取默认值。同一 thread 内 kind、subtype 必须相同，写入后不能改（[规则](concepts.md#62-观察层item--segment--observation)） |
-| 再次写入 | `document`、`media`、`custom`：整条覆盖，旧内容不保留。“内容”指除 `visibility` 以外的全部调用方字段（`payload`、`metadata`、`context`、`source`、`occurred_at` 等），有任何变化就覆盖，`version` 加 1。`event`：内容不修改。`conversation`：见下一行 |
+| 再次写入 | `document`、`media`、`custom`：整条覆盖，旧内容不保留。“内容”指除 `visibility` 以外的全部调用方字段（`payload`、`metadata`、`context`、`source`、`occurred_at` 等），有任何变化就覆盖，`item_id` 不变、`version` 加 1（例如更新同一段音视频或文件时，先上传新 Blob，再用相同的 `kind` 与 `external_id` 写入且保持 `thread_id` 不变或不传即可）。`event`：内容不修改。`conversation`：见下一行 |
 | 对话合并 | 全量重传或只传增量都可以。消息：新 `id` 追加；已有 `id` 内容相同则跳过，变化则覆盖这条消息；请求里没出现的消息保持不变；不支持删除单条消息。消息以外的字段（`title`、`context_info`、`metadata`、`context`、`source`）：传了就用新值替换，没传就保留原值。有任何变化 Item 的 `version` 加 1 |
+| Code Agent 采集转换 | 服务统一接收标准 [Message](data-model.md#message) 协议，不直接解析各厂商私有日志块：调用方需在写入前将 Anthropic / Claude Code 的 `thinking`、`tool_use` 及伪装在 `role: "user"` 下的 `tool_result`（或 OpenAI / Codex 的 `reasoning`、`function_call`、`function_call_output`）映射为标准 `thinking`、`tool_calls` 与 `role: "tool"`（`tool_call_id`），并将 UTC `Z` 时间换算为用户当地偏移 `±HH:MM`；接近 `2 MiB` 的超长编程会话可换新 `external_id` 并共用同一 `thread_id` 分片续写（详见 [data-model · conversation](data-model.md#conversation)） |
 | 密级 | 传了 `visibility` 直接采信；没传时用 App Profile 的 `default_visibility`；都没有就是 `app`（[规则](concepts.md#53-密级由谁决定)）。非 `conversation` 声明 `session` 时仍写入，收紧为 `once`，`visibility_source` 为 `adjusted` |
 | 覆盖后的记忆 | 来源包含这条原文的 Segment 按新内容重新生成，记忆随之增量更新（[规则](concepts.md#67-原文和身份变化时)）。进度看[变更](#get-v1changes)里的 `processing.*`、`memory.*` |
 | 改密级 | 再次写入时带了不同的 `visibility`，以新值为准（`event` 也一样），`version` 不变；只改了密级时 `status` 为 `updated`。和 `set-visibility` 一样写一条 `items.set_visibility` 审计 |

@@ -139,7 +139,14 @@
 
 按 subtype 选用的场景（[concepts 当前支持范围](concepts.md)）：`transcript.*` 是录音转写（每句话一条消息，按说话的停顿和时长切段）；`chat.*` 是人和人的即时聊天（一条消息一条，按聊天间隔和条数切段；聊天里的 AI 助手写 `role: assistant`）；`agent.session` 是用户和 AI 助手的一次会话（一次会话一段，太长时按条数切；`assistant` 的话归到这个 app 的 agent 人物，`system`、`tool` 消息不进入观察层）。消息格式三者相同。
 
-每条 `conversation` 都是一段完整的对话流，服务不处理会话之间的关系。来源有分叉、撤销等情况时（如 Codex 的 fork），由调用方整理成各自完整的对话流分别写入；公共的历史在两条里各出现一次，构建记忆时按事实去重。
+每条 `conversation` 都是一段完整的对话流，服务不处理会话之间的关系。来源有分叉、撤销等情况时（如 Codex 的 fork、Cursor / Claude Code 的 checkpoint 回退重聊），由调用方整理成各自完整的对话流，用新的 `external_id` 分别写入（可在 `context_info.forked_from` 记录源会话）；公共的历史在两条里各出现一次，构建记忆时按事实去重。
+
+**接入各类 Code Agent 的转换约定（由调用方采集侧完成薄转换）：**
+- **角色与厂商私有内容块归一化**：Kristal 的 `content` 固定只接受六种标准 [ContentBlock](#contentblock)（`text` / `image` / `audio` / `video` / `file` / `json`），不接受各厂商 API 私有的块类型。采集端写入前需做薄映射：
+  - **Anthropic / Claude Code 原始日志**：将 `assistant` 消息中的 `thinking` 块提到消息顶层 `thinking`、`tool_use` 块转为 `tool_calls[]`；**将原始报文中挂在 `role: "user"` 下的 `tool_result` 块转为独立的 `role: "tool"` 消息（带 `tool_call_id`、`is_error`）或填回对应 `tool_calls[].output`**——切勿保留为 `role: "user"`，否则终端长输出会被当成用户本人的发言进入观察层和记忆；
+  - **OpenAI / Codex / MCP / LangChain 原始日志**：`reasoning` 映射到 `thinking`，`function_call` 映射到 `assistant` 的 `tool_calls[]`（纯工具调用轮 `content` 传 `[]`），`function_call_output` / `tool` 消息映射为 `role: "tool"` + `tool_call_id` + `content`。
+- **时间戳换算**：原始日志中的 UTC `Z` 时间或毫秒时间戳，写入前由调用方统一转换为当时用户所在时区偏移的 `local_time`（如 `+08:00`）。
+- **超长重度编程会话（单条 Item 上限 `2 MiB`）**：会话体积接近上限时，换用新的 `external_id`（如 `sess-1:part-2`）并传入**相同的 `thread_id`（如 `"sess-1"`）**分片续写，观察层会自动归入同一条 Observation；单次超大文件读取或长终端日志也可先上传为 [Blob](#blob)，在消息里用 `type: "file"` 引用。
 
 #### Message
 
