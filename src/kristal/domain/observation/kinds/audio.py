@@ -62,9 +62,9 @@ class AudioUnits(UnitExtractor):
 
 def audio_profile(generator: Generator, segmentation: GapDurationSegmentation | None = None) -> ObservationProfile:
     """语音线的清洗规则包。segmentation 可按部署配置调整 GAP / MAX / SILENCE（【初值】）。
-    不配段内认人（identities）：服务不自己判断说话人是谁。"""
+    只消费 media/recording.* 录音线（通用 media/audio 仅保存在 Item 层）；不配段内认人（identities）。"""
     return ObservationProfile(
-        name="audio", selector="media/*", threads=ItemThread(), units=AudioUnits(),
+        name="audio", selector="media/recording.*", threads=ItemThread(), units=AudioUnits(),
         segmentation=segmentation or GapDurationSegmentation(), renderer=TimelineRenderer(merge_speaker=True),
         understander=LlmUnderstander(generator, "observation.understand.audio"), builder=TieredSummaryBuilder(),
         accepts=is_audio)

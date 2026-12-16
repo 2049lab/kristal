@@ -138,7 +138,58 @@
     {
       "kind": "document",
       "subtype": "note",
-      "version": "1"
+      "version": "1",
+      "context": {
+        "description": "随手笔记、闪念或备忘录"
+      }
+    },
+    {
+      "kind": "document",
+      "subtype": "doc",
+      "version": "1",
+      "context": {
+        "description": "从本地或知识库文档（Markdown、PDF、Office 等）提取出的图文正文与附件"
+      }
+    },
+    {
+      "kind": "document",
+      "subtype": "web.clip",
+      "version": "1",
+      "context": {
+        "description": "网页剪藏片段或划线摘录"
+      }
+    },
+    {
+      "kind": "media",
+      "subtype": "image",
+      "version": "1",
+      "context": {
+        "description": "通用图片（设计图、图表、扫描件、AI 生成图等）"
+      }
+    },
+    {
+      "kind": "media",
+      "subtype": "audio",
+      "version": "1",
+      "context": {
+        "description": "通用音频（语音备忘录、播客、音频片段等）"
+      }
+    },
+    {
+      "kind": "media",
+      "subtype": "video",
+      "version": "1",
+      "context": {
+        "description": "通用视频（实拍视频、短视频、录像片段等）"
+      }
+    },
+    {
+      "kind": "media",
+      "subtype": "file",
+      "version": "1",
+      "context": {
+        "description": "未拆解正文的独立原始文件（PDF、表格、压缩包、二进制附件等）"
+      }
     },
     {
       "kind": "media",
@@ -214,6 +265,61 @@
       "origin": "wearable",
       "name": "Wearable",
       "description": "全天候录音设备：随身录音和转写"
+    },
+    {
+      "origin": "ios",
+      "name": "iOS",
+      "description": "iPhone / iPad 系统与应用数据"
+    },
+    {
+      "origin": "android",
+      "name": "Android",
+      "description": "Android 设备与应用数据"
+    },
+    {
+      "origin": "windows",
+      "name": "Windows",
+      "description": "Windows 系统数据"
+    },
+    {
+      "origin": "safari",
+      "name": "Safari",
+      "description": "Safari 浏览器"
+    },
+    {
+      "origin": "cursor",
+      "name": "Cursor",
+      "description": "Cursor 编程 agent 会话"
+    },
+    {
+      "origin": "chatgpt",
+      "name": "ChatGPT",
+      "description": "ChatGPT 对话与会话导出"
+    },
+    {
+      "origin": "gemini",
+      "name": "Gemini",
+      "description": "Gemini 对话与 agent 会话"
+    },
+    {
+      "origin": "obsidian",
+      "name": "Obsidian",
+      "description": "Obsidian 本地笔记库与剪藏"
+    },
+    {
+      "origin": "notion",
+      "name": "Notion",
+      "description": "Notion 页面与数据库文档"
+    },
+    {
+      "origin": "wechat",
+      "name": "微信",
+      "description": "微信聊天、收藏与文章"
+    },
+    {
+      "origin": "feishu",
+      "name": "飞书",
+      "description": "飞书消息、云文档与妙记"
     }
   ]
 }

@@ -85,16 +85,22 @@ class KristalClient:
     # ---------------- 和库形态同名的方法 ----------------
 
     def add(self, messages: Iterable[Mapping[str, Any]] | None = None, *, user_id: str,
-            items: Iterable[Mapping[str, Any]] | None = None, external_id: str | None = None,
-            thread_id: str | None = None, subtype: str = "transcript.ambient",
-            visibility: str | None = None) -> list[dict[str, Any]]:
+            items: Iterable[Mapping[str, Any]] | None = None, defaults: Mapping[str, Any] | None = None,
+            external_id: str | None = None, thread_id: str | None = None, subtype: str = "transcript.ambient",
+            visibility: str | None = None, title: str | None = None, context_info: Mapping[str, Any] | None = None,
+            source: Mapping[str, Any] | None = None, metadata: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         from .sdk import Kristal
         batch = [dict(x) for x in items or []]
         if messages is not None:
-            batch.append(Kristal._conversation(list(messages), external_id, thread_id, subtype, visibility))
+            batch.append(Kristal._conversation(list(messages), external_id, thread_id, subtype, visibility,
+                                               title=title, context_info=context_info, source=source,
+                                               metadata=metadata))
         if not batch:
             raise ValueError("messages 和 items 至少给一个")
-        return self._call("POST", "/v1/items:batch", user_id, {"items": batch})["results"]
+        body: dict[str, Any] = {"items": batch}
+        if defaults is not None:
+            body["defaults"] = dict(defaults)
+        return self._call("POST", "/v1/items:batch", user_id, body)["results"]
 
     def context(self, user_id: str, query: str | None = None, *, conversation=None, recipe: str | None = None,
                 memory_types: list[str] | None = None, time_range: Mapping[str, str] | None = None,
@@ -242,6 +248,103 @@ class KristalClient:
         if resolved_name:
             out["name"] = resolved_name
         return out
+
+    def put_blobs(self, files: Sequence[Mapping[str, Any]], *, user_id: str) -> list[dict[str, Any]]:
+        from kristal.application.capture.blobs import MAX_BATCH_BLOBS, MAX_BLOB_BYTES
+        from kristal.domain.errors import invalid_request, too_large
+
+        if not files:
+            raise invalid_request("files 不能为空")
+        if len(files) > MAX_BATCH_BLOBS:
+            raise too_large(f"单次最多上传 {MAX_BATCH_BLOBS} 个文件", limit=MAX_BATCH_BLOBS)
+
+        spools: list[Any] = []
+        prepared: list[tuple[dict[str, Any], Any]] = []
+        try:
+            for i, entry in enumerate(files):
+                if "data" not in entry or "mime_type" not in entry:
+                    raise invalid_request(f"files[{i}] 必须包含 data 和 mime_type")
+                data, mime_type, name = entry["data"], entry["mime_type"], entry.get("name")
+                if isinstance(data, (bytes, bytearray, memoryview)):
+                    raw = bytes(data)
+                    if len(raw) > MAX_BLOB_BYTES:
+                        raise too_large("文件超过大小限制", limit=MAX_BLOB_BYTES)
+                    size, sha = len(raw), hashlib.sha256(raw).hexdigest()
+                    resolved_name = name
+                    opener = (lambda b=raw: io.BytesIO(b))
+                elif isinstance(data, (str, Path)):
+                    path = Path(data).expanduser()
+                    if not path.is_file():
+                        raise FileNotFoundError(f"文件不存在：{path}")
+                    size = path.stat().st_size
+                    if size > MAX_BLOB_BYTES:
+                        raise too_large("文件超过大小限制", limit=MAX_BLOB_BYTES)
+                    h = hashlib.sha256()
+                    with open(path, "rb") as f:
+                        for part in iter(lambda: f.read(_BLOB_CHUNK), b""):
+                            h.update(part)
+                    sha = h.hexdigest()
+                    resolved_name = name or path.name
+                    opener = (lambda p=path: open(p, "rb"))
+                elif hasattr(data, "read"):
+                    spool = tempfile.SpooledTemporaryFile(max_size=4 << 20)
+                    spools.append(spool)
+                    size = 0
+                    h = hashlib.sha256()
+                    for part in iter(lambda: data.read(_BLOB_CHUNK), b""):
+                        size += len(part)
+                        if size > MAX_BLOB_BYTES:
+                            raise too_large("文件超过大小限制", limit=MAX_BLOB_BYTES)
+                        spool.write(part)
+                        h.update(part)
+                    sha = h.hexdigest()
+                    resolved_name = name
+
+                    @contextmanager
+                    def _spool_reader(sp=spool):
+                        sp.seek(0)
+                        yield sp
+
+                    opener = _spool_reader
+                else:
+                    raise TypeError("data 必须是 bytes、文件路径（str / Path）或二进制可读流")
+
+                meta = {k: v for k, v in {"sha256": sha, "size": size, "mime_type": mime_type,
+                                          "name": resolved_name}.items() if v is not None}
+                prepared.append((meta, opener))
+
+            batch_res = self._call("POST", "/v1/blobs:batch", user_id, {"blobs": [m for m, _ in prepared]})["results"]
+            outputs: list[dict[str, Any]] = []
+            uploaded_ids: set[str] = set()
+            for created, (meta, opener) in zip(batch_res, prepared):
+                bid = created["blob_id"]
+                if created.get("status") != "ready" and bid not in uploaded_ids:
+                    up = created["upload"]
+                    with opener() as fh:
+                        r = self._http.request(
+                            up.get("method", "PUT"),
+                            self._resolve_blob_url(up["url"]),
+                            content=iter(lambda: fh.read(_BLOB_CHUNK), b""),
+                            headers=up.get("headers") or {"Content-Type": meta["mime_type"]},
+                        )
+                    if r.status_code >= 400:
+                        raise DomainError(r.status_code, "internal", f"上传文件失败：{r.text[:200]}")
+                    self._call("POST", f"/v1/blobs/{bid}:complete", user_id, {})
+                    uploaded_ids.add(bid)
+                out_item: dict[str, Any] = {
+                    "blob_id": bid,
+                    "status": "ready",
+                    "size": meta["size"],
+                    "mime_type": meta["mime_type"],
+                    "sha256": meta["sha256"],
+                }
+                if "name" in meta:
+                    out_item["name"] = meta["name"]
+                outputs.append(out_item)
+            return outputs
+        finally:
+            for sp in spools:
+                sp.close()
 
     def blob(self, user_id: str, blob_id: str, *, purpose: str | None = None) -> dict[str, Any]:
         return self._call("GET", f"/v1/blobs/{blob_id}", user_id, params={"purpose": purpose})

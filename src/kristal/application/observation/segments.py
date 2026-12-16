@@ -15,12 +15,13 @@ from kristal.api.common import Access, Caller, bounds_of
 from kristal.api.observation.segments import SegmentsGetRequest, SegmentsListRequest
 from kristal.domain import timeutil
 from kristal.domain.access.labels import PermissionGroup, VisibleLabels, item_level_blocks
-from kristal.domain.errors import too_large
+from kristal.domain.access.reading import Decision, judge_item
+from kristal.domain.errors import segmenting_not_supported, too_large
 from kristal.domain.graph.directory import ME
 from kristal.domain.graph.persons import ANONYMOUS, TOKEN, render, template_ids
 from kristal.domain.models import Ticket
 from kristal.domain.observation.model import Segment
-from kristal.domain.scopes import subtype_matches
+from kristal.domain.scopes import scopes_overlap, subtype_matches
 from kristal.infrastructure.telemetry.logs import step
 
 from ..support import (AppContext, WithheldCollector, audit, decision_of, partial, read_ctx, reader_app,
@@ -67,13 +68,60 @@ class _SegmentScope:
         return readable, held
 
 
+def _matches_any_selector(kind_pat: str, sub_pat: str, selectors: Sequence[str]) -> bool:
+    if sub_pat == "*" or sub_pat.endswith(".*"):
+        return any(scopes_overlap(f"{kind_pat}/{sub_pat}", sel) for sel in selectors)
+    for sel in selectors:
+        if "/" not in sel:
+            continue
+        sk, ssub = sel.split("/", 1)
+        if (kind_pat == "*" or sk == "*" or kind_pat == sk) and subtype_matches(ssub, sub_pat):
+            return True
+    return False
+
+
 class SegmentAppService:
-    def __init__(self, ctx: AppContext):
+    def __init__(self, ctx: AppContext, default_profiles: Any = None):
         self.ctx = ctx
+        self._default_profiles = default_profiles
 
     @property
     def rt(self):
         return self.ctx.pipeline or self.ctx.derived_view
+
+    def _supported_selectors(self) -> list[str]:
+        profiles = getattr(self.ctx.pipeline, "profiles", None) or self._default_profiles
+        return profiles.selectors() if profiles is not None else []
+
+    def _check_supported_filters(self, req: SegmentsListRequest, selectors: list[str]) -> None:
+        if not selectors or (not req.kinds and not req.subtypes):
+            return
+        kinds = [str(k) for k in dict.fromkeys(req.kinds or ())]
+        subtypes = list(dict.fromkeys(req.subtypes or ()))
+        unsupported: list[str] = []
+        if kinds and not subtypes:
+            for k in kinds:
+                if not _matches_any_selector(k, "*", selectors):
+                    unsupported.append(f"{k}/*")
+        elif subtypes and not kinds:
+            for sub in subtypes:
+                if not _matches_any_selector("*", sub, selectors):
+                    unsupported.append(sub)
+        else:
+            for k in kinds:
+                if not any(_matches_any_selector(k, sub, selectors) for sub in subtypes):
+                    for sub in subtypes:
+                        tag = f"{k}/{sub}"
+                        if tag not in unsupported:
+                            unsupported.append(tag)
+            for sub in subtypes:
+                if not any(_matches_any_selector(k, sub, selectors) for k in kinds):
+                    for k in kinds:
+                        tag = f"{k}/{sub}"
+                        if tag not in unsupported:
+                            unsupported.append(tag)
+        if unsupported:
+            raise segmenting_not_supported(unsupported, selectors)
 
     def _scope(self, caller: Caller, access: Access | None,
                released_groups: frozenset[tuple[str, str, str]] = frozenset(),
@@ -121,6 +169,8 @@ class SegmentAppService:
 
     def list(self, caller: Caller, req: SegmentsListRequest) -> dict:
         require_scope(caller, "segments:read")
+        selectors = self._supported_selectors()
+        self._check_supported_filters(req, selectors)
         scope = self._scope(caller, req.access)
         lo, hi = bounds_of(req.time_range)
         desc = req.order == "desc"
@@ -132,6 +182,20 @@ class SegmentAppService:
         if req.thread_ids:
             t_obs = scope.rt.observations.ids_of_threads(
                 scope.domain, scope.user, req.thread_ids, req.owner_app_ids or ())
+            if not t_obs and selectors:
+                reader = reader_app(self.ctx, caller)
+                settings = self.ctx.permissions.of_user(scope.domain, scope.user)
+                rc = read_ctx(reader, req.access)
+                t_items = self.ctx.items.list_light(
+                    scope.domain, scope.user, owner_app_ids=req.owner_app_ids or (),
+                    kinds=req.kinds or (), thread_ids=req.thread_ids,
+                )
+                visible_items = [it for it in t_items if judge_item(it, settings, rc)[0] is not Decision.NOT_FOUND]
+                if visible_items and not any(
+                    _matches_any_selector(str(it.kind), it.subtype, selectors) for it in visible_items
+                ):
+                    bad = sorted({f"{it.kind}/{it.subtype}" for it in visible_items})
+                    raise segmenting_not_supported(bad, selectors)
             obs_ids = [o for o in obs_ids if o in set(t_obs)] if obs_ids is not None else t_obs
             if not obs_ids:
                 self._audit(scope, "segments.list", [], [])

@@ -194,6 +194,9 @@ print(k.catalog("u_alex"))
 k.put_blob(data: bytes | bytearray | memoryview | str | Path | BinaryIO, *,
            user_id: str, mime_type: str, name: str | None = None) -> dict[str, Any]
 
+# 批量流式上传多个文件（单次最多 20 个），每项为 {"data": Path | bytes | BinaryIO, "mime_type": "...", "name": "..."}
+k.put_blobs(files: Sequence[Mapping[str, Any]], *, user_id: str) -> list[dict[str, Any]]
+
 k.blob(user_id: str, blob_id: str, *, purpose: str | None = None) -> dict[str, Any]
 
 # 上下文管理器：yield 二进制可读流（支持 .read(chunk_size)）
@@ -239,9 +242,13 @@ with k.open_blob("u_alex", uploaded["blob_id"]) as stream:
 ## 3. 原文写入与后台追平（Capture & Flush）
 
 ### 使用场景
-- **快捷对话写入 `k.add(messages=[...], ...)`**：快速接入聊天、录音转写或 AI 助手会话（`content` 既可以是纯字符串，也可以是包含 `text` / `image` / `audio` / `file` / `json` 的多模态内容块列表；同一个 `external_id` 再次调用会按消息 `id` 自动增量续写）；
-- **完整协议写入 `k.add(items=[...], ...)`**：一次批量写入任意 `kind`（`conversation`、`media`、`document`、`event`、`custom`），完整指定 `occurred_at`（必填且须带当地时区偏移如 `+08:00`，禁填裸 `Z`）、`source.origin`、`metadata`、`thread_id`、`visibility`；
-- **等待处理完成 `k.flush()`**（仅嵌入式库模式 `Kristal` 提供；HTTP 模式请调 `POST /v1/memories:flush`）：在脚本、导入任务或本地桌面同步后阻塞等待切段、当日叙事、社交记忆与向量索引就绪。
+- **快捷对话与 Agent 会话写入 `k.add(messages=[...], ...)`**：快速接入聊天（`chat.im`）、录音转写（`transcript.*`）或通用 AI 助手会话（`agent.session`）。消息支持纯文本或多模态 `ContentBlock` 数组，且原样无损保留 `thinking`、`tool_calls`、分离式工具消息 `tool_call_id` / `is_error`、`model`、`usage`、`message_type`、`visibility`；同一个 `external_id` 再次调用会按消息 `id` 自动增量续写；
+- **完整协议批量写入 `k.add(items=[...], ...)`（单批最多 100 条，逐条返回 `item_id`）**：
+  - **多模态媒体与独立文件（`media`）**：支持 `image`、`audio`、`video`、`file`（未解析的 PDF/表格/压缩包等，`media_type="file"`）、`photo`、`screen.*`、`recording.*`；单条可传单个 `ref` 或多文件列表 `files`（最多 20 个）；同一音视频/文件需覆盖更新时，上传新文件后保持相同的 `kind` 与 `external_id`（`thread_id` 不变或不传）再次写入即可原地更新（`item_id` 不变，`version + 1`）；
+  - **富文本文档与笔记剪藏（`document`）**：随手笔记 `note`、网页剪藏 `web.clip`、解析后的本地文档 `doc`、网页文章 `web.article`、论文 `paper`，正文 `content` 用 `ContentBlock[]` 按阅读顺序混排文字与图片/附件；
+  - **传感器事件与自定义业务结构（`event` / `custom`）**：标准健康/行为事件，或免预注册的业务自定义结构 `custom/x.<app_id>.<name>`；
+  - **来源标识（`source.origin`）**：优先使用 `k.origins()` 推荐的标准名，传入其他符合 `[a-z0-9._-]+` 规范的小写来源名（如 `"gemini"`、`"obsidian"`）同样直接放行；写入不在平台清单里的标准 `subtype` 则会在该条返回 `status="rejected"`（`42201 schema_invalid`）；
+- **等待处理完成 `k.flush()`**（仅嵌入式库模式 `Kristal` 提供；HTTP 模式请调 `POST /v1/memories:flush`）：在脚本、导入任务或本地桌面同步后阻塞等待切段、当日叙事、社交记忆与向量索引就绪（未配置切段规则的类型自动记为 `segmenting="skipped"`，立即可通过 `k.items()` / `k.item()` 读取）。
 
 ### 方法签名
 
@@ -251,10 +258,15 @@ k.add(
     *,
     user_id: str,
     items: Iterable[Mapping[str, Any]] | None = None,
+    defaults: Mapping[str, Any] | None = None,
     external_id: str | None = None,
     thread_id: str | None = None,
     subtype: str = "transcript.ambient",   # 快捷对话默认按环境转写；IM 聊天传 "chat.im"，AI 会话传 "agent.session"
     visibility: str | None = None,         # "once" | "session" | "app" | "domain"
+    title: str | None = None,
+    context_info: Mapping[str, Any] | None = None,
+    source: Mapping[str, Any] | None = None,
+    metadata: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]
 
 k.flush(timeout: float = 600, *, full: bool = False, horizon: float = 120) -> bool
@@ -445,7 +457,8 @@ page_data = k.items(
 ### 使用场景
 - **消费规整后的对话与会议切片**：当记忆层的叙事过于概括、而原始 Item 过于零散或冗长时，直接检索 `Segment` 可获得按时间/话题切好的段落、客观标题与摘要、实时替换成最新人名的对话文本，以及原声起止毫秒 `attachments[].range_ms`；
 - **按人物查历史交集**：传 `person_ids=["p_xxx"]`（或 `["me"]`）直接拉取该人物参与说话的所有有效片段；
-- **两步渐进式披露（省 Token）**：先用 `segments(..., include_entries=False)` 读轻摘要目录，Agent 挑出目标 `segment_id` 后再调 `get_segments()` 读详细逐句 `entries` 与 `text`。
+- **两步渐进式披露（省 Token）**：先用 `segments(..., include_entries=False)` 读轻摘要目录，Agent 挑出目标 `segment_id` 后再调 `get_segments()` 读详细逐句 `entries` 与 `text`；
+- **未切段类型防误查保护**：仅接入了观察层清洗规则包的类型（默认 `conversation/transcript.*`、`conversation/chat.*`、`conversation/agent.session`、`media/recording.*`）会生成 `Segment`；若传入 `document/note`、`media/video`、`event/*` 等仅存于 Item 层的 `kinds`/`subtypes`，会直接抛出 `KristalError`（`code == "segmenting_not_supported"`, `numeric == 42203`，`details` 含 `unsupported` 与 `supported_scopes`），引导调用方改用 `k.items(...)` 查询。
 
 ### 方法签名
 

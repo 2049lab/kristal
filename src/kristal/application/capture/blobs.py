@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable
 
-from kristal.api.capture.blobs import BlobCreateRequest, BlobRegisterRequest
+from kristal.api.capture.blobs import BlobCreateRequest, BlobRegisterRequest, BlobsBatchCreateRequest
 from kristal.api.common import Access, Caller
 from kristal.domain import timeutil
 from kristal.domain.access.reading import Decision, view_item
@@ -17,6 +17,7 @@ from kristal.infrastructure.telemetry.logs import step
 from ..support import AppContext, audit, now_iso, read_ctx, reader_app, require_scope, require_user
 
 MAX_BLOB_BYTES = 200 * 1024 * 1024
+MAX_BATCH_BLOBS = 20
 
 
 def _in(minutes: int) -> str:
@@ -40,6 +41,23 @@ class BlobAppService:
         self.ctx.blobs.save(blob)
         return {"blob_id": blob.blob_id, "status": "pending",
                 "upload": {**self.ctx.blob_storage.upload_url(blob), "expires_at": _in(15)}}
+
+    def create_batch(self, caller: Caller, req: BlobsBatchCreateRequest) -> dict:
+        require_scope(caller, "blobs:write")
+        require_user(caller)
+        if len(req.blobs) > MAX_BATCH_BLOBS:
+            raise too_large(f"单次最多申请上传 {MAX_BATCH_BLOBS} 个文件", limit=MAX_BATCH_BLOBS)
+        for item in req.blobs:
+            if item.size > MAX_BLOB_BYTES:
+                raise too_large("文件超过大小限制", limit=MAX_BLOB_BYTES)
+        by_sha: dict[tuple[str, int], dict] = {}
+        results: list[dict] = []
+        for item in req.blobs:
+            key = (item.sha256, item.size)
+            if key not in by_sha:
+                by_sha[key] = self.create(caller, item)
+            results.append(dict(by_sha[key]))
+        return {"results": results}
 
     def register(self, caller: Caller, req: BlobRegisterRequest) -> dict:
         """登记调用方已经放在对象存储（S3）上的对象（同一个 bucket）：触达一次确认存在，不拷贝；服务自己的前缀不许登记。"""

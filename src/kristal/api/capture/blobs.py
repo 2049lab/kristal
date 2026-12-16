@@ -17,6 +17,10 @@ class BlobCreateRequest(Model):
     name: str | None = None
 
 
+class BlobsBatchCreateRequest(Model):
+    blobs: list[BlobCreateRequest] = Field(min_length=1)
+
+
 class BlobRegisterRequest(Model):
     key: str = Field(min_length=1, max_length=1024)
     mime_type: str = Field(min_length=1)
@@ -40,6 +44,10 @@ class BlobCreateResponse(Out):
     upload: UploadTarget | None = None
 
 
+class BlobsBatchCreateResponse(Out):
+    results: list[BlobCreateResponse]
+
+
 class BlobCompleteResponse(Out):
     blob_id: str
     status: str
@@ -56,6 +64,7 @@ class BlobGetResponse(BlobOut):
 
 class BlobService(Protocol):
     def create(self, caller: Caller, req: BlobCreateRequest) -> dict: ...
+    def create_batch(self, caller: Caller, req: BlobsBatchCreateRequest) -> dict: ...
     def complete(self, caller: Caller, blob_id: str) -> dict: ...
     def register(self, caller: Caller, req: BlobRegisterRequest) -> dict: ...
     def get(self, caller: Caller, blob_id: str, access: Access) -> dict: ...

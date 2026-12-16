@@ -111,17 +111,22 @@ class ItemAppService:
         owner = custom_prefix_owner(it.subtype)
         type_def = self.ctx.types.get(f"{it.kind}/{it.subtype}")
         if owner is not None:
+            if not owner:
+                raise DomainError(422, "schema_invalid", "subtype 写法不对", {"path": "$.subtype"})
             if owner != caller.app_id:
                 raise forbidden("只能写本 app 的自定义类型 x.<app_id>.*", path="$.subtype")
         elif type_def is None:
             raise DomainError(422, "schema_invalid", "标准 subtype 不在平台清单里", {"path": "$.subtype"})
         origin = it.source.origin if it.source else None
-        if origin:
+        if origin is not None:
+            if not valid_name(origin):
+                raise DomainError(422, "schema_invalid", "source.origin 写法不对", {"path": "$.source.origin"})
             o_owner = custom_prefix_owner(origin)
-            if (o_owner is None and self.ctx.origins.get(origin) is None) or (o_owner is not None and
-                                                                             o_owner != caller.app_id):
-                raise DomainError(422, "schema_invalid", "source.origin 不是标准名字，也不是本 app 的 x.<app_id>.*",
-                                  {"path": "$.source.origin"})
+            if o_owner is not None:
+                if not o_owner:
+                    raise DomainError(422, "schema_invalid", "source.origin 写法不对", {"path": "$.source.origin"})
+                if o_owner != caller.app_id:
+                    raise forbidden("只能写本 app 的自定义来源 x.<app_id>.*", path="$.source.origin")
         validate_payload(it.kind, it.payload, it.occurred_at)
         if type_def and type_def.get("schema"):
             validate_schema(it.payload, type_def["schema"])

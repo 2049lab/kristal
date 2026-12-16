@@ -79,12 +79,13 @@ def assemble(ctx: AppContext, memory_models=None) -> Services:
     """memory_models 为空（没接生产链路）时仍注册全部记忆类型：组合规则照常校验，读取返回空组。
     app 级路由在这里绑到每个记忆类型上（生产链路和读取用的是同一个注册表）。"""
     from .memory.routing import AppProfileRouting
-    models = memory_models or default_registries(None)[1]
+    default_profiles, default_models = default_registries(None)
+    models = memory_models or default_models
     ctx.routing = AppProfileRouting(ctx.profiles)
     models.bind_policy(ctx.routing)
     config = ConfigAppService(ctx, models)
     reader = MemoryReadService(ctx, models)
-    segments = SegmentAppService(ctx)
+    segments = SegmentAppService(ctx, default_profiles)
     context = ContextAppService(ctx, models, reader)
     life_timeline = LifeTimelineAppService(ctx, models, reader)
     social_graph = SocialGraphAppService(ctx, models, reader)

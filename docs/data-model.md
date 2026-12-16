@@ -152,7 +152,11 @@
 | `at` | `local_time` | 是 | 发送时间，决定这条消息在时间线上的位置和算用户的哪一天 |
 | `content` | [ContentBlock](#contentblock)`[]` | 是 | 正文，可以为空数组（如只有工具调用） |
 | `thinking` | `string` | 否 | 思考过程，来源有明文时才有 |
-| `tool_calls` | [ToolCall](#toolcall)`[]` | 否 | 这条消息里的工具调用 |
+| `tool_calls` | [ToolCall](#toolcall)`[]` | 否 | 这条消息里的工具调用（如内联在 `assistant` 消息上的调用与返回） |
+| `tool_call_id` | `string` | 否 | `role` 为 `tool` 时关联对应的 `ToolCall.id`（兼容 OpenAI / MCP / LangChain 等将工具输出拆成独立 `tool` 消息的格式） |
+| `is_error` | `boolean` | 否 | `role` 为 `tool` 时标记该次工具返回是否为错误 |
+| `model` | `string` | 否 | 生成这条消息的模型标识，如 `claude-sonnet-4` |
+| `usage` | `object` | 否 | 这条消息的 Token / 开销统计（如 `input_tokens`、`output_tokens`），按来源原样保存 |
 | `visibility` | `enum` | 否 | 这条消息的密级，取值同 Item，只能比 Item 更严；比 Item 宽时自动收紧到 Item 的密级 |
 
 **读取时服务额外返回：**
@@ -237,14 +241,19 @@ Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant]
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `media_type` | `enum` | 是 | `audio` / `video` / `image`，决定观察层用哪套清洗规则 |
-| `ref` | [FileRef](#fileref) | 是 | 文件在哪 |
-| `mime_type` | `string` | 否 | 如 `audio/mp4` |
+| `media_type` | `enum` | 是 | `audio` / `video` / `image` / `file`（`file` 用于未拆解正文的独立原始文件，如 PDF、表格、压缩包、二进制附件），决定校验与清洗规则 |
+| `ref` | [FileRef](#fileref) | 条件 | 单文件引用；与 `files` 二选一 |
+| `files` | `MediaFile[]` | 条件 | 多文件列表（单条最多 20 个 `【初值】`，如一组连拍图片或同一条记录的一组附件，共用同一个 `item_id`）；与 `ref` 二选一 |
+| `title` | `string` | 否 | 标题或展示文件名 |
+| `description` | `string` | 否 | 文件说明、图注或备注 |
+| `mime_type` | `string` | 否 | 如 `audio/mp4`、`video/mp4`、`application/pdf` |
 | `duration_ms` | `integer` | 否 | 时长，音频和视频 |
 | `width` | `integer` | 否 | 宽，图片和视频 |
 | `height` | `integer` | 否 | 高，图片和视频 |
 | `participants` | [Participant](#participant)`[]` | 否 | 参与的人，如会议录音。`transcript.segments` 的 `sender.id` 指向这里的 `id` |
-| `transcript` | [Transcript](#transcript) | 否 | 转写，由调用方提供（服务不做 ASR）；音频要带它才进入观察层 |
+| `transcript` | [Transcript](#transcript) | 否 | 转写，由调用方提供（服务不做 ASR）；`media/recording.*` 音频带它时进入观察层 |
+
+**MediaFile**（`files` 列表里的单文件项）：包含必填的 `ref`（[FileRef](#fileref)），以及可选的 `mime_type`、`name`、`description`、`width`、`height`、`duration_ms`。
 
 #### Participant
 

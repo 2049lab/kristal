@@ -586,3 +586,333 @@ def test_exact_roundtrip_fidelity_for_items_and_segments_with_multimodal(tmp_pat
         assert rec_seg["attachments"][0]["range_ms"] == [1000, 6000]
         ctx_segs = k.context("u_rt", memory_types=["life_timeline"], include_segments=True)["segments"]
         assert ctx_segs == [rec_seg]
+
+
+def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_error_library(tmp_path):
+    """库模式（SQLite）真实数据样例全链路验证：
+    1) 6 个新标准类型（media/{image,audio,video,file}、document/{web.clip,doc}）写入、item_id 定位与原样读取；
+    2) put_blobs 批量上传与单条 media 的 files 多文件列表（含 >20 上限拦截）；
+    3) 音视频同 external_id 覆盖上传保持 item_id / thread_id 不变且 version+1；
+    4) agent.session（含分离式 role=tool + tool_call_id、content=None、thinking、usage）无损往返；
+    5) 未登记标准 subtype（含 */general）报 42201；未预置合法小写 origin 放行且不写入 origins 表；
+    6) segments() 查询未配置切段规则的 kind/subtype 或 thread_id 返回 42203 segmenting_not_supported。
+    """
+    from kristal import KristalError
+
+    with Kristal(data_dir=tmp_path / "lib_univ", storage="sqlite", pipeline="local", app="desk-app",
+                 llm_provider="mock", pipeline_silence_seconds=1, pipeline_debounce_seconds=1) as k:
+        origins_before = {o["origin"] for o in k.origins()["origins"]}
+        assert {"gemini", "cursor", "obsidian", "ios"} <= origins_before
+        assert "raycast_ai" not in origins_before
+
+        # 1. 批量上传多模态二进制文件（含图片×2、音频、视频 v1、PDF 原始文件）
+        blobs = k.put_blobs([
+            {"data": b"\x89PNG-slide-1", "mime_type": "image/png", "name": "slide-1.png"},
+            {"data": b"\x89PNG-slide-2", "mime_type": "image/png", "name": "slide-2.png"},
+            {"data": b"ID3-voice-memo", "mime_type": "audio/mpeg", "name": "memo.mp3"},
+            {"data": b"\x00\x00\x00\x18ftypmp42-video-v1", "mime_type": "video/mp4", "name": "demo-v1.mp4"},
+            {"data": b"%PDF-1.7-architecture-spec", "mime_type": "application/pdf", "name": "spec.pdf"},
+        ], user_id="u_uni")
+        assert len(blobs) == 5 and all(b["status"] == "ready" for b in blobs)
+        b_img1, b_img2, b_aud, b_vid1, b_pdf = blobs
+
+        with pytest.raises(KristalError) as exc_many_blobs:
+            k.put_blobs([{"data": b"x", "mime_type": "text/plain"} for _ in range(21)], user_id="u_uni")
+        assert exc_many_blobs.value.numeric == 41301
+
+        # 2. 写入全部新基础通用类型 + 免预注册 custom/x.desk-app.reading_card（使用未预置的合法小写 origin: raycast_ai / logseq）
+        batch_items = [
+            {
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "image",
+                "external_id": "album-whiteboard", "occurred_at": "2026-12-18T10:00:00+08:00",
+                "source": {"origin": "ios", "device_id": "iphone-16"},
+                "payload": {
+                    "media_type": "image",
+                    "title": "白板推演组图",
+                    "description": "存储切面草图共两张",
+                    "files": [
+                        {"ref": {"blob_id": b_img1["blob_id"]}, "mime_type": "image/png", "name": "slide-1.png",
+                         "width": 1920, "height": 1080},
+                        {"ref": {"blob_id": b_img2["blob_id"]}, "mime_type": "image/png", "name": "slide-2.png",
+                         "width": 1920, "height": 1080},
+                    ],
+                },
+            },
+            {
+                # 通用 media/audio：即使带了 transcript，也不应进入 media/recording.* 切段规则包
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
+                "external_id": "voice-memo-01", "occurred_at": "2026-12-18T10:15:00+08:00",
+                "payload": {
+                    "media_type": "audio", "ref": {"blob_id": b_aud["blob_id"]}, "duration_ms": 8000,
+                    "title": "灵感备忘",
+                    "transcript": {"text": "回头把接口压测补一下", "segments": [{"time_ms": [0, 8000], "role": "user", "text": "回头把接口压测补一下"}]},
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "video",
+                "external_id": "vid-walkthrough", "occurred_at": "2026-12-18T10:30:00+08:00",
+                "payload": {
+                    "media_type": "video", "ref": {"blob_id": b_vid1["blob_id"]}, "duration_ms": 30000,
+                    "title": "功能演示 v1", "width": 1280, "height": 720,
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "file",
+                "external_id": "raw-spec-pdf", "occurred_at": "2026-12-18T10:45:00+08:00",
+                "payload": {
+                    "media_type": "file", "ref": {"blob_id": b_pdf["blob_id"]},
+                    "mime_type": "application/pdf", "title": "spec.pdf", "description": "架构评审原件",
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "web.clip",
+                "external_id": "clip-sqlite-wal", "occurred_at": "2026-12-18T11:00:00+08:00",
+                "source": {"origin": "safari"},
+                "metadata": {"css_selector": "main > article"},
+                "payload": {
+                    "title": "SQLite WAL 调优摘录", "url": "https://example.com/wal",
+                    "content": [
+                        {"type": "text", "format": "markdown", "text": "> `synchronous=NORMAL` 在 WAL 下兼顾安全与吞吐。"},
+                        {"type": "image", "ref": {"blob_id": b_img1["blob_id"]}, "mime_type": "image/png"},
+                    ],
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "doc",
+                "external_id": "doc-handbook", "occurred_at": "2026-12-18T11:20:00+08:00",
+                "source": {"origin": "logseq"},
+                "payload": {
+                    "title": "接入规范手册",
+                    "content": [{"type": "text", "format": "markdown", "text": "# 第一章\n统一上下文模型说明。"}],
+                    "attachments": [{"type": "file", "ref": {"blob_id": b_pdf["blob_id"]}, "name": "spec.pdf"}],
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "custom", "kind_version": "1", "subtype": "x.desk-app.reading_card",
+                "external_id": "card-ddia", "occurred_at": "2026-12-18T11:40:00+08:00",
+                "payload": {"book": "DDIA", "chapter": 3, "progress": 0.65},
+            },
+        ]
+        write_res = k.add(items=batch_items, user_id="u_uni")
+        assert all(r["status"] == "accepted" and r["item_id"].startswith("itm_") for r in write_res)
+        id_by_ext = {r["external_id"]: r["item_id"] for r in write_res}
+
+        # 3. 快捷写入完整 Agent 会话（含未预置 origin="raycast_ai"、content=None 纯工具轮、分离式 role="tool" + tool_call_id）
+        [agent_res] = k.add(
+            messages=[
+                {"id": "u1", "role": "user", "at": "2026-12-18T12:00:00+08:00", "content": "查一下缓存配置"},
+                {
+                    "id": "a1", "role": "assistant", "at": "2026-12-18T12:00:03+08:00",
+                    "content": None, "thinking": "先读取 config.toml",
+                    "tool_calls": [{"id": "tc_1", "name": "read_file", "input": {"path": "config.toml"}, "status": "ok"}],
+                    "model": "claude-sonnet-4", "usage": {"input_tokens": 320, "output_tokens": 45},
+                },
+                {
+                    "id": "t1", "role": "tool", "tool_call_id": "tc_1", "is_error": False,
+                    "at": "2026-12-18T12:00:04+08:00", "content": "ttl_seconds = 300",
+                },
+                {
+                    "id": "a2", "role": "assistant", "at": "2026-12-18T12:00:08+08:00",
+                    "content": "当前缓存 TTL 为 300 秒。",
+                },
+            ],
+            user_id="u_uni",
+            subtype="agent.session",
+            external_id="sess-raycast-1",
+            title="检查缓存 TTL",
+            context_info={"cwd": "/workspace/demo", "git_branch": "main"},
+            source={"origin": "raycast_ai", "device_id": "mac-studio"},
+            metadata={"tag": "debug"},
+        )
+        assert agent_res["status"] == "accepted"
+
+        assert k.flush(timeout=30)
+
+        # 4. 校验所有新增类型均保持 segmenting == "skipped"，仅 agent.session 进入了 Segment
+        for ext in ("album-whiteboard", "voice-memo-01", "vid-walkthrough", "raw-spec-pdf", "clip-sqlite-wal",
+                    "doc-handbook", "card-ddia"):
+            got_item = k.item("u_uni", id_by_ext[ext])["item"]
+            assert got_item["processing"]["segmenting"] == "skipped", ext
+
+        album_item = k.item("u_uni", id_by_ext["album-whiteboard"])["item"]
+        assert [f["ref"]["blob_id"] for f in album_item["payload"]["files"]] == [b_img1["blob_id"], b_img2["blob_id"]]
+        assert k.read_blob("u_uni", b_pdf["blob_id"]) == b"%PDF-1.7-architecture-spec"
+
+        agent_item = k.item("u_uni", agent_res["item_id"])["item"]
+        assert agent_item["payload"]["title"] == "检查缓存 TTL"
+        assert agent_item["payload"]["context_info"] == {"cwd": "/workspace/demo", "git_branch": "main"}
+        assert agent_item["payload"]["messages"][1]["thinking"] == "先读取 config.toml"
+        assert agent_item["payload"]["messages"][1]["content"] == []
+        assert agent_item["payload"]["messages"][1]["usage"] == {"input_tokens": 320, "output_tokens": 45}
+        assert agent_item["payload"]["messages"][2]["tool_call_id"] == "tc_1"
+        assert agent_item["payload"]["messages"][2]["is_error"] is False
+        assert len(k.segments("u_uni", subtypes=["agent.session"])["segments"]) == 1
+
+        # 5. 视频同 external_id 覆盖上传（不传 thread_id 自动沿用原 thread_id，item_id 不变，version 升为 2）
+        b_vid2 = k.put_blob(b"\x00\x00\x00\x18ftypmp42-video-v2-hd", user_id="u_uni", mime_type="video/mp4",
+                            name="demo-v2.mp4")
+        [upd_vid] = k.add(items=[{
+            "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "video",
+            "external_id": "vid-walkthrough", "occurred_at": "2026-12-18T10:35:00+08:00",
+            "payload": {
+                "media_type": "video", "ref": {"blob_id": b_vid2["blob_id"]}, "duration_ms": 42000,
+                "title": "功能演示 v2（高清重录）", "width": 1920, "height": 1080,
+            },
+        }], user_id="u_uni")
+        assert upd_vid["status"] == "updated"
+        assert upd_vid["item_id"] == id_by_ext["vid-walkthrough"]
+        assert upd_vid["version"] == 2
+        vid_now = k.item("u_uni", upd_vid["item_id"])["item"]
+        assert vid_now["thread_id"] == "vid-walkthrough"
+        assert vid_now["payload"]["ref"]["blob_id"] == b_vid2["blob_id"]
+        assert k.read_blob("u_uni", vid_now["payload"]["ref"]["blob_id"]) == b"\x00\x00\x00\x18ftypmp42-video-v2-hd"
+
+        # 6. 校验未注册标准 subtype（包括已剔除的 */general）、超限 files、非法 origin 的精准报错，且未知合法 origin 不污染 origins 表
+        assert {o["origin"] for o in k.origins()["origins"]} == origins_before
+        assert [x["external_id"] for x in k.items("u_uni", origins=["raycast_ai"])["items"]] == ["sess-raycast-1"]
+        assert [x["external_id"] for x in k.items("u_uni", origins=["logseq"])["items"]] == ["doc-handbook"]
+
+        rejects = k.add(items=[
+            {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "general",
+             "external_id": "bad-gen-1", "occurred_at": "2026-12-18T13:00:00+08:00",
+             "payload": {"media_type": "file", "ref": {"blob_id": b_pdf["blob_id"]}}},
+            {"schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "general",
+             "external_id": "bad-gen-2", "occurred_at": "2026-12-18T13:00:00+08:00",
+             "payload": {"content": [{"type": "text", "text": "x"}]}},
+            {"schema_version": "1.0", "kind": "custom", "kind_version": "1", "subtype": "general",
+             "external_id": "bad-gen-3", "occurred_at": "2026-12-18T13:00:00+08:00",
+             "payload": {"a": 1}},
+            {"schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+             "external_id": "bad-origin-upper", "occurred_at": "2026-12-18T13:00:00+08:00",
+             "source": {"origin": "GeminiPro"},
+             "payload": {"content": [{"type": "text", "text": "x"}]}},
+            {"schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+             "external_id": "bad-origin-other-app", "occurred_at": "2026-12-18T13:00:00+08:00",
+             "source": {"origin": "x.other-app.tool"},
+             "payload": {"content": [{"type": "text", "text": "x"}]}},
+            {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "image",
+             "external_id": "bad-too-many-files", "occurred_at": "2026-12-18T13:00:00+08:00",
+             "payload": {"media_type": "image", "files": [{"ref": {"blob_id": b_img1["blob_id"]}} for _ in range(21)]}},
+        ], user_id="u_uni")
+        assert [r["error"]["code"] for r in rejects] == [42201, 42201, 42201, 42201, 40301, 41301]
+
+        # 7. Segment 层查询未配置切段规则的 kind/subtype 或未切段原文的 thread_id → 42203 segmenting_not_supported
+        for bad_kw, expected_unsup in (
+            ({"kinds": ["document"]}, ["document/*"]),
+            ({"kinds": ["event"]}, ["event/*"]),
+            ({"kinds": ["custom"]}, ["custom/*"]),
+            ({"subtypes": ["video"]}, ["video"]),
+            ({"subtypes": ["file"]}, ["file"]),
+            ({"subtypes": ["audio"]}, ["audio"]),
+            ({"subtypes": ["web.clip"]}, ["web.clip"]),
+            ({"subtypes": ["doc"]}, ["doc"]),
+            ({"subtypes": ["support.ticket"]}, ["support.ticket"]),
+            ({"kinds": ["media"], "subtypes": ["recording.meeting", "video"]}, ["media/video"]),
+            ({"thread_ids": ["vid-walkthrough"]}, ["media/video"]),
+        ):
+            with pytest.raises(KristalError) as exc_seg:
+                k.segments("u_uni", **bad_kw)
+            assert exc_seg.value.http_status == 422
+            assert exc_seg.value.code == "segmenting_not_supported"
+            assert exc_seg.value.numeric == 42203
+            assert exc_seg.value.details["unsupported"] == expected_unsup
+            assert "media/recording.*" in exc_seg.value.details["supported_scopes"]
+
+
+def test_http_server_strict_blobs_batch_foundational_types_and_segment_guard(tmp_path):
+    """HTTP Server（strict 签名鉴权 + KristalClient）端到端验证：
+    POST /v1/blobs:batch、多文件 media、web.clip / doc、未预置 origin 不写库、以及 POST /v1/segments:list 返回 42203。
+    """
+    from kristal import KristalError
+
+    s = Settings(
+        _env_file=None,
+        storage="sqlite",
+        pipeline="local",
+        data_dir=tmp_path / "srv_univ",
+        log_dir=tmp_path / "srv_univ_logs",
+        auth_mode="strict",
+        admin_token="adm-univ",
+        mock_data_dir=None,
+        llm_provider="mock",
+        pipeline_silence_seconds=1,
+        pipeline_debounce_seconds=1,
+    )
+    with TestClient(create_app(s)) as tc:
+        reg = tc.post("/admin/v1/apps", headers={"X-Admin-Token": "adm-univ"}, json={
+            "app_id": "clipper-web", "name": "Web Clipper", "owner": "team",
+            "account_domain": "prod", "trust": "first_party", "read_scopes": ["*/*"],
+        }).json()["data"]
+        kc = KristalClient("http://testserver", reg["ak"], reg["sk"], client=tc)
+
+        type_keys = {f"{t['kind']}/{t['subtype']}" for t in kc.types()["types"]}
+        assert {"media/image", "media/audio", "media/video", "media/file",
+                "document/web.clip", "document/doc", "document/note"} <= type_keys
+        assert not ({"media/general", "document/general", "conversation/general",
+                     "event/general", "custom/general"} & type_keys)
+
+        origins_before = [o["origin"] for o in kc.origins()["origins"]]
+        assert "arc_browser" not in origins_before
+
+        # 走 HTTP POST /v1/blobs:batch 批量上传 3 个文件（其中第 3 个与第 1 个内容相同，触发秒传去重）
+        uploaded = kc.put_blobs([
+            {"data": b"\x89PNG-clip-hero", "mime_type": "image/png", "name": "hero.png"},
+            {"data": b"PK\x03\x04-archive-bundle", "mime_type": "application/zip", "name": "bundle.zip"},
+            {"data": b"\x89PNG-clip-hero", "mime_type": "image/png", "name": "hero-copy.png"},
+        ], user_id="u_web")
+        assert len(uploaded) == 3
+        assert uploaded[0]["blob_id"] == uploaded[2]["blob_id"]
+
+        res = kc.add(items=[
+            {
+                "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "web.clip",
+                "external_id": "clip-01", "occurred_at": "2026-12-19T09:00:00+08:00",
+                "source": {"origin": "arc_browser"},
+                "payload": {
+                    "title": "Context Engineering 实践",
+                    "url": "https://example.org/context-eng",
+                    "content": [
+                        {"type": "text", "format": "markdown", "text": "核心原则：原始层保真，观察层成段。"},
+                        {"type": "image", "ref": {"blob_id": uploaded[0]["blob_id"]}, "mime_type": "image/png"},
+                    ],
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "file",
+                "external_id": "zip-01", "occurred_at": "2026-12-19T09:05:00+08:00",
+                "source": {"origin": "arc_browser"},
+                "payload": {
+                    "media_type": "file", "ref": {"blob_id": uploaded[1]["blob_id"]},
+                    "mime_type": "application/zip", "title": "bundle.zip",
+                },
+            },
+        ], user_id="u_web")
+        assert [r["status"] for r in res] == ["accepted", "accepted"]
+
+        # 通过返回的 item_id 定位原始 Item 并下载原始二进制文件
+        zip_item = kc.item("u_web", res[1]["item_id"])["item"]
+        assert zip_item["subtype"] == "file" and zip_item["payload"]["media_type"] == "file"
+        assert kc.read_blob("u_web", zip_item["payload"]["ref"]["blob_id"]) == b"PK\x03\x04-archive-bundle"
+
+        # 未预置 origin 查询正常，且远端 /v1/origins 清单未被写入新记录
+        assert [o["origin"] for o in kc.origins()["origins"]] == origins_before
+        listed = kc.items("u_web", origins=["arc_browser"])
+        assert listed["total"] == 2
+
+        # HTTP POST /v1/segments:list 查询未切段类型返回 HTTP 422 / code 42203
+        with pytest.raises(KristalError) as exc_http_seg:
+            kc.segments("u_web", kinds=["media"], subtypes=["file"])
+        assert exc_http_seg.value.http_status == 422
+        assert exc_http_seg.value.numeric == 42203
+        assert exc_http_seg.value.code == "segmenting_not_supported"
+        assert exc_http_seg.value.details["unsupported"] == ["media/file"]
+
+        tok = kc._call("POST", "/v1/tokens", "u_web", {"scopes": ["segments:read"]})["token"]
+        raw_resp = tc.post("/v1/segments:list", headers={"Authorization": f"Bearer {tok}"},
+                           json={"subtypes": ["web.clip"]})
+        assert raw_resp.status_code == 422
+        body = raw_resp.json()
+        assert body["code"] == 42203
+        assert body["data"]["error"] == "segmenting_not_supported"
+        assert body["data"]["details"]["unsupported"] == ["web.clip"]
+

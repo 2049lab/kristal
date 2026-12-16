@@ -94,10 +94,10 @@ Blob ◀── Item ──▶ Segment / Observation ──▶ Memory ──▶ C
 - **全局共用**：结构一致的要求只针对完整的 subtype。同一 `kind/subtype`（如 `event/health.heart_rate`）的 payload 结构要相同，否则无法统一清洗和聚合；前缀相同、完整名称不同的（如 `health.heart_rate` 和 `health.workout`）结构可以不同。
 - **前缀的作用**：只用于 `read_scopes`、权限设置时一次选中一组数据，不要求结构一致。数值聚合按完整 subtype 进行。
 - **和 `source.origin` 的区别**：subtype 说明数据是什么，origin 说明来自哪里。不同手表的心率都是 `health.heart_rate`，origin 分别是 `apple_watch`、`garmin`。
-- **父级名字只用于分组**：如 `health` 只用来写 `health.*` 这样的前缀，数据的 subtype 要用具体的子类型（如 `health.heart_rate`），不能直接写成 `health`。
+- **单层名与分层前缀**：没有子分类的基础类型直接使用单层名字（如 `document` 的 `note`、`doc`、`paper`，`media` 的 `image`、`audio`、`video`、`file`、`photo`）；有子分类的家族使用两级点号名字（如 `health.heart_rate`、`recording.meeting`、`web.clip`），其父级名字（如 `health`、`recording`、`web`）只用来写 `health.*` 这样的范围前缀，数据的 subtype 不能直接写成父级名字。
 - **两类名字**：
-  - **标准 subtype**（不带前缀，如 `health.sleep`）：由平台定义名字和 payload 结构，组内对齐好的常用数据都用它。写入不在平台清单里的标准名字会被拒绝；名字在清单里时，payload 按平台定义的结构校验。
-  - **自定义 subtype**（`x.<app_id>.<名字>`）：调用方自己起名、自己定结构，走 kind 的默认逻辑。`<app_id>` 必须是写入方自己，不能写别的 app 的自定义类型。被多个产品用到时，可以升级成标准 subtype。
+  - **标准 subtype**（不带 `x.` 前缀，如 `health.sleep`、`web.clip`、`video`）：由平台定义名字和 payload 结构，组内对齐好的通用与常用数据都用它。**写入不在平台清单里的标准名字会被拒绝（`422 schema_invalid`）**；名字在清单里时，payload 按平台定义的结构校验。
+  - **自定义 subtype**（`x.<app_id>.<名字>`）：调用方自己起名、自己定结构，免预注册即可写入，走 kind 的默认逻辑。`<app_id>` 必须是写入方自己，不能写别的 app 的自定义类型。被多个产品用到时，可以升级成标准 subtype。
 - **处理逻辑**：每份数据经过“判定密级 → 分段清洗 → 构建记忆”，清洗规则先找这个 subtype 的专属逻辑，再找前缀的，最后用 kind 的默认逻辑；专属逻辑内部还可以按 `source.origin` 细分。处理逻辑由平台在服务里实现，调用方通过 `context` 和类型注册影响处理效果。
 - **`event` 的聚合**：同一写入方、同一 subtype 的 event 默认归成一条素材线（§6.2），按用户时区的自然日切段，专属逻辑可以改窗口（如睡眠按一晚）。
   - 聚合和 `external_id` 无关：一天 200 次心率测量就是 200 条 Item，各有各的 `external_id`；`external_id` 只管同一条数据重复写入时怎么处理（见上方 kind 表）。
@@ -108,9 +108,9 @@ Blob ◀── Item ──▶ Segment / Observation ──▶ Memory ──▶ C
 | kind | subtype |
 |---|---|
 | conversation | `agent.session`、`chat.im`、`support.ticket`、`transcript.meeting`、`transcript.call`、`transcript.ambient` |
-| document | `web.article`、`web.video_page`、`web.chat`、`paper`、`note` |
-| media | `recording.meeting`、`recording.call`、`recording.ambient`、`screen.screenshot`、`screen.video`、`photo` |
-| event | `health.heart_rate`、`health.blood_pressure`、`health.workout`、`app.usage`、`location.visit` |
+| document | `note`、`doc`、`web.article`、`web.clip`、`web.video_page`、`web.chat`、`paper` |
+| media | `image`、`audio`、`video`、`file`、`photo`、`recording.meeting`、`recording.call`、`recording.ambient`、`screen.screenshot`、`screen.video` |
+| event | `health.heart_rate`、`health.blood_pressure`、`health.workout`、`health.sleep`、`app.usage`、`location.visit` |
 
 ### custom：业务自定义结构，用来构建记忆
 
@@ -129,7 +129,7 @@ Blob ◀── Item ──▶ Segment / Observation ──▶ Memory ──▶ C
 
 `source` 有两个可选字段：`origin` 是产生数据的系统或设备类型，`device_id` 是具体哪一台设备。它和 app、subtype 分工不同：app 是谁写进来的（从认证信息来），subtype 是这是什么数据，source 是数据最初产生在哪。一个 app 汇总了多种来源时（如同时上报 Agent 会话和 Mac 系统数据），应该填 `origin`。
 
-- **`origin` 的命名规则和 subtype 一致**：标准名字由平台维护（如 `claude_code`、`codex`、`chrome`、`macos`、`apple_watch`、`garmin`、`glasses`），不在清单里的不带前缀名字会被拒绝；自定义加前缀 `x.<app_id>.<名字>`。这样不同调用方对同一个来源的叫法一致。
+- **`origin` 的命名规范与推荐清单**：只允许小写字母、数字、下划线、连字符与点号（`[a-z0-9._-]+`）。平台在 `GET /v1/origins` 中维护常用标准来源清单及规范显示名（如 `claude_code`、`codex`、`cursor`、`gemini`、`chrome`、`obsidian`、`macos`、`ios`、`apple_watch`、`garmin`、`glasses` 等），供各调用方对齐命名；业务专属来源也可用 `x.<app_id>.<名字>`（禁止冒用其他 app 的 `x.<other_app>.*`）。**写入不在推荐清单里的合法小写名字（如新接入的第三方工具名）不会报错，也不会自动写进平台的标准 `origins` 清单**。
 - **`device_id`** 由调用方生成，同一台设备保持不变；不要直接用硬件序列号等原始标识，要先做哈希。服务不校验它的真假。
 - **用途**：交给 LLM 帮助理解（同样是对话，来自 Claude Code 就是编程场景）；处理逻辑可以按 `origin` 细分；聚合时需要可以按来源或设备分开算；溯源时展示；按条件删除。**不用于权限判断。**
 
