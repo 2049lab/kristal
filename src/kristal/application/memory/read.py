@@ -289,8 +289,10 @@ class MemoryReadService:
                 out.append({"person_id": code, "confirmed": False})
                 continue
             m = {"person_id": p.person_id, "confirmed": p.confirmed}
-            if p.confirmed and p.name:
-                m["name"] = "我" if p.person_type == "user" else p.name
+            if p.person_type == "user":
+                m["name"] = "我"
+            elif p.confirmed and p.name:
+                m["name"] = p.name
             out.append(m)
         return out
 
@@ -359,6 +361,7 @@ class MemoryReadService:
                 continue
             out.append({
                 "segment_id": s.segment_id, "observation_id": s.observation_id, "owner_app_id": s.owner_app_id,
+                "owner_app_name": self.ctx.app_name(s.owner_app_id),
                 "kind": s.kind, "subtype": s.subtype, "time_range": [timeutil.iso(s.start_at), timeutil.iso(s.end_at)],
                 "utc_offset": s.utc_offset, "entries": [self._entry(e, render_fn) for e in s.entries],
                 "text": render_fn(s.text), "data": s.data, "title": render_fn(s.title),

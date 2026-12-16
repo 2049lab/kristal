@@ -358,8 +358,10 @@ class SegmentAppService:
                 out.append({"person_id": code, "confirmed": False})
                 continue
             m: dict[str, Any] = {"person_id": p.person_id, "confirmed": p.confirmed}
-            if p.confirmed and p.name:
-                m["name"] = "我" if p.person_type == "user" else p.name
+            if p.person_type == "user":
+                m["name"] = "我"
+            elif p.confirmed and p.name:
+                m["name"] = p.name
             out.append(m)
         return out
 
