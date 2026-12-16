@@ -11,6 +11,8 @@ from ..models import Kind
 
 ROLES = {"user", "participant", "assistant", "system", "tool"}
 BLOCK_TYPES = {"text", "image", "audio", "video", "file", "json"}
+MEDIA_TYPES = ("audio", "video", "image", "file")
+MAX_MEDIA_FILES = 20
 MAX_ATTRIBUTES_BYTES = 4 * 1024
 MAX_CONTEXT_BYTES = 8 * 1024
 MAX_ITEM_BYTES = 2 * 1024 * 1024
@@ -79,9 +81,24 @@ def validate_payload(kind: str, payload: dict[str, Any], occurred_at: str | None
         if "attachments" in payload:
             _blocks(payload["attachments"], "$.payload.attachments")
     elif kind == Kind.MEDIA:
-        if payload.get("media_type") not in ("audio", "video", "image"):
+        if payload.get("media_type") not in MEDIA_TYPES:
             raise schema_invalid("media_type 取值不对", "$.payload.media_type")
-        if not isinstance(payload.get("ref"), dict):
+        has_ref = "ref" in payload and payload.get("ref") is not None
+        has_files = "files" in payload and payload.get("files") is not None
+        if has_ref and has_files:
+            raise schema_invalid("media 的 ref 与 files 二选一", "$.payload.files")
+        if has_files:
+            files = payload["files"]
+            if not isinstance(files, list) or not files:
+                raise schema_invalid("media.files 必须是非空数组", "$.payload.files")
+            if len(files) > MAX_MEDIA_FILES:
+                raise too_large(f"单条 media 最多包含 {MAX_MEDIA_FILES} 个文件", limit=MAX_MEDIA_FILES)
+            for i, f in enumerate(files):
+                if not isinstance(f, dict) or not isinstance(f.get("ref"), dict) or not (
+                    isinstance(f["ref"].get("blob_id"), str) or isinstance(f["ref"].get("url"), str)
+                ):
+                    raise schema_invalid("media.files 每项必须有含 blob_id 或 url 的 ref", f"$.payload.files[{i}].ref")
+        elif not isinstance(payload.get("ref"), dict):
             raise schema_invalid("media 必须有 ref", "$.payload.ref")
         participants = {p.get("id") for p in payload.get("participants", []) if isinstance(p, dict)}
         for i, pt in enumerate(payload.get("participants", []) or []):

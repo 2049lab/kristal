@@ -131,27 +131,36 @@ class Kristal:
     # ---------------- 写入 ----------------
 
     def add(self, messages: Iterable[Mapping[str, Any]] | None = None, *, user_id: str,
-            items: Iterable[Mapping[str, Any]] | None = None, external_id: str | None = None,
-            thread_id: str | None = None, subtype: str = "transcript.ambient", visibility: str | None = None,
+            items: Iterable[Mapping[str, Any]] | None = None, defaults: Mapping[str, Any] | None = None,
+            external_id: str | None = None, thread_id: str | None = None, subtype: str = "transcript.ambient",
+            visibility: str | None = None, title: str | None = None, context_info: Mapping[str, Any] | None = None,
+            source: Mapping[str, Any] | None = None, metadata: Mapping[str, Any] | None = None,
             _app: str | None = None) -> list[dict[str, Any]]:
         """写入一段对话（messages）或协议格式的原文（items，见 docs/data-model.md Item），返回每条的写入结果。
 
-        messages 的每一条：{"role": "user" | 其他, "content": 文字, "at": 发生时间（可选，带时区偏移）, "name": 说话人（可选）}；
+        messages 的每一条：{"role": "user" | 其他, "content": 文字或内容块列表, "at": 发生时间（可选，带时区偏移）, "name": 说话人（可选）}；
         role 是 user 的是用户本人说的。subtype 选素材类型：transcript.*（默认 transcript.ambient，录音转写）、
-        chat.im（即时聊天）、agent.session（和 AI 助手的会话）；聊天和助手会话里 role 为 assistant / system / tool 的
-        原样保留（助手归到这个 app 的 agent 人物），其余都算别人。同一个 external_id 再写一次是续写 / 覆盖。"""
+        chat.im（即时聊天）、agent.session（和 AI 助手的会话，无损保留 thinking / tool_calls / tool_call_id / model / usage）；
+        聊天和助手会话里 role 为 assistant / system / tool 的原样保留（助手归到这个 app 的 agent 人物），其余都算别人。
+        同一个 external_id 再写一次是续写 / 覆盖。"""
         from kristal.api.capture.items import ItemsBatchRequest
         batch = [dict(x) for x in items or []]
         if messages is not None:
-            batch.append(self._conversation(list(messages), external_id, thread_id, subtype, visibility))
+            batch.append(self._conversation(list(messages), external_id, thread_id, subtype, visibility,
+                                            title=title, context_info=context_info, source=source, metadata=metadata))
         if not batch:
             raise ValueError("messages 和 items 至少给一个")
-        out = self.services.items.write_batch(self._caller(user_id, _app), _req(ItemsBatchRequest, items=batch))
+        req_kw: dict[str, Any] = {"items": batch}
+        if defaults is not None:
+            req_kw["defaults"] = dict(defaults)
+        out = self.services.items.write_batch(self._caller(user_id, _app), _req(ItemsBatchRequest, **req_kw))
         return out["results"]
 
     @staticmethod
     def _conversation(messages: list[Mapping[str, Any]], external_id: str | None, thread_id: str | None,
-                      subtype: str, visibility: str | None) -> dict[str, Any]:
+                      subtype: str, visibility: str | None, *, title: str | None = None,
+                      context_info: Mapping[str, Any] | None = None, source: Mapping[str, Any] | None = None,
+                      metadata: Mapping[str, Any] | None = None) -> dict[str, Any]:
         if not messages:
             raise ValueError("messages 不能为空")
         now = _now_local()
@@ -160,26 +169,45 @@ class Kristal:
         for i, m in enumerate(messages):
             role = m.get("role")
             role = role if role == "user" or role in keep else "participant"
-            raw_content = m["content"]
-            content = [dict(b) for b in raw_content] if isinstance(raw_content, list) else [
-                {"type": "text", "text": str(raw_content)}]
+            raw_content = m.get("content")
+            if raw_content is None:
+                content: list[dict[str, Any]] = []
+            elif isinstance(raw_content, list):
+                content = [dict(b) for b in raw_content]
+            else:
+                content = [{"type": "text", "text": str(raw_content)}]
             msg: dict[str, Any] = {"id": str(m.get("id") or f"m{i}"), "role": role, "at": m.get("at") or now,
                                    "content": content}
-            if role in ("user", "participant"):
+            for opt_key in ("message_type", "thinking", "tool_calls", "tool_call_id", "is_error", "model", "usage",
+                            "visibility"):
+                if m.get(opt_key) is not None:
+                    msg[opt_key] = m[opt_key]
+            if isinstance(m.get("sender"), Mapping):
+                msg["sender"] = dict(m["sender"])
+            elif role in ("user", "participant"):
                 sender: dict[str, Any] = {"id": "user" if role == "user" else str(m.get("name") or m.get("role") or "other")}
                 if m.get("name"):
                     sender["name"] = str(m["name"])
-                if m.get("person_id"):
+                if m.get("person_id") is not None or "person_id" in m:
                     sender["person_id"] = m["person_id"]
                 msg["sender"] = sender
             msgs.append(msg)
+        payload: dict[str, Any] = {"messages": msgs}
+        if title is not None:
+            payload["title"] = title
+        if context_info is not None:
+            payload["context_info"] = dict(context_info)
         item: dict[str, Any] = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": subtype,
                                 "external_id": external_id or f"conv-{uuid.uuid4().hex[:12]}",
-                                "occurred_at": msgs[0]["at"], "payload": {"messages": msgs}}
+                                "occurred_at": msgs[0]["at"], "payload": payload}
         if thread_id:
             item["thread_id"] = thread_id
         if visibility:
             item["visibility"] = visibility
+        if source is not None:
+            item["source"] = dict(source)
+        if metadata is not None:
+            item["metadata"] = dict(metadata)
         return item
 
     def flush(self, timeout: float = 600, *, full: bool = False, horizon: float = 120) -> bool:
@@ -313,6 +341,24 @@ class Kristal:
             stream_chunks = iter(lambda: data.read(_BLOB_CHUNK), b"")
             return self.services.blobs.put_direct(caller, stream_chunks, mime_type=mime_type, name=name)
         raise TypeError("data 必须是 bytes、文件路径（str / Path）或二进制可读流")
+
+    def put_blobs(self, files: Sequence[Mapping[str, Any]], *, user_id: str,
+                  _app: str | None = None) -> list[dict[str, Any]]:
+        """批量流式上传多个多模态文件（单次最多 20 个）。每项包含 data、mime_type 及可选 name。"""
+        from kristal.application.capture.blobs import MAX_BATCH_BLOBS
+        from kristal.domain.errors import invalid_request, too_large
+        if not files:
+            raise invalid_request("files 不能为空")
+        if len(files) > MAX_BATCH_BLOBS:
+            raise too_large(f"单次最多上传 {MAX_BATCH_BLOBS} 个文件", limit=MAX_BATCH_BLOBS)
+        for i, entry in enumerate(files):
+            if "data" not in entry or "mime_type" not in entry:
+                raise invalid_request(f"files[{i}] 必须包含 data 和 mime_type")
+        return [
+            self.put_blob(entry["data"], user_id=user_id, mime_type=entry["mime_type"], name=entry.get("name"),
+                          _app=_app)
+            for entry in files
+        ]
 
     def blob(self, user_id: str, blob_id: str, *, purpose: str | None = None,
              _app: str | None = None) -> dict[str, Any]:
@@ -464,6 +510,9 @@ class _AppView:
 
     def put_blob(self, *a: Any, **kw: Any) -> dict[str, Any]:
         return self._k.put_blob(*a, _app=self.app_id, **kw)
+
+    def put_blobs(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return self._k.put_blobs(*a, _app=self.app_id, **kw)
 
     def blob(self, *a: Any, **kw: Any) -> dict[str, Any]:
         return self._k.blob(*a, _app=self.app_id, **kw)

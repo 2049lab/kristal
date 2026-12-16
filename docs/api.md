@@ -20,6 +20,7 @@
 |---|---|---|---|---|
 | 令牌 | [`POST /v1/tokens`](#post-v1tokens) | 换短期令牌 | AK/SK | 必带 |
 | 文件 | [`POST /v1/blobs`](#post-v1blobs) | 申请上传 | 令牌或 AK/SK（`blobs:write`） | 必带 |
+| | [`POST /v1/blobs:batch`](#post-v1blobsbatch) | 批量申请上传 | 令牌或 AK/SK（`blobs:write`） | 必带 |
 | | [`POST /v1/blobs/{blob_id}:complete`](#post-v1blobsblob_idcomplete) | 通知上传完成 | 令牌或 AK/SK（`blobs:write`） | 必带 |
 | | [`POST /v1/blobs:register`](#post-v1blobsregister) | 登记已在对象存储上的对象（不上传） | 令牌或 AK/SK（`blobs:write`） | 必带 |
 | | [`GET /v1/blobs/{blob_id}`](#get-v1blobsblob_id) | 文件信息和下载地址 | 令牌或 AK/SK（`blobs:read`） | 必带 |
@@ -497,6 +498,7 @@ signature = hex(hmac_sha256(SK, canonical))
 | `41301` | 413 | `payload_too_large` | 超过大小或数量限制 |
 | `42201` | 422 | `schema_invalid` | 不符合协议，`details.path` 指明位置 |
 | `42202` | 422 | `out_of_read_scopes` | 被授权的 app 没有读取这类数据的资格 |
+| `42203` | 422 | `segmenting_not_supported` | 查询的 `kind/subtype` 未配置观察层清洗切段规则（仅保存在 Item 层），`details` 返回 `unsupported` 与 `supported_scopes` |
 | `42901` | 429 | `rate_limited` | 限流（如同一用户写入太多，[concepts §6.9](concepts.md#69-什么时候生成)），按 `Retry-After` 响应头（秒）重试 |
 | `50001` | 500 | `internal` | 服务内部错误 |
 | `50101` | 501 | `not_implemented` | 这个部署没有启用这项能力（如没有配置多模态模型时的[身份比对](#post-v1personidentify)） |
@@ -509,6 +511,7 @@ signature = hex(hmac_sha256(SK, canonical))
 | 项 | 限制 |
 |---|---|
 | 单次批量写入 | 100 条，10 MiB |
+| 单次批量申请上传（`blobs:batch`） / 单条 `media` 的 `files` 列表 | 20 个 |
 | 同一用户每分钟写入（所有 app 合计） | 超过 200 条：照常保存、后续处理延后；超过 5000 条：返回 `rate_limited`（[concepts §6.9](concepts.md#69-什么时候生成)） |
 | 单条 Item | 2 MiB（大内容走 Blob） |
 | 单条 `context` | 8 KiB |
@@ -618,6 +621,25 @@ signature = hex(hmac_sha256(SK, canonical))
 **规则**：去重范围是 `(账号域, user_id, app)`，不跨 app，否则别的 app 能用哈希探测某个文件是否存在。文件已经在调用方的对象存储 上时，用 [`:register`](#post-v1blobsregister) 登记，不用再传。
 
 **错误**：`size` 超过上限返回 413。
+
+### `POST /v1/blobs:batch`
+一次为多个文件批量申请上传（最多 20 个 `【初值】`），用于多图、多附件列表上传前一次性拿到各文件的 `blob_id` 与临时上传地址。去重与校验规则同 [`POST /v1/blobs`](#post-v1blobs)。
+
+**认证**：令牌或 AK/SK（`blobs:write`），带用户。
+
+**请求**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `blobs` | `BlobCreateRequest[]` | 是 | 要申请上传的文件列表，`1`–`20` 个，每项字段同 [`POST /v1/blobs`](#post-v1blobs) |
+
+**响应**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `results` | `BlobCreateResponse[]` | 是 | 与 `blobs` 顺序一一对应；状态为 `pending` 的逐个 `PUT` 后调用 `:complete`，状态为 `ready` 的表示秒传复用可直接引用 |
+
+**错误**：超过 20 个或单个文件 `size` 超过 200 MiB 返回 413 `payload_too_large`；`blobs` 为空返回 400 `invalid_request`。
 
 ### `POST /v1/blobs/{blob_id}:complete`
 文件 PUT 到对象存储 后调用，服务校验哈希和大小，通过后文件变为可用。
@@ -1232,6 +1254,21 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 ```
 
 **错误与规则**
+- **未配置观察层切段的类型拒绝查询（`42203 segmenting_not_supported`）**：若请求传入的 `kinds`、`subtypes`（或仅对应未切段原文的 `thread_ids`）未配置观察层清洗切段规则（如 `document/note`、`document/web.clip`、`media/video`、`media/file`、`event/*`、`custom/*` 等仅保存在 Item 层的类型），接口直接返回 HTTP `422`（`code: 42203`, `error: "segmenting_not_supported"`），并在 `details` 中明确列出不支持的范围 `unsupported` 以及当前已启用切段的 `supported_scopes`，提示改用 [`POST /v1/items:list`](#post-v1itemslist) 查询原文层：
+  ```json
+  {
+    "code": 42203,
+    "msg": "查询的 kind/subtype（document/note）未配置观察层清洗切段规则（仅保存在 Item 层），请改用 items:list 查询",
+    "data": {
+      "error": "segmenting_not_supported",
+      "details": {
+        "unsupported": ["document/note"],
+        "supported_scopes": ["conversation/agent.session", "conversation/chat.*", "conversation/transcript.*", "media/recording.*"]
+      }
+    },
+    "trace_id": "7f3c91a04d2e4b8ca1029384756ab123"
+  }
+  ```
 - 权限与记忆层一样按段的配料表（`label_id`）及指定条目设置（`item_level_blocks`）判断；需要确认的段签发 `read_kind = "segment"` 的票据，批准后用 `segments:read` 调用 `tickets/{ticket_id}:read` 直接取回。
 
 ### `POST /v1/segments:get`
@@ -2888,7 +2925,7 @@ GET /v1/types?kind=event&subtype=health.*
 ```
 
 ### `GET /v1/origins`
-标准 `source.origin` 清单。写入时 `source.origin` 要么用这里的名字，要么用自定义的 `x.<app_id>.<名字>`，否则这条会被拒绝（[规则](concepts.md#source数据最初产生在哪)）。
+平台推荐的标准 `source.origin` 清单及显示名。写入时推荐优先使用这里的标准名字或本 app 的 `x.<app_id>.<名字>`；传入未收录但符合小写标识符规范（`[a-z0-9._-]+`）的第三方来源名同样允许写入，且不会自动污染本标准清单（[规则](concepts.md#source数据最初产生在哪)）。
 
 **认证**：免认证（可不带凭证；带了凭证也不校验签名，不带用户）。
 

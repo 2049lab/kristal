@@ -2,8 +2,9 @@
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from kristal.api.capture.blobs import BlobCompleteResponse, BlobCreateRequest, BlobCreateResponse, BlobGetResponse, \
-    BlobRegisterRequest, BlobRegisterResponse
+from kristal.api.capture.blobs import (BlobCompleteResponse, BlobCreateRequest, BlobCreateResponse, BlobGetResponse,
+                                       BlobRegisterRequest, BlobRegisterResponse, BlobsBatchCreateRequest,
+                                       BlobsBatchCreateResponse)
 
 from ...envelope import EnvelopeRoute
 from .._common import ERRORS, Access, Caller, CallerDep, Services, ServicesDep, access_query
@@ -14,6 +15,11 @@ router = APIRouter(route_class=EnvelopeRoute, tags=["文件"], responses=ERRORS)
 @router.post("/v1/blobs", responses={200: {"model": BlobCreateResponse}}, summary="申请上传")
 def create_blob(body: BlobCreateRequest, c: Caller = CallerDep, s: Services = ServicesDep):
     return s.blobs.create(c, body)
+
+
+@router.post("/v1/blobs:batch", responses={200: {"model": BlobsBatchCreateResponse}}, summary="批量申请上传")
+def create_blobs_batch(body: BlobsBatchCreateRequest, c: Caller = CallerDep, s: Services = ServicesDep):
+    return s.blobs.create_batch(c, body)
 
 
 @router.post("/v1/blobs/{blob_id}:complete", responses={200: {"model": BlobCompleteResponse}}, summary="通知上传完成")

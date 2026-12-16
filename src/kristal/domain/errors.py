@@ -10,8 +10,8 @@ CODES = {
     "invalid_request": 40001, "invalid_signature": 40101, "invalid_token": 40102, "token_expired": 40103,
     "timestamp_out_of_range": 40104, "nonce_reused": 40105, "forbidden": 40301, "not_found": 40401,
     "conflict": 40901, "ticket_expired": 41001, "cursor_expired": 41002, "payload_too_large": 41301,
-    "schema_invalid": 42201, "out_of_read_scopes": 42202, "rate_limited": 42901, "internal": 50001,
-    "not_implemented": 50101, "audit_unavailable": 50301,
+    "schema_invalid": 42201, "out_of_read_scopes": 42202, "segmenting_not_supported": 42203, "rate_limited": 42901,
+    "internal": 50001, "not_implemented": 50101, "audit_unavailable": 50301,
 }
 
 
@@ -80,6 +80,16 @@ def schema_invalid(message: str, path: str | None = None) -> DomainError:
 
 def out_of_read_scopes(message: str) -> DomainError:
     return DomainError(422, "out_of_read_scopes", message)
+
+
+def segmenting_not_supported(unsupported: list[str], supported_scopes: list[str]) -> DomainError:
+    joined = "、".join(unsupported)
+    return DomainError(
+        422,
+        "segmenting_not_supported",
+        f"查询的 kind/subtype（{joined}）未配置观察层清洗切段规则（仅保存在 Item 层），请改用 items:list 查询",
+        {"unsupported": unsupported, "supported_scopes": supported_scopes},
+    )
 
 
 def not_implemented(message: str) -> DomainError:

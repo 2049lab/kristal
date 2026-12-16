@@ -58,6 +58,10 @@ class ProfileRegistry:
     def names(self) -> list[str]:
         return sorted(self._profiles)
 
+    def selectors(self) -> list[str]:
+        """当前已注册清洗规则包的全部 kind/subtype 选择器模式。"""
+        return sorted({p.selector for p in self._profiles.values()})
+
     def stages(self) -> set[str]:
         """所有规则包声明的模型阶段：启动时据此校验模型配置。"""
         return {s for p in self._profiles.values() for s in p.stages}
