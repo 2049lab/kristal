@@ -230,7 +230,7 @@ class MemoryModel(ABC):
     memory_type: ClassVar[str]
     params_model: ClassVar[type[BaseModel]]
     default_limit: ClassVar[int] = 20
-    debounce_seconds: ClassVar[float] = 60
+    debounce_seconds: ClassVar[float] = 1800
     # 正文里用户本人怎么称呼：first 显示成“我”；third 是旁观者叙述，显示成本人的名字或“用户”，每一处都写 {{me}}（concepts §6.6）
     narration: ClassVar[str] = "first"
     # 读哪些素材：`kind/subtype` 模式（同 read_scopes），如 ("event/health.*",)。T3 只为这些素材的段变化标脏，

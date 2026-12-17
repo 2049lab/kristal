@@ -136,8 +136,8 @@ class Settings(BaseSettings):
     pipeline_gap_seconds: float = 300        # 切段：相邻单元间隔超过它硬切【初值】
     pipeline_max_seconds: float = 900        # 切段：一段的目标时长【初值】
     pipeline_silence_seconds: float = 600    # 切段：素材线静默多久尾部才闭合【初值】
-    pipeline_debounce_seconds: float = 60    # 记忆重建防抖【初值】
-    # 人生叙事的几个延迟，留空按防抖推算（归事件 30 倍、重写梗概 5 倍、重写事件叙事 180 倍）
+    pipeline_debounce_seconds: float = 1800  # 记忆重建防抖（各记忆类型跨素材线合并窗口，默认 30 分钟）【初值】
+    # 人生叙事的几个延迟，留空按防抖推算（归事件 1 倍、重写梗概 1/6 倍、重写事件叙事 6 倍）
     pipeline_assign_delay_seconds: float | None = None
     pipeline_event_debounce_seconds: float | None = None
     pipeline_story_debounce_seconds: float | None = None

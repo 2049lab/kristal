@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -21,10 +22,8 @@ from .config import settings_from
 
 KristalError = DomainError
 
-# 库调用时的默认节奏：调用方通常一次交给一整段对话，不必等长录音那样的静默期【初值】
-LIBRARY_DEFAULTS = dict(pipeline_silence_seconds=2, pipeline_debounce_seconds=1, pipeline_assign_delay_seconds=2,
-                        pipeline_event_debounce_seconds=2, pipeline_story_debounce_seconds=30,
-                        pipeline_social_delay_seconds=1, pipeline_profile_delay_seconds=2, mock_data_dir=None)
+# 库形态默认不加载演示 mock 数据；生产流水线的静默期（默认 10 分钟）与记忆级防抖（默认 30 分钟）与服务端完全一致
+LIBRARY_DEFAULTS = dict(mock_data_dir=None)
 
 
 def _req(cls, **values: Any):
@@ -43,6 +42,7 @@ def _req(cls, **values: Any):
 _AGENT_ROLES = ("assistant", "system", "tool")
 _ESSENTIAL = {"item.process", "observation.segment", "memory.consume", "memory.index",
               "life_timeline.assign", "social_graph.extract"}
+_MAINTENANCE_TASKS = {"pipeline.sweep", "user.erase_recheck"}
 
 
 def _essential(task) -> bool:
@@ -70,7 +70,7 @@ class Kristal:
             for k in ("models", "stages", "embedding", "rerank"):
                 values.pop(k, None)
         self.settings = settings_from(None if isinstance(config, Mapping) else config, **values)
-        # 库形态的默认节奏只替代内置默认值：参数、环境变量、配置文件里给了的照用（优先级和服务端一样）
+        # 库形态的默认项只替代内置默认值：参数、环境变量、配置文件里给了的照用（优先级和服务端一样）
         given = self.settings.model_fields_set
         update = {k: v for k, v in LIBRARY_DEFAULTS.items() if k not in given}
         if "log_dir" not in given:   # 没指定：日志和数据放在一起
@@ -78,6 +78,8 @@ class Kristal:
         self.settings = self.settings.model_copy(update=update)
         setup_library_logging(self.settings.log_dir, self.settings.log_level,
                               line_max_chars=self.settings.log_line_max_chars)
+        self._users_lock = threading.Lock()
+        self._known_users: set[str] = set()
         self.infra = build_infra(self.settings)
         self.runtime = build_runtime(self.settings, self.infra, self.settings.public_base_url.rstrip("/"))
         self.services = self.runtime.services
@@ -102,6 +104,9 @@ class Kristal:
         return _AppView(self, self._ensure_app(app_id))
 
     def _caller(self, user_id: str, app_id: str | None = None) -> Caller:
+        if user_id and not user_id.startswith("_"):
+            with self._users_lock:
+                self._known_users.add(user_id)
         return Caller(app_id or self.app_id, self.account_domain, user_id, None, "aksk")
 
     # ---------------- 写入 ----------------
@@ -155,24 +160,91 @@ class Kristal:
             item["visibility"] = visibility
         return item
 
-    def flush(self, timeout: float = 600, *, full: bool = False, horizon: float = 120) -> bool:
-        """等后台处理到“写进去的对话读得到了”：原文处理完、切好段、当天的叙事写好、向量索引更新（带问题读取能召回）。
-        事件叙事、月和年的汇总、人物画像这些更慢的环节继续在后台跑，不等。
-        full=True 时等全部后台任务（含 horizon 秒内会到期的延迟任务，如叙事的防抖、归事件）做完，适合测试和一次性导入。
-        返回是不是在超时前做完了。"""
+    def _target_users(self, user_id: str | None) -> list[str]:
+        if user_id:
+            return [user_id]
+        with self._users_lock:
+            users = set(self._known_users)
         q = self.runtime.queue
+        if q is not None and hasattr(q, "active_users"):
+            users |= q.active_users(self.account_domain)
+        return sorted(users)
+
+    def flush(self, timeout: float = 600, *, full: bool = False, horizon: float = 120,
+              user_id: str | None = None, memory_types: list[str] | None = None) -> bool:
+        """主动追平后台记忆生产（与 HTTP 的 POST /v1/memories:flush 同源）：
+        强制闭合未收尾的素材线、追平各记忆类型的消费与前置提取游标、重建全部脏单元并刷新向量索引。
+        平时后台维持 30 分钟级防抖合并节奏；调 flush 时无视静默与防抖窗口立即追平。
+        full=True 时额外催熟并等待人物画像、画像解读、事件整理等长尾后台任务全部完成，适合测试和一次性导入。
+        返回是不是在超时前做完了。"""
+        from kristal.api.memory.flush import MemoryFlushRequest
+
+        if self.runtime.pipeline is None:
+            return True
+        q = self.runtime.queue
+        end = time.time() + timeout
+        mf = self.services.memory_flush
+        if mf is not None:
+            req = _req(MemoryFlushRequest, memory_types=memory_types)
+            while True:
+                if time.time() >= end:
+                    return False
+                targets = self._target_users(user_id)
+                running: list[tuple[str, str]] = []
+                for uid in targets:
+                    out = mf.flush(self._caller(uid), req)
+                    if out["status"] == "failed":
+                        return False
+                    if out["status"] == "running":
+                        running.append((uid, out["flush_id"]))
+                if not running:
+                    if set(self._target_users(user_id)) <= set(targets):
+                        break
+                    continue
+                while running:
+                    if time.time() >= end:
+                        return False
+                    still: list[tuple[str, str]] = []
+                    for uid, fid in running:
+                        st = mf.get_flush(self._caller(uid), fid)
+                        if st["status"] == "failed":
+                            return False
+                        if st["status"] == "running":
+                            still.append((uid, fid))
+                    if still:
+                        time.sleep(0.05)
+                    running = still
+
         if q is None or not hasattr(q, "quiet"):
             return True
-        wanted = None if full else _essential
-        end, quiet_since = time.time() + timeout, None
+
+        if not full:
+            check_horizon = 0.0 if mf is not None else horizon
+            while time.time() < end:
+                if q.quiet(check_horizon, _essential):
+                    return True
+                time.sleep(0.05)
+            return False
+
+        def _full_wanted(task) -> bool:
+            if task.name in _MAINTENANCE_TASKS:
+                return False
+            if user_id and task.args.get("user_id") and task.args.get("user_id") != user_id:
+                return False
+            return True
+
+        full_horizon = max(horizon, 365 * 86400.0)
+        quiet_since: float | None = None
         while time.time() < end:
-            if q.quiet(horizon, wanted):
+            if hasattr(q, "promote_due"):
+                q.promote_due(_full_wanted)
+            if q.quiet(full_horizon, _full_wanted):
                 quiet_since = quiet_since or time.time()
-                if time.time() - quiet_since >= 0.5:   # 连续空闲一小会儿：刚做完的任务可能马上投下一个
+                if time.time() - quiet_since >= 0.2:
                     return True
             else:
                 quiet_since = None
-            time.sleep(0.1)
+            time.sleep(0.05)
         return False
 
     # ---------------- 读取 ----------------
@@ -246,6 +318,8 @@ class Kristal:
     def delete_user(self, user_id: str) -> dict[str, Any]:
         """注销：删除这个用户的全部原文、观察、记忆、人物。"""
         from kristal.api.platform.admin import UserDeleteRequest
+        with self._users_lock:
+            self._known_users.discard(user_id)
         return self.services.admin.delete_user(UserDeleteRequest(account_domain=self.account_domain, user_id=user_id))
 
     # ---------------- 生命周期 ----------------
@@ -278,6 +352,9 @@ class _AppView:
 
     def add(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
         return self._k.add(*a, _app=self.app_id, **kw)
+
+    def flush(self, *a: Any, **kw: Any) -> bool:
+        return self._k.flush(*a, **kw)
 
     def context(self, *a: Any, **kw: Any) -> dict[str, Any]:
         return self._k.context(*a, _app=self.app_id, **kw)

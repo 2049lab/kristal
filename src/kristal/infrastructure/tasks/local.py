@@ -138,6 +138,35 @@ class LocalTaskQueue(TaskQueue):
         with self._cv:
             return sum(len(h) for h in self._heaps.values())
 
+    def active_users(self, account_domain: str) -> set[str]:
+        """当前正在执行或排队中的任务涉及到的该账号域下的 user_id 集合。"""
+        with self._cv:
+            tasks = (*self._running, *(t for h in self._heaps.values() for _, _, t in h))
+            return {
+                str(t.args["user_id"])
+                for t in tasks
+                if t.args.get("account_domain") == account_domain and t.args.get("user_id")
+            }
+
+    def promote_due(self, wanted=None) -> int:
+        """将队列中符合条件的未到期延迟任务提前到当前时刻执行（供库形态显式 flush(full=True) 催熟后台长尾任务）。"""
+        pick = wanted or (lambda t: True)
+        promoted = 0
+        with self._cv:
+            now = self.clock.now()
+            for h in self._heaps.values():
+                changed = False
+                for idx, (due, seq, t) in enumerate(h):
+                    if due > now and pick(t):
+                        h[idx] = (now, seq, t)
+                        promoted += 1
+                        changed = True
+                if changed:
+                    heapq.heapify(h)
+            if promoted:
+                self._cv.notify_all()
+        return promoted
+
     def quiet(self, horizon_seconds: float, wanted=None) -> bool:
         """没有执行中的，也没有 horizon 秒内要到期的：再往后的延迟任务（如半小时后的画像解读）不算在等的活里。
         wanted(task) 给了的话只看它挑中的任务（其余的照常在后台跑，不等）。"""
