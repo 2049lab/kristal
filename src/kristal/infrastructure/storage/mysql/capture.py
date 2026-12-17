@@ -172,8 +172,10 @@ class MySQLItemRepo:
     def unsettled_of_user(self, domain: str, user: str) -> list[ItemRecord]:
         return [_item(r) for r in self.db.fetch_all(
             f"SELECT {_ITEM_COLS} FROM {self.t} WHERE account_domain=%s AND user_id=%s "
+            f"AND segmenting_status NOT IN (%s, %s) "
             f"AND (received_version < version OR segmenting_status IN (%s, %s))",
-            (domain, user, str(StageStatus.PENDING), str(StageStatus.RUNNING)))]
+            (domain, user, str(StageStatus.SKIPPED), str(StageStatus.FAILED),
+             str(StageStatus.PENDING), str(StageStatus.RUNNING)))]
 
     def set_segmenting(self, rec: ItemRecord, status: StageStatus, observation_id: str | None = None) -> bool:
         # touched_ms 每次都变，所以状态没变（如 skipped → skipped）时受影响行数也是 1，不会被误判成条件不满足
