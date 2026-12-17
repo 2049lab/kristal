@@ -89,7 +89,7 @@ class KristalClient:
             external_id: str | None = None, thread_id: str | None = None, subtype: str = "transcript.ambient",
             visibility: str | None = None, title: str | None = None, context_info: Mapping[str, Any] | None = None,
             source: Mapping[str, Any] | None = None, metadata: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
-        from .sdk import Kristal
+        from .sdk import Kristal, _prepare_sdk_media_blocks
         batch = [dict(x) for x in items or []]
         if messages is not None:
             batch.append(Kristal._conversation(list(messages), external_id, thread_id, subtype, visibility,
@@ -97,6 +97,10 @@ class KristalClient:
                                                metadata=metadata))
         if not batch:
             raise ValueError("messages 和 items 至少给一个")
+        batch = _prepare_sdk_media_blocks(
+            batch,
+            lambda d, *, mime_type, name=None: self.put_blob(d, user_id=user_id, mime_type=mime_type, name=name),
+        )
         body: dict[str, Any] = {"items": batch}
         if defaults is not None:
             body["defaults"] = dict(defaults)

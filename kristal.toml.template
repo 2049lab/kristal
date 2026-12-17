@@ -214,6 +214,15 @@ timeout_seconds = 10
 max_retries = 2
 concurrency = 32
 
+# 可选：通用多模态理解模型（一处配置，对话内嵌图/音/视、文档配图、独立媒体理解默认全部复用；不配则自动回退 [图片] 等占位符）
+# [multimodal]
+# base_url = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"
+# model = "gpt-4o-mini"
+# stream = false
+# max_tokens = 1024
+# extra_body = { modalities = ["text"] }
+
 # 可选：配置精排模型后，context:query 带问题召回的多记忆类型候选会统一按相关度精排打分
 # [rerank]
 # base_url = "https://api.jina.ai/v1"

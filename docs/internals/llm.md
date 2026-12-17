@@ -94,6 +94,26 @@ concurrency = 32
   - **`score`（分档连续打分，0 至 N-1）**：请求 `{ "type": "score", "instructions": "...", "criteria": ["<0档说明>", ..., "<N-1档说明>"] }` → 返回 `{ "type": "score", "score": 2.98, "confidence": 0.98, "legend": { "0": "...", ... }, "probabilities": { ... } }`。
 - **可观测与容错**：与 `OpenAICompatClient` 一致记录脱敏后的耗时、状态码及 Langfuse generation 埋点，超时/5xx 退避重试，429 抛 `RateLimited` 交由任务队列延迟重投。
 
+### 2.6 可选通用多模态理解模型（`multimodal` 段）
+
+代码：`domain/ports.py`（`MediaDescribeInput`、`MediaDescriber`、`NoopMediaDescriber`）、`infrastructure/llm/multimodal.py`（`LlmMediaDescriber`、`MockMediaDescriber`）。作为全局可选项为各批次多模态块（对话内嵌图/音/视、文档配图、PDF 抠图、独立媒体）结合上下文生成 `description`：
+
+- **一处配置、全局复用 + 支持阶段精细覆盖**：
+  - 未配置 `[multimodal]` 且未单配 `observation.describe.*` 阶段时，自动装配 `NoopMediaDescriber`（返回 `None`，观察层渲染 `Segment.text` 时自动回退为 `[图片]` / `[音频]` / `[视频]` 占位符，启动不报错）；
+  - 配置 `[multimodal]` 后（可直接配置 `base_url` + `api_key_env` + `model` + `extra_body`，或通过 `base = "<models中的名字>"` 继承已有网关连接），所有多模态理解默认共用该模型；
+  - 需要按模态拆分模型时，可在 `[stages]` 中按需覆盖 `"observation.describe.image"`、`"observation.describe.audio"`、`"observation.describe.video"`（优先级：`stages.<具体阶段> > [multimodal] > NoopMediaDescriber`）。
+- **流式网关兼容（`stream = true`）**：部分多模态模型（如 Omni 系列处理 `input_audio` 时）要求请求体 `stream = true`。`OpenAICompatClient` 原生支持在 `stream = true` 时走 SSE 流式接收并自动拼接 `delta.content` 与末尾 `usage` 后同步返回完整文本。
+
+```toml
+[multimodal]
+base_url = "https://api.example.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "gpt-4o-mini"
+stream = false
+max_tokens = 1024
+extra_body = { modalities = ["text"] }
+```
+
 ## 3. 失败怎么处理
 
 | 情况 | 处理 |

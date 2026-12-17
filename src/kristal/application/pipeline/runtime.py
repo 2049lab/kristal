@@ -19,7 +19,6 @@ from kristal.domain.graph.directory import NoPersonDirectory, PersonCard, Person
 from kristal.domain.memory.model import UserKey
 from kristal.domain.memory.registry import MemoryModelRegistry
 from kristal.domain.models import Lane, ItemRecord, Stage, StageStatus
-from kristal.domain.observation.kinds.common import describe_material
 from kristal.domain.observation.profiles import ProfileRegistry
 from kristal.domain.ports import Clock, Generator, Task
 from kristal.infrastructure.telemetry.logs import step
@@ -316,13 +315,15 @@ class PipelineRuntime:
 
     # ---------------- 给策略用的上下文 ----------------
     def material_of(self, item: ItemRecord | None, obj: Any) -> str:
-        """“这是什么素材”：kind/subtype + app、类型、Profile 类型配置、单条的说明（concepts §7）。"""
+        """“这是什么素材”：kind/subtype + app、类型、Profile 类型配置、单条及会话标题/环境的说明（concepts §7）。"""
+        from .segmentation import material_text
         scope = f"{obj.kind}/{obj.subtype}"
         profile = self.ctx.profiles.get(obj.owner_app_id)
         type_def = self.ctx.types.get(scope) or {}
         type_cfg = (profile.get("types") or {}).get(scope) or {}
-        return describe_material(obj.kind, obj.subtype, [profile.get("context"), type_def.get("context"),
-                                                         type_cfg.get("context"), item.context if item else None])
+        return material_text(item, obj.kind, obj.subtype, [
+            profile.get("context"), type_def.get("context"), type_cfg.get("context")
+        ])
 
     def user_offset(self, d: str, u: str) -> str:
         """用户现在在哪个时区（concepts · 时间和时区）：最近一段素材的时区；还没有素材时 UTC。

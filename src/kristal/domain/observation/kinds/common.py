@@ -93,28 +93,44 @@ class GapDurationSegmentation(SegmentationPolicy):
 
 @dataclass(frozen=True)
 class MessageCountSegmentation(GapDurationSegmentation):
-    """对话类（聊天、助手会话）的切段：一条消息就是一个单元，长短按条数而不是时长算（internals/pipeline.md §6.6）。
+    """对话类（聊天、助手会话）的切段：一条消息就是一个单元，支持消息条数与正文字符数双重阈值（internals/pipeline.md §6.6）。
 
     - 硬切：相邻消息间隔 > gap；
-    - 软切：攒满 max_messages 条后，在下一个“间隔 ≥ pause 或换人”的地方切；强切：≥ 1.5 × max_messages 条；
+    - 软切：累计满 max_messages 条或满 max_chars 字符后：
+      - align_user_turn=True（agent.session）：在下一轮 `role == "user"` 提问开始前切开，保证每组 User→Assistant QA 不被劈成两半；
+      - align_user_turn=False：在下一个“间隔 ≥ pause 或换说话人”处切；
+    - 强切：≥ 1.5 × max_messages 条或 ≥ 1.5 × max_chars 字符；
     - 尾部闭合、重切时找受影响的已闭合段，和 GapDurationSegmentation 一样。
     """
 
-    gap: float = 1800          # 【初值】
-    max_messages: int = 60     # 【初值】
-    pause: float = 60          # 【初值】
+    gap: float = 1800               # 【初值】
+    max_messages: int = 60          # 【初值】
+    max_chars: int = 30000          # 【初值】0 表示不限制字符数
+    pause: float = 60               # 【初值】
+    align_user_turn: bool = False   # True：对齐完整 QA 轮次（在新的 user 轮前切开）
 
     def plan(self, units: Sequence[Unit], tail: TailState, now: datetime) -> SegmentPlan:
         groups: list[list[Unit]] = []
         cur: list[Unit] = []
+        cur_chars = 0
+        hard_msgs = max(1, int(1.5 * self.max_messages))
+        hard_chars = int(1.5 * self.max_chars) if self.max_chars > 0 else 0
         for u in sorted(units, key=lambda u: (u.at, u.item_id, u.seq, u.ref.locator)):
+            u_len = len(u.text)
             if cur:
                 gap = (u.at - max(x.end for x in cur)).total_seconds()
-                soft = len(cur) >= self.max_messages and (gap >= self.pause or u.speaker != cur[-1].speaker)
-                if gap > self.gap or soft or len(cur) >= 1.5 * self.max_messages:
+                over_soft = len(cur) >= self.max_messages or (self.max_chars > 0 and cur_chars >= self.max_chars)
+                over_hard = len(cur) >= hard_msgs or (hard_chars > 0 and cur_chars >= hard_chars)
+                if self.align_user_turn:
+                    soft = over_soft and u.role == "user"
+                else:
+                    soft = over_soft and (gap >= self.pause or u.speaker != cur[-1].speaker)
+                if gap > self.gap or soft or over_hard:
                     groups.append(cur)
                     cur = []
+                    cur_chars = 0
             cur.append(u)
+            cur_chars += u_len
         if cur and self._silent(cur, tail, now):
             groups.append(cur)
             cur = []
@@ -145,7 +161,7 @@ class TimelineRenderer(SegmentRenderer):
                     last["end_at"] = timeutil.iso(u.end)
                 merged_loc = _merge_locator(last["source"].get("locator") or {}, u.locator)
                 last["source"] = {"item_id": u.item_id, **({"locator": merged_loc} if merged_loc else {})}
-                lines[-1] = lines[-1] + u.text
+                lines[-1] = _join_utterances(lines[-1], u.text)
                 continue
             src = {"item_id": u.item_id, **({"locator": dict(u.locator)} if u.locator else {})}
             entry: dict[str, Any] = {"at": timeutil.iso(u.at)}
@@ -177,6 +193,17 @@ def _who(u: Unit) -> str | None:
     return token(u.speaker) if _is_code(u.speaker) else u.speaker
 
 
+def _join_utterances(a: str, b: str) -> str:
+    """连续短句合并：前句末与后句首均为 ASCII 字母数字（如无标点英文分句）时补单空格，中文或带标点分句保持原样衔接。"""
+    if not a:
+        return b
+    if not b:
+        return a
+    if a[-1].isascii() and a[-1].isalnum() and b[0].isascii() and b[0].isalnum():
+        return f"{a} {b}"
+    return f"{a}{b}"
+
+
 def _merge_blocks(prev: list[dict[str, Any]], incoming: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     out = [dict(b) for b in prev]
     for b in incoming:
@@ -187,7 +214,7 @@ def _merge_blocks(prev: list[dict[str, Any]], incoming: Sequence[dict[str, Any]]
             if a.get("time_ms") and cur.get("time_ms"):
                 a["time_ms"] = [min(a["time_ms"][0], cur["time_ms"][0]), max(a["time_ms"][1], cur["time_ms"][1])]
             if cur.get("description"):
-                a["description"] = f"{a.get('description') or ''}{cur['description']}"
+                a["description"] = _join_utterances(a.get("description") or "", cur["description"])
             continue
         out.append(cur)
     return out

@@ -204,6 +204,7 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
     """单测、本地联调的运行时：启动时加载 mock 数据。pipeline=True 时接上生产链路（单测传 ManualClock 手动驱动）。
     recognition / interpretation：身份比对、画像解读两项可选能力（单测默认都开）。
     db：给了（建好表的 SQLite / MySQL）就把业务数据放在数据库里，否则都在进程内存。"""
+    from kristal.domain.ports import NoopMediaDescriber
     from kristal.infrastructure.llm.jev import MockDecisionModel
     from kristal.infrastructure.llm.mock import MockGenerator
     ctx = memory_context(public_base_url) if db is None else sql_context(db, public_base_url)
@@ -211,6 +212,7 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
         load_seed(ctx, mock_data_dir)
     generator = generator or MockGenerator()
     ctx.decision = MockDecisionModel()
+    ctx.media_describer = NoopMediaDescriber()
     ctx.retrieval = memory_retrieval(generator)
     repos = None
     if db is not None:

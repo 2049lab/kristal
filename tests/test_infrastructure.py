@@ -471,6 +471,93 @@ def test_jev_decision_model_protocol_and_required_config():
         mock.ask("text", {"bad": {"type": "noul", "instructions": "ok", "criteria": ["nope"]}})
 
 
+def test_multimodal_describer_optional_config_stage_override_and_sse_streaming():
+    """验证通用多模态底座：
+    1) 未配 [multimodal] 时自动返回 NoopMediaDescriber（返回 None）；
+    2) 一处配置 [multimodal]（支持 stream=True SSE 分片聚合 + extra_body）对 image / audio / video 全部生效；
+    3) [stages] 单独配置某模态（如 observation.describe.image）时优先覆盖 [multimodal]。
+    """
+    import httpx
+    import json as _json
+    from kristal.domain.ports import MediaDescribeInput, NoopMediaDescriber
+    from kristal.infrastructure.llm.multimodal import LlmMediaDescriber, build_media_describer
+    from kristal.infrastructure.llm.openai_compat import OpenAICompatClient
+
+    # 1. 未配置 [multimodal]：优雅返回 NoopMediaDescriber，不报错
+    noop = build_media_describer({"models": {}, "stages": {}}, {}.get)
+    assert isinstance(noop, NoopMediaDescriber)
+    assert noop.describe(MediaDescribeInput("image", "image/png", data=b"\x89PNG\r\n\x1a\nx")) is None
+
+    # 2. stream=True SSE 响应聚合 + image / audio 请求格式校验
+    requests_seen = []
+
+    def sse_handler(req: httpx.Request) -> httpx.Response:
+        body = _json.loads(req.content)
+        requests_seen.append((str(req.url), body))
+        sse_lines = [
+            'data: {"choices": [{"delta": {"role": "assistant", "content": "第1片："}}]}\n\n',
+            'data: {"choices": [{"delta": {"content": "检测到连接池满 100/100"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 80, "completion_tokens": 12, "total_tokens": 92}}\n\n',
+            "data: [DONE]\n\n",
+        ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content="".join(sse_lines).encode("utf-8"))
+
+    transport = httpx.MockTransport(sse_handler)
+    raw_cfg = {
+        "models": {
+            "vision_hi": {
+                "base_url": "https://vision.example.com/v1",
+                "api_key_env": "MM_KEY",
+                "model": "vision-pro",
+                "stream": True,
+            },
+        },
+        "stages": {
+            "observation.describe.image": {"model": "vision_hi", "max_tokens": 512},
+        },
+        "multimodal": {
+            "base_url": "https://omni.example.com/v1",
+            "api_key_env": "MM_KEY",
+            "model": "qwen3.8-omni-flash",
+            "stream": True,
+            "max_tokens": 1024,
+            "extra_body": {"enable_thinking": False, "modalities": ["text"]},
+        },
+    }
+    describer = build_media_describer(
+        raw_cfg,
+        {"MM_KEY": "mm-secret"}.get,
+        client_factory=lambda ep: OpenAICompatClient(ep, client=httpx.Client(transport=transport)),
+    )
+    assert isinstance(describer, LlmMediaDescriber)
+
+    # image 走 stages.observation.describe.image 覆盖的 vision-pro
+    img_desc = describer.describe(MediaDescribeInput(
+        media_type="image", mime_type="image/png", data=b"\x89PNG\r\n\x1a\ntest",
+        context="[当前消息·user] 帮我看下监控毛刺", name="spike.png",
+    ))
+    assert img_desc == "第1片：检测到连接池满 100/100"
+    assert requests_seen[0][0] == "https://vision.example.com/v1/chat/completions"
+    assert requests_seen[0][1]["model"] == "vision-pro" and requests_seen[0][1]["stream"] is True
+    img_part = requests_seen[0][1]["messages"][0]["content"][0]
+    assert img_part["type"] == "image_url" and img_part["image_url"]["url"].startswith("data:image/png;base64,")
+    assert "帮我看下监控毛刺" in requests_seen[0][1]["messages"][0]["content"][1]["text"]
+
+    # audio 默认走 [multimodal] 的 qwen3.8-omni-flash，且组装为 input_audio + format=wav + modalities=["text"]
+    aud_desc = describer.describe(MediaDescribeInput(
+        media_type="audio", mime_type="audio/wav", data=b"RIFF\x00\x00\x00\x00WAVEfmt ",
+    ))
+    assert aud_desc == "第1片：检测到连接池满 100/100"
+    assert requests_seen[1][0] == "https://omni.example.com/v1/chat/completions"
+    aud_body = requests_seen[1][1]
+    assert aud_body["model"] == "qwen3.8-omni-flash"
+    assert aud_body["enable_thinking"] is False and aud_body["modalities"] == ["text"]
+    aud_part = aud_body["messages"][0]["content"][0]
+    assert aud_part["type"] == "input_audio"
+    assert aud_part["input_audio"]["format"] == "wav"
+    assert aud_part["input_audio"]["data"].startswith("data:audio/wav;base64,")
+
+
 def test_config_precedence_and_model_tables(tmp_path, monkeypatch):
     """构造参数 > 环境变量 > kristal.toml > 默认值；模型配置写在同一个文件的表里；指定的文件不存在就报错。"""
     from kristal.starter.config import Settings

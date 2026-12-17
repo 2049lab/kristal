@@ -169,6 +169,32 @@ class DecisionModel(ABC):
             system: str = "", trace: str = "-") -> dict[str, Any]: ...
 
 
+@dataclass(frozen=True)
+class MediaDescribeInput:
+    """多模态理解输入：支持原始字节或外部可读 URL，附带所在对话/文档的上下文文本。"""
+
+    media_type: str     # "image" | "audio" | "video"
+    mime_type: str
+    data: bytes | None = None
+    url: str | None = None
+    context: str = ""
+    name: str = ""
+
+
+class MediaDescriber(ABC):
+    """多模态内容理解抽象基类：结合上下文将图片/音频/视频转为客观文本说明；未启用或无法读取时返回 None。"""
+
+    @abstractmethod
+    def describe(self, inp: MediaDescribeInput, *, trace: str = "-") -> str | None: ...
+
+
+class NoopMediaDescriber(MediaDescriber):
+    """默认空实现：未配置多模态大模型时自动装配，返回 None，由下游渲染回退为 [图片]/[音频]/[视频] 占位符。"""
+
+    def describe(self, inp: MediaDescribeInput, *, trace: str = "-") -> str | None:
+        return None
+
+
 # ---------------- 检索（internals/pipeline.md §8） ----------------
 
 class Embedder(Protocol):

@@ -169,7 +169,10 @@ print(k.catalog("u_alex"))
 ## 2. 多模态文件存取（Multimodal Blobs）
 
 ### 使用场景
-- **上传本地录音、截图、照片或 PDF 文档**：写入引用文件的 `media`、`conversation` 或 `document` 原文前，先用 `put_blob()` 存入文件拿到 `blob_id`（单文件上限 200 MiB）。
+- **对话/文档内联多模态免手动传 `blob_id`**：调用 `k.add(messages=...)` 或 `k.add(items=...)`（`Kristal` 本地库与 `KristalClient` 远端客户端行为一致）时，消息或文档内容块可直接传入：
+  - Python 本机 `pathlib.Path` 对象或 `bytes`（如 `{"type": "image", "data": Path("./error.png")}`），客户端自动在本地流式调 `put_blob()` 秒传去重换取 `blob_id`；
+  - 内联 Base64 / `data:<mime>;base64,...` 字符串，或原样透传 OpenAI `image_url` / `input_audio`、Anthropic `source.type="base64"` 多模态消息块，服务端自动解码落盘并原地替换为标准 `ref: {"blob_id": "blob_..."}`（**注**：HTTP JSON 接口仅接收 Base64/URL/`blob_id`，不接收客户端本机磁盘路径字符串）。
+- **独立上传本地大录音、高清视频或大型 PDF 文档**：单文件独立上传（单文件上限 200 MiB）时可直接调 `put_blob()` / `put_blobs()` 拿到 `blob_id`。
 - **大文件低内存流式保障**：传入本地 `Path` 或二进制流对象时，内部按 **1 MiB 分块**流式计算 SHA-256（同用户同 App 已传过相同内容直接秒传复用 `blob_id`、零重复落盘）并流式写入临时文件后原子替换，处理百兆级长录音峰值堆内存仅约 2 MiB。
 - **在本地记忆可视化 App 中播放原声或展示图片**：
   - 优先调 **`k.blob(user_id, blob_id)`**：校验读取权限并写审计后，**0 字节读入 Python 内存**，在本地库模式下直接返回磁盘只读路径 `path`（如 `~/.kristal/files/blobs/blob_xxx`，可直接交给桌面播放器并结合 `Segment.entries[].content[]` 中音视频块的 `time_ms` 定位毫秒区间播放）；在 `KristalClient` 模式下返回带签名的 `download.url`；

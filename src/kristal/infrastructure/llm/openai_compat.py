@@ -92,6 +92,41 @@ def extract_json(text: str) -> dict[str, Any]:
     return out
 
 
+def _read_sse_stream(resp: httpx.Response) -> tuple[str, str | None, str | None, dict[str, Any]]:
+    """聚合 OpenAI 兼容 `/chat/completions` 在 `stream: true` 下的 SSE 分片，返回 (content, reasoning, finish_reason, usage)。"""
+    parts: list[str] = []
+    reasons: list[str] = []
+    finish_reason: str | None = None
+    usage: dict[str, Any] = {}
+    for raw_line in resp.iter_lines():
+        line = raw_line.strip()
+        if not line or line.startswith(":"):
+            continue
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            break
+        chunk = json.loads(payload)
+        if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+            usage = chunk["usage"]
+        for ch in chunk.get("choices") or []:
+            delta = ch.get("delta") or ch.get("message") or {}
+            c = delta.get("content")
+            if isinstance(c, str) and c:
+                parts.append(c)
+            elif isinstance(c, list):
+                for item in c:
+                    if isinstance(item, dict) and isinstance(item.get("text"), str):
+                        parts.append(item["text"])
+            rc = delta.get("reasoning_content")
+            if isinstance(rc, str) and rc:
+                reasons.append(rc)
+            if ch.get("finish_reason"):
+                finish_reason = ch["finish_reason"]
+    return "".join(parts), ("".join(reasons) or None), finish_reason, usage
+
+
 class OpenAICompatClient:
     def __init__(self, ep: Endpoint, client: httpx.Client | None = None):
         if not ep.base_url or not ep.api_key:
@@ -126,39 +161,53 @@ class OpenAICompatClient:
                 status: Any = "-"
                 text_body = ""
                 try:
-                    with self._slots:
-                        resp = self._client.post(url, headers=self._headers(), json=body,
-                                                 **({"timeout": timeout} if timeout else {}))
-                    status = resp.status_code
-                    if resp.status_code >= 400:
-                        text_body = resp.text
-                    if resp.status_code == 429:
+                    stream_mode = bool(body.get("stream"))
+                    if stream_mode:
+                        with self._slots:
+                            with self._client.stream("POST", url, headers=self._headers(), json=body,
+                                                     **({"timeout": timeout} if timeout else {})) as resp:
+                                status = resp.status_code
+                                if status >= 400:
+                                    text_body = resp.read().decode("utf-8", errors="replace")
+                                else:
+                                    text, reasoning_content, finish_reason, usage = _read_sse_stream(resp)
+                    else:
+                        with self._slots:
+                            resp = self._client.post(url, headers=self._headers(), json=body,
+                                                     **({"timeout": timeout} if timeout else {}))
+                        status = resp.status_code
+                        if status >= 400:
+                            text_body = resp.text
+                    if status == 429:
                         raise RateLimited("模型限速")
-                    if resp.status_code >= 500:
-                        raise GenerationError(f"模型服务 {resp.status_code}")
-                    if resp.status_code >= 400:
-                        step("大模型调用", f"{task} 被模型服务拒绝（{resp.status_code}），配置或请求有误，不重试", _level="ERROR",
-                             task=task, stage=stage, entry=entry, status=resp.status_code, attempt=attempt,
+                    if status >= 500:
+                        raise GenerationError(f"模型服务 {status}")
+                    if status >= 400:
+                        step("大模型调用", f"{task} 被模型服务拒绝（{status}），配置或请求有误，不重试", _level="ERROR",
+                             task=task, stage=stage, entry=entry, status=status, attempt=attempt,
                              cost_ms=round((time.perf_counter() - t0) * 1000), response=text_body)
-                        raise Rejected(f"模型服务拒绝请求 {resp.status_code}")
-                    data = resp.json()
-                    choice = data["choices"][0]
-                    text = choice["message"]["content"] or ""
-                    usage = data.get("usage") or {}
+                        raise Rejected(f"模型服务拒绝请求 {status}")
+                    if not stream_mode:
+                        data = resp.json()
+                        choice = data["choices"][0]
+                        text = choice["message"]["content"] or ""
+                        usage = data.get("usage") or {}
+                        finish_reason = choice.get("finish_reason")
+                        reasoning_content = choice["message"].get("reasoning_content")
                     cost = (time.perf_counter() - t0) * 1000
                     reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
                     # 思考 token、max_tokens、finish（length 表示被 max_tokens 截断）：调思考强度和上限时看这几项
                     step("大模型调用", f"{task} 返回：{status}，{cost:.0f}ms，第 {attempt + 1} 次，输出 {len(text)} 字，"
-                         f"finish={choice.get('finish_reason', '-')}，tokens {usage.get('prompt_tokens', '-')}/"
+                         f"finish={finish_reason or '-'}，tokens {usage.get('prompt_tokens', '-')}/"
                          f"{usage.get('completion_tokens', '-')}（思考 {reasoning if reasoning is not None else '-'}）",
                          task=task, stage=stage, entry=entry, model=body["model"], status=status, cost_ms=round(cost),
-                         attempt=attempt, finish_reason=choice.get("finish_reason"), usage=usage,
+                         attempt=attempt, finish_reason=finish_reason, usage=usage,
                          max_tokens=body.get("max_tokens"), output=text,
-                         reasoning_content=choice["message"].get("reasoning_content"))
+                         reasoning_content=reasoning_content)
                     gen.update(output=text, usage={"input": usage.get("prompt_tokens"),
                                                    "output": usage.get("completion_tokens"),
                                                    "total": usage.get("total_tokens"), "reasoning": reasoning},
-                               metadata={"finish_reason": choice.get("finish_reason"), "attempts": attempt + 1,
+                               metadata={"finish_reason": finish_reason, "attempts": attempt + 1,
                                          "status": status, "cost_ms": round(cost)})
                     return text
                 except Rejected:

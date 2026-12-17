@@ -76,9 +76,9 @@ def test_units_tag_the_assistant_and_skip_system_and_tool_messages():
     assert [(u.speaker, u.role) for u in units] == [(ME, "user"), (OTHERS, "assistant"), ("p_3", "participant"),
                                                     (OTHERS, "participant")]
     assert units[2].speaker_name == "张总"
-    # 转写线保持原来的取法：system、tool 也展开，assistant 记成 participant
-    legacy = MessageUnits().extract(_record("transcript.meeting", msgs[:4]))
-    assert [u.role for u in legacy] == ["user", "participant", "participant", "participant"]
+    # 转写线同样过滤掉误传的 system、tool 消息；assistant 在转写线里视作普通 participant
+    trans_units = MessageUnits().extract(_record("transcript.ambient", msgs[:4]))
+    assert [u.role for u in trans_units] == ["user", "participant"]
 
 
 # ---------------- 按条数切段 ----------------
@@ -108,10 +108,50 @@ def test_message_count_segmentation_hard_cut_soft_cut_and_tail():
 
 
 def test_agent_session_is_one_segment_however_long_the_pauses():
-    seg = MessageCountSegmentation(gap=AGENT_SESSION_GAP, max_messages=60, silence=600)
+    seg = MessageCountSegmentation(gap=AGENT_SESSION_GAP, max_messages=60, max_chars=30000, align_user_turn=True,
+                                   silence=600)
     units = _units(4, step_min=180, speakers=(ME,))           # 每条隔 3 小时
     plan = seg.plan(units, TailState(None), START + timedelta(days=2))
     assert [len(d.units) for d in plan.closed] == [4]
+
+
+def test_agent_session_char_limit_aligns_on_complete_qa_pairs():
+    """agent.session 触发字数软上限（30,000 字）或条数软上限后，不在 user 提问和 assistant 回答中间劈开，
+    而是等当前 assistant 回答完、在下一轮新的 user 提问开始前切段，保证每个 Segment 都是完整 QA。"""
+    seg = MessageCountSegmentation(gap=AGENT_SESSION_GAP, max_messages=60, max_chars=30000, align_user_turn=True,
+                                   silence=600)
+    msgs = [
+        _msg("q1", "user", 0, "Q1:" + "甲" * 10000),
+        _msg("a1", "assistant", 1, "A1:" + "乙" * 10000),
+        # 到 q2 结束累计超过 30,000 字，但此时停在 user 提问上：接下来的 a2 必须留在第一段完成 QA，不能在 a2 前切开！
+        _msg("q2", "user", 2, "Q2:" + "丙" * 11000),
+        _msg("a2", "assistant", 3, "A2:" + "丁" * 5000),
+        # 下一轮新的 user 提问 q3 到来时触发切段
+        _msg("q3", "user", 4, "Q3:总结一下"),
+        _msg("a3", "assistant", 5, "A3:好的，已总结"),
+    ]
+    units = MessageUnits(with_assistant=True).extract(_record("agent.session", msgs))
+    plan = seg.plan(units, TailState(None), START + timedelta(days=1))
+    assert [[u.locator["message_id"] for u in d.units] for d in plan.closed] == [
+        ["q1", "a1", "q2", "a2"],
+        ["q3", "a3"],
+    ]
+
+
+def test_transcript_merge_speaker_spaces_english_without_gluing_chinese():
+    """transcript.ambient 合并同一说话人连续分句：无标点英文自动补单空格防粘连，中文保持紧凑。"""
+    profiles, _ = default_registries(MockGenerator())
+    trans = profiles.select(_record("transcript.ambient", [_msg("a", "user", 0, "x")]))
+    en_units = MessageUnits().extract(_record("transcript.ambient", [
+        _msg("e1", "user", 0, "Let us ship"),
+        _msg("e2", "user", 0.1, "on Friday"),
+    ]))
+    zh_units = MessageUnits().extract(_record("transcript.ambient", [
+        _msg("z1", "user", 1, "周五下午"),
+        _msg("z2", "user", 1.1, "准时发版。"),
+    ]))
+    assert "Let us ship on Friday" in trans.renderer.render(SegmentDraft(tuple(en_units))).text
+    assert "周五下午准时发版。" in trans.renderer.render(SegmentDraft(tuple(zh_units))).text
 
 
 def test_chat_renders_one_line_per_message():
@@ -221,12 +261,16 @@ def test_understanding_prompt_gets_the_scene_before_the_material(env):
 
     gen.run = spy
     _write(svc, _item("transcript.ambient", "amb-s", [_msg("a", "user", 0, "早")]),
-           _item("agent.session", "sess-s", [_msg("a", "user", 0, "帮我查天气"), _msg("b", "assistant", 0.1, "晴")]))
+           _item("agent.session", "sess-s", [_msg("a", "user", 0, "帮我查天气"), _msg("b", "assistant", 0.1, "晴")],
+                 title="查询周末天气", context_info={"cwd": "/workspace/app", "git_branch": "feat/mm"}))
     clock.advance(timedelta(hours=1).total_seconds())
     _settle(clock, queue)
     got = dict(seen)
     assert "conversation/transcript.ambient" in got["observation.understand.transcript"]
     assert "AI 助手" in got["observation.understand.agent_session"]
+    assert "标题：查询周末天气" in got["observation.understand.agent_session"]
+    assert "cwd=/workspace/app" in got["observation.understand.agent_session"]
+    assert "git_branch=feat/mm" in got["observation.understand.agent_session"]
 
 
 # ---------------- 多模态：消息里的文件块自包含保存在 entries[].content 并投影至 text ----------------
