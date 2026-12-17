@@ -110,13 +110,15 @@ def default_registries(generator, segmentation=None, debounce_seconds: float | N
     from kristal.domain.memory.types.social_graph.model import SocialGraphModel
     from kristal.domain.observation.kinds.audio import audio_profile
     from kristal.domain.observation.kinds.conversation import agent_session_profile, transcript_profile
+    from kristal.domain.observation.kinds.document import doc_profile, note_profile
     from kristal.domain.observation.profiles import ProfileRegistry
     silence = segmentation.silence if segmentation is not None else 600
     if debounce_seconds is not None:
         for m in extra_models:
             m.debounce_seconds = debounce_seconds
     return (ProfileRegistry([audio_profile(generator, segmentation), transcript_profile(generator, segmentation),
-                             agent_session_profile(generator, silence)]),
+                             agent_session_profile(generator, silence),
+                             note_profile(generator), doc_profile(generator)]),
             MemoryModelRegistry([LifeTimelineModel(debounce_seconds, assign_delay, event_debounce, story_debounce),
                                  SocialGraphModel(debounce_seconds, social_delay),
                                  *extra_models]).configured(memory_types))

@@ -103,6 +103,7 @@ concurrency = 32
   - 配置 `[multimodal]` 后（可直接配置 `base_url` + `api_key_env` + `model` + `extra_body`，或通过 `base = "<models中的名字>"` 继承已有网关连接），所有多模态理解默认共用该模型；
   - 需要按模态拆分模型时，可在 `[stages]` 中按需覆盖 `"observation.describe.image"`、`"observation.describe.audio"`、`"observation.describe.video"`（优先级：`stages.<具体阶段> > [multimodal] > NoopMediaDescriber`）。
 - **流式网关兼容（`stream = true`）**：部分多模态模型（如 Omni 系列处理 `input_audio` 时）要求请求体 `stream = true`。`OpenAICompatClient` 原生支持在 `stream = true` 时走 SSE 流式接收并自动拼接 `delta.content` 与末尾 `usage` 后同步返回完整文本。
+- **应理解尽理解与失败自动退化**：统一用一套多模态理解器承接 `image` / `audio` / `video`（配了对象存储 S3 时音视频优先签外网只读 URL，本地无 S3 时走 Base64 并设默认 `max_media_mb = 50` 内存软护栏）。若文件超出软上限、格式损坏、时长超模型规格或模型调用报错，统一记 `WARNING` 日志并返回 `None`，下游自动退化为 `[图片]` / `[音频]` / `[视频]` 占位符，原文件 `blob_id` 完整保留在 `Segment.entries` 中，绝不中断 `Segment` 生产。
 
 ```toml
 [multimodal]

@@ -24,6 +24,8 @@ _AUDIO_EXT_MAP = {
     "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a",
     "audio/aac": "aac", "audio/ogg": "ogg", "audio/flac": "flac", "audio/webm": "webm",
 }
+DEFAULT_MAX_MEDIA_MB = 50
+_MULTIMODAL_KEYS = _MODEL_KEYS | {"max_media_mb"}
 
 
 def _audio_format(mime_type: str, name: str = "") -> str:
@@ -98,9 +100,10 @@ class LlmMediaDescriber(MediaDescriber):
     """基于通用 OpenAI 兼容多模态 `/chat/completions`（支持非流式与 `stream: true` SSE）的理解器实现。"""
 
     def __init__(self, targets: dict[str, tuple[ModelEntry, StageEntry | None]],
-                 clients: dict[str, OpenAICompatClient]):
+                 clients: dict[str, OpenAICompatClient], *, max_media_bytes: int = DEFAULT_MAX_MEDIA_MB * 1024 * 1024):
         self.targets = targets
         self.clients = clients
+        self.max_media_bytes = max_media_bytes
         self.mock = MockMediaDescriber()
 
     def request_body(self, inp: MediaDescribeInput) -> tuple[str, StageEntry | None, dict[str, Any]] | None:
@@ -153,11 +156,14 @@ class LlmMediaDescriber(MediaDescriber):
         return cleaned or None
 
 
-def _resolve_multimodal_entry(cfg: Mapping[str, Any], models: dict[str, ModelEntry]) -> ModelEntry:
+def _resolve_multimodal_entry(cfg: Mapping[str, Any], models: dict[str, ModelEntry]) -> tuple[ModelEntry, int]:
     cfg_dict = _obj(dict(cfg), "multimodal")
-    unknown = set(cfg_dict) - _MODEL_KEYS
+    unknown = set(cfg_dict) - _MULTIMODAL_KEYS
     if unknown:
-        raise LlmConfigError(f"multimodal 有不认识的字段：{sorted(unknown)}，可用 {sorted(_MODEL_KEYS)}")
+        raise LlmConfigError(f"multimodal 有不认识的字段：{sorted(unknown)}，可用 {sorted(_MULTIMODAL_KEYS)}")
+    max_mb = cfg_dict.get("max_media_mb", DEFAULT_MAX_MEDIA_MB)
+    if not isinstance(max_mb, (int, float)) or isinstance(max_mb, bool) or max_mb <= 0:
+        raise LlmConfigError("multimodal.max_media_mb 必须是大于 0 的数字")
     base_entry = models.get(cfg_dict["base"]) if cfg_dict.get("base") else None
     if cfg_dict.get("base") and base_entry is None:
         raise LlmConfigError(f"multimodal.base 引用了不存在的模型：{cfg_dict['base']!r}")
@@ -184,7 +190,8 @@ def _resolve_multimodal_entry(cfg: Mapping[str, Any], models: dict[str, ModelEnt
     )
     temp = cfg_dict["temperature"] if "temperature" in cfg_dict else (base_entry.temperature if base_entry else None)
     max_tok = cfg_dict["max_tokens"] if "max_tokens" in cfg_dict else (base_entry.max_tokens if base_entry else None)
-    return ModelEntry("multimodal", provider, model_name or "multimodal", ep, temp, max_tok, extra_body, stream)
+    entry = ModelEntry("multimodal", provider, model_name or "multimodal", ep, temp, max_tok, extra_body, stream)
+    return entry, int(max_mb * 1024 * 1024)
 
 
 def build_media_describer(raw: Mapping[str, Any], secret: Callable[[str], str | None], *,
@@ -198,7 +205,10 @@ def build_media_describer(raw: Mapping[str, Any], secret: Callable[[str], str | 
 
     models = _resolve_models(_obj(raw.get("models", {}), "models")) if (raw.get("models") or has_stage) else {}
     stages = _resolve_stages({k: v for k, v in stages_raw.items() if k in MULTIMODAL_STAGES.values()}, models)
-    default_mm = _resolve_multimodal_entry(_obj(mm_raw, "multimodal"), models) if mm_raw is not None else None
+    default_mm, max_bytes = (
+        _resolve_multimodal_entry(_obj(mm_raw, "multimodal"), models)
+        if mm_raw is not None else (None, DEFAULT_MAX_MEDIA_MB * 1024 * 1024)
+    )
 
     targets: dict[str, tuple[ModelEntry, StageEntry | None]] = {}
     for media_type, stage_name in MULTIMODAL_STAGES.items():
@@ -223,4 +233,4 @@ def build_media_describer(raw: Mapping[str, Any], secret: Callable[[str], str | 
         ep = Endpoint(**{k: v for k, v in m.endpoint.items() if k != "api_key_env"}, api_key=key)
         ident = (ep, m.model)
         clients[m.name] = shared.get(ident) or shared.setdefault(ident, client_factory(ep))
-    return LlmMediaDescriber(targets, clients)
+    return LlmMediaDescriber(targets, clients, max_media_bytes=max_bytes)

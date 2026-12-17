@@ -27,6 +27,8 @@ class ObservationProfile:
     understander: SegmentUnderstander
     builder: ObservationBuilder
     accepts: Callable[[ItemRecord], bool] = field(default=lambda item: True)
+    # 静态快照型素材（如 document/*、media/file）各切片自带标题脉络、无需串行等待上一段生成滚动摘要：开启后多段并发调理解模型
+    parallel_understand: bool = False
 
     @property
     def stages(self) -> tuple[str, ...]:

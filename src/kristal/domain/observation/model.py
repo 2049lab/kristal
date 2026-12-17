@@ -101,6 +101,7 @@ class Unit:
     # 没订正过的为空，段的身份和以前一样（上线不会让已有的段变身份）
     corrected_speaker: str | None = None
     seq: int = 0                         # 同一条原文内提取出的单调递增序号（保序与粗粒度坐标下防撞键）
+    context_header: str = ""             # 文档/章节级纯文本标题上下文（仅投影至 Segment.text 与多模态理解，不污染 entries 块）
 
     @property
     def ref(self) -> UnitRef:

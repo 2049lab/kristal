@@ -751,11 +751,14 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
 
         assert k.flush(timeout=30)
 
-        # 4. 校验尚未接入观察层的类型保持 segmenting == "skipped"，agent.session 进入了 Segment
-        for ext in ("album-whiteboard", "voice-memo-01", "vid-walkthrough", "raw-spec-pdf", "note-sqlite-wal",
-                    "doc-handbook", "card-ddia"):
+        # 4. 校验尚未接入观察层的类型保持 segmenting == "skipped"，已接入的 agent.session 与 document/{note,doc} 进入了 Segment
+        for ext in ("album-whiteboard", "voice-memo-01", "vid-walkthrough", "raw-spec-pdf", "card-ddia"):
             got_item = k.item("u_uni", id_by_ext[ext])["item"]
             assert got_item["processing"]["segmenting"] == "skipped", ext
+        for ext in ("note-sqlite-wal", "doc-handbook"):
+            got_doc = k.item("u_uni", id_by_ext[ext])["item"]
+            assert got_doc["processing"]["segmenting"] == "done", ext
+        assert k.segments("u_uni", kinds=["document"])["total"] == 2
 
         album_item = k.item("u_uni", id_by_ext["album-whiteboard"])["item"]
         assert [f["ref"]["blob_id"] for f in album_item["payload"]["files"]] == [b_img1["blob_id"], b_img2["blob_id"]]
@@ -854,13 +857,10 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
 
         # 8. Segment 层查询未配置切段规则的 kind/subtype 或未切段原文的 thread_id → 42203 segmenting_not_supported
         for bad_kw, expected_unsup in (
-            ({"kinds": ["document"]}, ["document/*"]),
             ({"kinds": ["event"]}, ["event/*"]),
             ({"kinds": ["custom"]}, ["custom/*"]),
             ({"subtypes": ["video"]}, ["video"]),
             ({"subtypes": ["file"]}, ["file"]),
-            ({"subtypes": ["note"]}, ["note"]),
-            ({"subtypes": ["doc"]}, ["doc"]),
             ({"subtypes": ["support.ticket"]}, ["support.ticket"]),
             ({"kinds": ["media"], "subtypes": ["audio", "video"]}, ["media/video"]),
             ({"thread_ids": ["vid-walkthrough"]}, ["media/video"]),
@@ -965,12 +965,12 @@ def test_http_server_strict_blobs_batch_foundational_types_and_segment_guard(tmp
 
         tok = kc._call("POST", "/v1/tokens", "u_web", {"scopes": ["segments:read"]})["token"]
         raw_resp = tc.post("/v1/segments:list", headers={"Authorization": f"Bearer {tok}"},
-                           json={"subtypes": ["doc"]})
+                           json={"subtypes": ["video"]})
         assert raw_resp.status_code == 422
         body = raw_resp.json()
         assert body["code"] == 42203
         assert body["data"]["error"] == "segmenting_not_supported"
-        assert body["data"]["details"]["unsupported"] == ["doc"]
+        assert body["data"]["details"]["unsupported"] == ["video"]
 
 
 @pytest.mark.parametrize("storage_mode", ["memory", "sqlite"])
@@ -1191,4 +1191,230 @@ def test_batch1_inline_multimodal_auto_blob_optional_describer_and_http_sdk_symm
         segs_after = kc.segments("u_http_mm", order="asc")["segments"]
         assert [s["seq"] for s in segs_after] == [0, 1]
         assert segs_after[0]["segment_id"] == segs[0]["segment_id"]
+
+
+def test_batch2_document_note_and_doc_block_segmentation_multimodal_and_graceful_degradation(tmp_path):
+    """批次 2 全链路验证（document/note 与 document/doc）：
+    1) Kristal 与 KristalClient 对称支持 k.add(content=...) 快捷写入（字符串或图文块数组，默认 silence=0 写入即成段）；
+    2) 按 ContentBlock 边界切分 + 单条无 speaker/role 的 entries + Markdown 代码块/表格保护（含懒人超大单块安全预拆）；
+    3) 多模态理解“应理解尽理解、失败自动退化”：
+       - 正常图片结合文档标题与前后段落生成 description；
+       - 超过 max_media_mb 的大视频与模型报错的损坏音频均记 WARNING 并优雅退化为 [视频：...] / [音频：...]，原文件 blob_id 保留，不中断成段；
+    4) 增量修改长文档第 2 节时，第 1 节（seq=0）segment_id 保持不变且零重复模型调用；
+    5) 当前阶段仅打通至 Segment 层，不写入 life_timeline / social_graph 记忆。
+    """
+    png_bytes = b"\x89PNG\r\n\x1a\nsharding-architecture-diagram"
+    oversized_mp4 = b"\x00\x00\x00\x18ftypmp42" + (b"v" * (2 * 1024 * 1024))  # 2 MiB（设置 max_media_mb = 1 触发软护栏退化）
+    corrupt_wav = b"RIFF\x10\x00\x00\x00WAVEcorrupt-audio"
+
+    arch_path = tmp_path / "sharding-router.png"
+    arch_path.write_bytes(png_bytes)
+
+    # ---------- 1. 本地库模式：k.add(content="...", subtype="note") 写入即闭合，不进记忆层 ----------
+    with Kristal(data_dir=tmp_path / "lib_doc", storage="sqlite", pipeline="local", app="obsidian",
+                 llm_provider="mock", pipeline_silence_seconds=600, pipeline_debounce_seconds=1) as k_doc:
+        # 注意 pipeline_silence_seconds=600（10分钟），但文档规则包 silence=0，无需调 flush 也会立即成段！
+        [r_note] = k_doc.add(
+            content="## 今日架构复盘\n先开启双写对账跑满 48 小时，确认零差异后再切读流量。",
+            subtype="note",
+            title="迁移复盘手记",
+            user_id="u_doc",
+            external_id="note-instant-1",
+            occurred_at="2026-12-22T10:00:00+08:00",
+        )
+        assert r_note["status"] == "accepted"
+        import time as _t
+        deadline = _t.time() + 10
+        while _t.time() < deadline:
+            if k_doc.item("u_doc", r_note["item_id"])["item"]["processing"]["segmenting"] == "done":
+                break
+            _t.sleep(0.1)
+        assert k_doc.item("u_doc", r_note["item_id"])["item"]["processing"]["segmenting"] == "done"
+
+        note_segs = k_doc.segments("u_doc", subtypes=["note"])["segments"]
+        assert len(note_segs) == 1
+        assert len(note_segs[0]["entries"]) == 1
+        assert "speaker" not in note_segs[0]["entries"][0] and "role" not in note_segs[0]["entries"][0]
+        assert "# 迁移复盘手记" in note_segs[0]["text"]
+        assert k_doc.flush(timeout=15, user_id="u_doc")
+        assert k_doc.memories("u_doc")["memories"] == []
+        assert k_doc.social_memories("u_doc")["memories"] == []
+
+        # 验证“懒人单超大 Markdown 块”（>6,000 字，含代码块与表格）自动按标题切段且不劈裂代码块/表格
+        code_block = "```sql\n" + "\n".join(f"SELECT * FROM orders_{i:02d} WHERE user_id = 1;" for i in range(40)) + "\n```"
+        md_table = "| 分片 | QPS | 延迟 |\n|---|---|---|\n" + "\n".join(f"| db_{i:02d} | 2000 | 4ms |" for i in range(30))
+        giant_md = (
+            "## 第一章 路由规则\n\n" + ("路由一致性哈希说明段落。" * 220) + "\n\n" + code_block + "\n\n"
+            "## 第二章 分片压测表\n\n" + ("压测基线说明段落。" * 220) + "\n\n" + md_table
+        )
+        assert len(giant_md) > 6500
+        [r_giant] = k_doc.add(content=giant_md, subtype="doc", title="超长单块方案", user_id="u_doc",
+                              external_id="doc-giant-1", occurred_at="2026-12-22T11:00:00+08:00")
+        assert r_giant["status"] == "accepted" and k_doc.flush(timeout=15, user_id="u_doc")
+        giant_segs = k_doc.segments("u_doc", thread_ids=["doc-giant-1"], order="asc")["segments"]
+        assert len(giant_segs) >= 2
+        assert [s["seq"] for s in giant_segs] == list(range(len(giant_segs)))
+        assert any(code_block in s["text"] for s in giant_segs), "围栏代码块必须完整保留在同一段中不被劈断"
+        assert any(md_table in s["text"] for s in giant_segs), "Markdown 表格必须完整保留在同一段中不被劈断"
+
+    # ---------- 2. HTTP Server (strict) + KristalClient：长文档多块切段 + 多模态软上限/报错退化 + 增量编辑免重算 ----------
+    mm_cfg = {
+        "models": {"m": {"provider": "mock"}},
+        "stages": {"default": {"model": "m"}},
+        "jev": {"provider": "mock"},
+        "multimodal": {"provider": "mock", "max_media_mb": 1},  # 设 1 MiB 软上限以触发 2 MiB 视频自动退化
+    }
+    app = create_app(Settings(
+        _env_file=None, storage="sqlite", pipeline="local",
+        data_dir=tmp_path / "srv_doc", log_dir=tmp_path / "srv_doc_logs",
+        auth_mode="strict", admin_token="adm-doc", mock_data_dir=None,
+        llm_provider="config", models_config=mm_cfg,
+        pipeline_silence_seconds=0, pipeline_debounce_seconds=1,
+    ))
+    with TestClient(app) as tc:
+        reg = tc.post("/admin/v1/apps", headers={"X-Admin-Token": "adm-doc"}, json={
+            "app_id": "wiki-sync", "name": "知识库同步", "owner": "team",
+            "account_domain": "prod", "trust": "first_party", "read_scopes": ["*/*"],
+        }).json()["data"]
+        kc = KristalClient("http://testserver", reg["ak"], reg["sk"], client=tc)
+
+        describer = app.state.runtime.services.ctx.media_describer
+        orig_describe = describer.describe
+        desc_calls = []
+
+        def flaky_describe(inp, *, trace="-"):
+            desc_calls.append((inp.media_type, inp.name, inp.context))
+            if inp.name == "corrupt.wav":
+                raise RuntimeError("Invalid audio codec header")
+            return orig_describe(inp, trace=trace)
+
+        describer.describe = flaky_describe
+
+        sec1_text = "## 1. 背景与读写路由架构\n" + ("单表突破八亿行，按 user_id 哈希拆分为 16 库 64 表。" * 70)
+        table_text = "| 阶段 | 读流量 | 回滚 |\n|---|---|---|\n| 一 | 旧库 | 关异步 |\n| 二 | 灰度 | 切回 |"
+        sec2_text = "## 2. 压测录屏与排期\n" + ("两万 QPS 下 P99 稳定在 8ms，下周三凌晨执行切换。" * 60)
+
+        [w_doc] = kc.add(
+            content=[
+                {"type": "text", "format": "markdown", "text": sec1_text},
+                {"type": "image", "data": arch_path, "name": "sharding-router.png"},
+                {"type": "text", "format": "markdown", "text": table_text},
+                {"type": "text", "format": "markdown", "text": sec2_text},
+                {"type": "video", "data": oversized_mp4, "name": "stress-record.mp4", "mime_type": "video/mp4"},
+                {"type": "audio", "data": corrupt_wav, "name": "corrupt.wav", "mime_type": "audio/wav"},
+            ],
+            attachments=[
+                {"type": "file", "data": b"-- rollback sql\nDROP TABLE tmp;", "name": "rollback.sql",
+                 "mime_type": "text/x-sql"},
+            ],
+            subtype="doc",
+            title="订单库分库分表技术方案",
+            author="陈明",
+            url="https://docs.example.com/sharding",
+            occurred_at="2026-12-22T14:00:00+08:00",
+            user_id="u_wiki",
+            external_id="doc-sharding-01",
+        )
+        assert w_doc["status"] == "accepted"
+
+        fl = kc._call("POST", "/v1/memories:flush", "u_wiki", {})
+        deadline = _t.time() + 15
+        while fl["status"] == "running" and _t.time() < deadline:
+            _t.sleep(0.1)
+            fl = kc._call("GET", f"/v1/memories/flushes/{fl['flush_id']}", "u_wiki")
+        assert fl["status"] == "done"
+
+        doc_segs = kc.segments("u_wiki", subtypes=["doc"], order="asc")["segments"]
+        assert len(doc_segs) == 2
+        assert [s["seq"] for s in doc_segs] == [0, 1]
+
+        # 第 0 段：包含第 1 节正文 + 正常理解出的架构图 description + 表格，单条无 speaker entry
+        s0, s1 = doc_segs
+        assert len(s0["entries"]) == 1 and "speaker" not in s0["entries"][0]
+        assert [b["type"] for b in s0["entries"][0]["content"]] == ["text", "image", "text"]
+        assert "订单库分库分表技术方案" in s0["entries"][0]["content"][1]["description"]
+        assert "# 订单库分库分表技术方案" in s0["text"] and "| 阶段 | 读流量 | 回滚 |" in s0["text"]
+
+        # 第 1 段：超 1 MiB 软上限的视频与抛异常的损坏音频均优雅退化为占位符，原文件 blob_id 与末尾附件完整保留！
+        assert [b["type"] for b in s1["entries"][0]["content"]] == ["text", "video", "audio", "file"]
+        assert "description" not in s1["entries"][0]["content"][1]
+        assert "description" not in s1["entries"][0]["content"][2]
+        assert "[视频：stress-record.mp4]" in s1["text"]
+        assert "[音频：corrupt.wav]" in s1["text"]
+        assert "[文件：rollback.sql]" in s1["text"]
+        assert kc.read_blob("u_wiki", s1["entries"][0]["content"][1]["ref"]["blob_id"]) == oversized_mp4
+
+        # 增量修改第 2 节文字再次提交同一 external_id：第 0 段（s0）哈希不变、不重新调多模态模型！
+        calls_before = len(desc_calls)
+        [w_doc_v2] = kc.add(
+            content=[
+                {"type": "text", "format": "markdown", "text": sec1_text},
+                {"type": "image", "data": arch_path, "name": "sharding-router.png"},
+                {"type": "text", "format": "markdown", "text": table_text},
+                {"type": "text", "format": "markdown", "text": sec2_text + "\n补充：切流窗口调整为周四凌晨两点。"},
+            ],
+            subtype="doc",
+            title="订单库分库分表技术方案",
+            author="陈明",
+            url="https://docs.example.com/sharding",
+            occurred_at="2026-12-22T14:00:00+08:00",
+            user_id="u_wiki",
+            external_id="doc-sharding-01",
+        )
+        assert w_doc_v2["status"] == "updated" and w_doc_v2["version"] == 2
+        fl2 = kc._call("POST", "/v1/memories:flush", "u_wiki", {})
+        deadline = _t.time() + 15
+        while fl2["status"] == "running" and _t.time() < deadline:
+            _t.sleep(0.1)
+            fl2 = kc._call("GET", f"/v1/memories/flushes/{fl2['flush_id']}", "u_wiki")
+        assert fl2["status"] == "done"
+
+        assert len(desc_calls) == calls_before, "第 0 段未改动，不应重复调用多模态理解"
+        doc_segs_v2 = kc.segments("u_wiki", subtypes=["doc"], order="asc")["segments"]
+        assert len(doc_segs_v2) == 2
+        assert doc_segs_v2[0]["segment_id"] == s0["segment_id"]
+        assert doc_segs_v2[1]["segment_id"] != s1["segment_id"]
+        assert "周四凌晨两点" in doc_segs_v2[1]["text"]
+
+        # 4. 验证多图多章节文档在 T2 内并发执行多模态描述与章节理解（4 张不同图片 + 4 个章节，每调耗时 0.15s：
+        #    若串行至少需 8 * 0.15 = 1.20s，有界并发应在 ~0.45s 内完成，且 Observation.pending 始终为空无未闭合状态）
+        import threading
+        active_mm, max_mm = 0, 0
+        mm_lock = threading.Lock()
+
+        def slow_mm_describe(inp, *, trace="-"):
+            nonlocal active_mm, max_mm
+            with mm_lock:
+                active_mm += 1
+                max_mm = max(max_mm, active_mm)
+            try:
+                _t.sleep(0.12)
+                return orig_describe(inp, trace=trace)
+            finally:
+                with mm_lock:
+                    active_mm -= 1
+
+        describer.describe = slow_mm_describe
+        blocks_parallel = []
+        for idx in range(4):
+            blocks_parallel.append({"type": "text", "format": "markdown",
+                                    "text": f"## 第 {idx + 1} 章\n" + ("章节核心设计说明文字。" * 130)})
+            blocks_parallel.append({"type": "image", "data": b"\x89PNG\r\n\x1a\nimg-" + str(idx).encode(),
+                                    "name": f"fig-{idx}.png"})
+        t_par0 = _t.perf_counter()
+        [w_par] = kc.add(content=blocks_parallel, subtype="doc", title="并发切段压测文档",
+                         occurred_at="2026-12-22T16:00:00+08:00", user_id="u_par", external_id="doc-parallel-4")
+        assert w_par["status"] == "accepted"
+        deadline = _t.time() + 10
+        while _t.time() < deadline:
+            if kc.item("u_par", w_par["item_id"])["item"]["processing"]["segmenting"] == "done":
+                break
+            _t.sleep(0.03)
+        elapsed_par = _t.perf_counter() - t_par0
+        assert max_mm >= 2, f"Expected concurrent multimodal calls, got max_mm={max_mm}"
+        assert elapsed_par < 0.9, f"Expected parallel T2 speedup, took {elapsed_par:.2f}s"
+        par_segs = kc.segments("u_par", order="asc")["segments"]
+        assert [s["seq"] for s in par_segs] == [0, 1, 2, 3]
+        obs_rec = app.state.runtime.pipeline.observations.get("prod", "u_par", par_segs[0]["observation_id"])
+        assert obs_rec.pending == [] and obs_rec.tail_days == []
 

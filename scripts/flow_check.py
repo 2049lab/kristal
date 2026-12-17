@@ -411,7 +411,10 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
 
     # ---------- 删除与注销 ----------
     f = "删除与注销"
-    r.check(f, "删还没进入观察层的原文", c.call("DELETE", f"/v1/items/{res['item_id']}", "as").status_code == 200)
+    unobs = j(c.call("POST", "/v1/items:batch", "as", body={"items": [
+        {**env, "kind": "custom", "subtype": "x.assistant.draft", "external_id": "flow-unobs", "payload": {"k": 1}}
+    ]}))["results"][0]["item_id"]
+    r.check(f, "删还没进入观察层的原文", c.call("DELETE", f"/v1/items/{unobs}", "as").status_code == 200)
     dd = c.call("POST", "/v1/data:delete", "rec", body={"filter": {"subtypes": ["audio", "transcript.*"]}})
     st = j(c.call("GET", f"/v1/data/deletions/{j(dd)['deletion_id']}", "rec"))
     r.check(f, "按条件删：没进入观察层的删除，进入了的跳过（证据不能删）", st["status"] == "done"
