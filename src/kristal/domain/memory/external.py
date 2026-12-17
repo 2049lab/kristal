@@ -207,7 +207,7 @@ class ExternalMemoryModel(MemoryModel):
     config_model: ClassVar[type[BaseModel]] = NoOptions
     default_enabled = False                 # 外部框架默认不启用：部署方在 [memory_types.<名字>] 里显式打开
     sources = ("conversation/*",)
-    debounce_seconds = 30                   # 【初值】
+    debounce_seconds = 1800                 # 【初值】
     narration = "first"
     # True：改写时基类先按 ID 删掉旧版产生的外部记忆，再把新版交给 apply（适合只新增、不修改的框架，如 mem0 2.x）；
     # False：旧版 ID 随 rewritten 交给 apply，怎么处理由子类决定（如写反例）
