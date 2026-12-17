@@ -221,7 +221,8 @@ Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant]
 | `at` | `local_time` | 否 | 结果送回的时间 |
 
 ### document
-样例：[document-web-article.json](examples/items/document-web-article.json)
+
+面向调用方已组织为有序 `ContentBlock[]` 的笔记与结构化文档（`document/note` 为用户本人的第一手记录如备忘录、日记、随想；`document/doc` 为结构化文档或参考资料如飞书/Notion 文档、技术方案、Wiki）。未解析的任意原始文件（如整份 PDF、Word、Excel、HTML、代码源文件）走 [`media/file`](#media)。
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -229,11 +230,10 @@ Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant]
 | `url` | `string` | 否 | 原始地址 |
 | `canonical_url` | `string` | 否 | 规范化后的地址 |
 | `language` | `string` | 否 | 语言，如 `zh` |
-| `author` | `string` | 否 | 作者 |
+| `author` | `string` | 否 | 作者（`document/doc` 用于区分本人产出与外部作者） |
 | `published_at` | `local_time` | 否 | 发布时间 |
-| `content` | [ContentBlock](#contentblock)`[]` | 是 | 正文，按阅读顺序排列；正文里的图片等放在它出现的位置 |
-| `transcript` | [Transcript](#transcript) | 否 | 如视频页的字幕 |
-| `attachments` | [ContentBlock](#contentblock)`[]` | 否 | 附件：不在正文里、随文档附带的文件，如页面提供下载的 PDF、邮件附件 |
+| `content` | [ContentBlock](#contentblock)`[]` | 是 | 正文，按阅读顺序排列；正文里的图片、音视频、Markdown 表格等放在它原本出现的位置（支持预传 `blob_id` 或直接内联 Base64 / SDK `Path`） |
+| `attachments` | [ContentBlock](#contentblock)`[]` | 否 | 附件：不在正文穿插位置、随文档附带的文件，切段时归入末段末尾 |
 
 `content` 和 `attachments` 都是内容块，服务对两者同样理解和清洗，区别只在**是否属于正文**：
 

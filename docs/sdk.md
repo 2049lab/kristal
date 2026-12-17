@@ -169,9 +169,10 @@ print(k.catalog("u_alex"))
 ## 2. 多模态文件存取（Multimodal Blobs）
 
 ### 使用场景
-- **对话/文档内联多模态免手动传 `blob_id`**：调用 `k.add(messages=...)` 或 `k.add(items=...)`（`Kristal` 本地库与 `KristalClient` 远端客户端行为一致）时，消息或文档内容块可直接传入：
+- **对话/文档内联多模态免手动传 `blob_id`**：调用 `k.add(messages=...)`、`k.add(content=..., subtype="note" | "doc")` 或 `k.add(items=...)`（`Kristal` 本地库与 `KristalClient` 远端客户端行为一致）时，消息或文档内容块可直接传入：
   - Python 本机 `pathlib.Path` 对象或 `bytes`（如 `{"type": "image", "data": Path("./error.png")}`），客户端自动在本地流式调 `put_blob()` 秒传去重换取 `blob_id`；
-  - 内联 Base64 / `data:<mime>;base64,...` 字符串，或原样透传 OpenAI `image_url` / `input_audio`、Anthropic `source.type="base64"` 多模态消息块，服务端自动解码落盘并原地替换为标准 `ref: {"blob_id": "blob_..."}`（**注**：HTTP JSON 接口仅接收 Base64/URL/`blob_id`，不接收客户端本机磁盘路径字符串）。
+  - 内联 Base64 / `data:<mime>;base64,...` 字符串，或原样透传 OpenAI `image_url` / `input_audio`、Anthropic `source.type="base64"` 多模态消息块，服务端自动解码落盘并原地替换为标准 `ref: {"blob_id": "blob_..."}`（**注**：HTTP JSON 接口仅接收 Base64/URL/`blob_id`，不接收客户端本机磁盘路径字符串）；
+  - 写个人笔记或文档时，可直接调 `k.add(content="## 标题\n正文...", subtype="note", title="...", user_id="...")` 或传入图文 `ContentBlock[]` 列表（可选带 `author`、`url`、`attachments`），无需手拼完整 `Item` 信封。
 - **独立上传本地大录音、高清视频或大型 PDF 文档**：单文件独立上传（单文件上限 200 MiB）时可直接调 `put_blob()` / `put_blobs()` 拿到 `blob_id`。
 - **大文件低内存流式保障**：传入本地 `Path` 或二进制流对象时，内部按 **1 MiB 分块**流式计算 SHA-256（同用户同 App 已传过相同内容直接秒传复用 `blob_id`、零重复落盘）并流式写入临时文件后原子替换，处理百兆级长录音峰值堆内存仅约 2 MiB。
 - **在本地记忆可视化 App 中播放原声或展示图片**：

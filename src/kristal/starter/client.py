@@ -85,18 +85,25 @@ class KristalClient:
     # ---------------- 和库形态同名的方法 ----------------
 
     def add(self, messages: Iterable[Mapping[str, Any]] | None = None, *, user_id: str,
+            content: str | Sequence[Mapping[str, Any]] | None = None,
             items: Iterable[Mapping[str, Any]] | None = None, defaults: Mapping[str, Any] | None = None,
-            external_id: str | None = None, thread_id: str | None = None, subtype: str = "transcript.ambient",
-            visibility: str | None = None, title: str | None = None, context_info: Mapping[str, Any] | None = None,
+            external_id: str | None = None, thread_id: str | None = None, subtype: str | None = None,
+            visibility: str | None = None, title: str | None = None, author: str | None = None,
+            url: str | None = None, attachments: Sequence[Mapping[str, Any]] | None = None,
+            occurred_at: str | None = None, context_info: Mapping[str, Any] | None = None,
             source: Mapping[str, Any] | None = None, metadata: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         from .sdk import Kristal, _prepare_sdk_media_blocks
         batch = [dict(x) for x in items or []]
         if messages is not None:
-            batch.append(Kristal._conversation(list(messages), external_id, thread_id, subtype, visibility,
-                                               title=title, context_info=context_info, source=source,
+            batch.append(Kristal._conversation(list(messages), external_id, thread_id, subtype or "transcript.ambient",
+                                               visibility, title=title, context_info=context_info, source=source,
                                                metadata=metadata))
+        if content is not None:
+            batch.append(Kristal._document(content, external_id, thread_id, subtype or "note", visibility,
+                                           title=title, author=author, url=url, attachments=attachments,
+                                           occurred_at=occurred_at, source=source, metadata=metadata))
         if not batch:
-            raise ValueError("messages 和 items 至少给一个")
+            raise ValueError("messages、content 和 items 至少给一个")
         batch = _prepare_sdk_media_blocks(
             batch,
             lambda d, *, mime_type, name=None: self.put_blob(d, user_id=user_id, mime_type=mime_type, name=name),

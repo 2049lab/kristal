@@ -8,9 +8,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
 from dataclasses import replace
 from datetime import timedelta
-from typing import Any
+from typing import Any, Callable, Sequence, TypeVar
 
 from kristal.domain import timeutil
 from kristal.domain.graph.directory import OTHERS
@@ -28,6 +30,21 @@ from .tasks import TaskHandler, TaskName
 
 MAX_DRAFTS_PER_RUN = 20  # 一次 T2 最多生成几段【初值】：存量导入时任务时长有上界，其余放回尾部、立即再排一次
 MAX_INLINE_DESCRIBE_BYTES = 25 * 1024 * 1024  # 单次送入多模态描述器的媒体体积上限【初值】
+MAX_T2_CONCURRENCY = 8   # 单次 T2 内多模态描述与静态文档多段理解的最大并发工作线程数（底层另受模型 endpoint.concurrency 限流）
+_T = TypeVar("_T")
+_R = TypeVar("_R")
+
+
+def _parallel_map(fn: Callable[[_T], _R], items: Sequence[_T], max_workers: int = MAX_T2_CONCURRENCY) -> list[_R]:
+    """有界并发执行并透传 contextvars（确保子线程日志与 Langfuse 继承同一 trace_id）；单元素直接当前线程执行零开销。"""
+    if not items:
+        return []
+    if len(items) == 1 or max_workers <= 1:
+        return [fn(items[0])] if len(items) == 1 else [fn(x) for x in items]
+    workers = min(max_workers, len(items))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(contextvars.copy_context().run, fn, item) for item in items]
+        return [f.result() for f in futs]
 
 
 class SegmentObservation(TaskHandler):
@@ -141,7 +158,7 @@ class SegmentObservation(TaskHandler):
              closed=plan.closed, drafts=drafts, deferred=deferred, tail=plan.tail,
              still_superseded=sorted(superseded))
 
-        # 6. 逐段渲染、理解（调模型，事务外）
+        # 6. 渲染、多模态描述与理解（事务外：跨草稿媒体并发描述；静态文档类各章节并发理解，流式对话类串行承接滚动进展）
         kept_segs = [s for s in rt.segments.of_observation(d, u, oid, now - timedelta(days=36500), now + timedelta(days=36500))
                      if s.segment_id not in superseded]
         state = obs.state if not superseded else profile.builder.rebuild(kept_segs)
@@ -149,26 +166,56 @@ class SegmentObservation(TaskHandler):
         sup_seqs = sorted(s.seq for s in superseded.values())
         base_seq = (max(s.seq for s in kept_segs) + 1) if kept_segs else 0
         describer: MediaDescriber | None = ctx.media_describer
-        desc_cache: dict[tuple[str, str, str], str | None] = {}
+        enriched_drafts = _enrich_drafts_media(ctx, d, u, drafts, describer, task.trace)
+        rendered_list = [profile.renderer.render(edr) for edr in enriched_drafts]
+        all_person_codes = list(dict.fromkeys(c for r in rendered_list for c in r.persons))
+        shared_cards = rt.persons(d, u, all_person_codes) if all_person_codes else {}
+
         new_segments: list[Segment] = []
-        for n, dr in enumerate(drafts, 1):
-            enriched_dr = _enrich_draft_media(ctx, d, u, dr, describer, desc_cache, task.trace)
-            r = profile.renderer.render(enriched_dr)
-            progress = profile.builder.context_for(state, r.label.visibility)
-            step("6 渲染", f"第 {n}/{len(drafts)} 段渲染完成：{timeutil.iso(r.start)} ~ {timeutil.iso(r.end)}，"
-                 f"{len(r.entries)} 条，{len(r.text)} 字", draft=dr, rendered=r, material=material, progress=progress)
-            und = profile.understander.understand(r, UnderstandContext(
-                material, progress, rt.persons(d, u, r.persons), task.trace))
-            key = dr.key(oid)
-            seq = sup_seqs[n - 1] if sup_seqs and len(sup_seqs) == len(drafts) else base_seq + n - 1
-            seg = Segment(Segment.segment_id_of(key), key, d, u, oid, obs.owner_app_id, obs.kind, obs.subtype, r.start,
-                          r.end, r.utc_offset, r.entries, r.text, und.title, und.summary, list(und.tags),
-                          r.sources, r.persons, r.label.label_id(d, u), r.label, dr.refs,
-                          r.person_hints, supersedes=sorted(superseded), created_at=timeutil.iso(now),
-                          understanding=und.extra(), seq=seq)
-            new_segments.append(seg)
-            state = profile.builder.absorb(state, seg)
-            step("6 理解", f"第 {n}/{len(drafts)} 段理解完成：{seg.segment_id}「{und.title}」", understanding=und, segment=seg)
+        if profile.parallel_understand and len(drafts) > 1:
+            base_progress_by_vis = {r.label.visibility: profile.builder.context_for(state, r.label.visibility)
+                                    for r in rendered_list}
+            for n, (dr, r) in enumerate(zip(drafts, rendered_list), 1):
+                step("6 渲染", f"第 {n}/{len(drafts)} 段渲染完成：{timeutil.iso(r.start)} ~ {timeutil.iso(r.end)}，"
+                     f"{len(r.entries)} 条，{len(r.text)} 字", draft=dr, rendered=r, material=material,
+                     progress=base_progress_by_vis[r.label.visibility])
+
+            def _understand_one(pair: tuple[int, Any]) -> Any:
+                _, r_item = pair
+                cards = {c: shared_cards[c] for c in r_item.persons if c in shared_cards}
+                return profile.understander.understand(
+                    r_item, UnderstandContext(material, base_progress_by_vis[r_item.label.visibility], cards, task.trace)
+                )
+
+            understandings = _parallel_map(_understand_one, list(enumerate(rendered_list)))
+            for n, (dr, r, und) in enumerate(zip(drafts, rendered_list, understandings), 1):
+                key = dr.key(oid)
+                seq = sup_seqs[n - 1] if sup_seqs and len(sup_seqs) == len(drafts) else base_seq + n - 1
+                seg = Segment(Segment.segment_id_of(key), key, d, u, oid, obs.owner_app_id, obs.kind, obs.subtype,
+                              r.start, r.end, r.utc_offset, r.entries, r.text, und.title, und.summary, list(und.tags),
+                              r.sources, r.persons, r.label.label_id(d, u), r.label, dr.refs,
+                              r.person_hints, supersedes=sorted(superseded), created_at=timeutil.iso(now),
+                              understanding=und.extra(), seq=seq)
+                new_segments.append(seg)
+                state = profile.builder.absorb(state, seg)
+                step("6 理解", f"第 {n}/{len(drafts)} 段理解完成：{seg.segment_id}「{und.title}」", understanding=und, segment=seg)
+        else:
+            for n, (dr, r) in enumerate(zip(drafts, rendered_list), 1):
+                progress = profile.builder.context_for(state, r.label.visibility)
+                step("6 渲染", f"第 {n}/{len(drafts)} 段渲染完成：{timeutil.iso(r.start)} ~ {timeutil.iso(r.end)}，"
+                     f"{len(r.entries)} 条，{len(r.text)} 字", draft=dr, rendered=r, material=material, progress=progress)
+                cards = {c: shared_cards[c] for c in r.persons if c in shared_cards}
+                und = profile.understander.understand(r, UnderstandContext(material, progress, cards, task.trace))
+                key = dr.key(oid)
+                seq = sup_seqs[n - 1] if sup_seqs and len(sup_seqs) == len(drafts) else base_seq + n - 1
+                seg = Segment(Segment.segment_id_of(key), key, d, u, oid, obs.owner_app_id, obs.kind, obs.subtype,
+                              r.start, r.end, r.utc_offset, r.entries, r.text, und.title, und.summary, list(und.tags),
+                              r.sources, r.persons, r.label.label_id(d, u), r.label, dr.refs,
+                              r.person_hints, supersedes=sorted(superseded), created_at=timeutil.iso(now),
+                              understanding=und.extra(), seq=seq)
+                new_segments.append(seg)
+                state = profile.builder.absorb(state, seg)
+                step("6 理解", f"第 {n}/{len(drafts)} 段理解完成：{seg.segment_id}「{und.title}」", understanding=und, segment=seg)
         if new_segments:
             rt.labels.ensure(d, u, [s.label for s in new_segments])
 
@@ -233,18 +280,27 @@ class SegmentObservation(TaskHandler):
                                 "stage": Stage.SEGMENTING}, "items")
 
 
-def _read_blob_for_describe(ctx, domain: str, user: str, blob_id: str) -> tuple[bytes | None, str]:
+def _resolve_media_for_describe(ctx, domain: str, user: str, blob_id: str,
+                                max_bytes: int) -> tuple[bytes | None, str | None, str]:
+    """为多模态描述器准备输入（返回 bytes, external_url, mime_type）：
+    - 若底层是远端对象存储（如 S3，无本地磁盘路径且非本地 /files mock），对超过内存软上限或视频可直接签发外网只读 URL；
+    - 本地/内存文件若超过 max_bytes 软上限，记 WARNING 跳过内存读取，自动退化为占位符。"""
     blob = ctx.blobs.get(blob_id)
     if blob is None or blob.status != "ready" or (blob.account_domain, blob.user_id) != (domain, user):
-        return None, ""
-    if blob.size > MAX_INLINE_DESCRIBE_BYTES:
-        return None, blob.mime_type
+        return None, None, ""
+    is_remote_store = ctx.blob_storage.local_path(blob) is None and not hasattr(ctx.blob_storage, "verify")
+    if blob.size > max_bytes:
+        if is_remote_store:
+            return None, ctx.blob_storage.download_url(blob), blob.mime_type
+        step("6 多模态描述", f"媒体文件 {blob_id} 体积 {blob.size} 字节超过单次理解软上限 {max_bytes} 字节，跳过理解并退化为占位符",
+             _level="WARNING", blob_id=blob_id, size=blob.size, max_media_bytes=max_bytes, mime_type=blob.mime_type)
+        return None, None, blob.mime_type
     data = ctx.blob_storage.read(blob)
     if data is not None:
-        return data, blob.mime_type
+        return data, None, blob.mime_type
     stream = ctx.blob_storage.open_read(blob)
     if stream is None:
-        return None, blob.mime_type
+        return (None, ctx.blob_storage.download_url(blob), blob.mime_type) if is_remote_store else (None, None, blob.mime_type)
     try:
         chunks = []
         total = 0
@@ -253,94 +309,137 @@ def _read_blob_for_describe(ctx, domain: str, user: str, blob_id: str) -> tuple[
             if not part:
                 break
             total += len(part)
-            if total > MAX_INLINE_DESCRIBE_BYTES:
-                return None, blob.mime_type
+            if total > max_bytes:
+                step("6 多模态描述", f"媒体文件 {blob_id} 读取超过软上限 {max_bytes} 字节，跳过理解并退化为占位符",
+                     _level="WARNING", blob_id=blob_id, max_media_bytes=max_bytes)
+                return None, None, blob.mime_type
             chunks.append(part)
-        return b"".join(chunks), blob.mime_type
+        return b"".join(chunks), None, blob.mime_type
     finally:
         stream.close()
 
 
 def _unit_context_window(units: tuple[Unit, ...], idx: int) -> str:
-    """提取媒体所在消息及其前后轮次的纯文本上下文（最多约 1200 字），帮助多模态模型聚焦问题重点。"""
+    """提取媒体所在单元及其前后相邻单元的纯文本上下文（含文档标题，最多约 1200 字），辅助多模态模型定位关注点。"""
     lo, hi = max(0, idx - 2), min(len(units), idx + 2)
     lines: list[str] = []
+    header = units[idx].context_header.strip()
+    if header:
+        lines.append(f"[标题] {header[:120]}")
     for pos in range(lo, hi):
         u = units[pos]
         txt = " ".join(b["text"].strip() for b in u.content if b.get("type") == "text" and (b.get("text") or "").strip())
         if not txt:
             continue
-        tag = "当前消息" if pos == idx else ("上文" if pos < idx else "下文")
-        role = u.role or "content"
-        lines.append(f"[{tag}·{role}] {txt[:400]}")
+        tag = "当前" if pos == idx else ("上文" if pos < idx else "下文")
+        role_hint = f"·{u.role}" if u.role else ""
+        lines.append(f"[{tag}{role_hint}] {txt[:400]}")
     return "\n".join(lines)[:1200]
 
 
-def _enrich_draft_media(ctx, domain: str, user: str, draft: SegmentDraft,
-                        describer: MediaDescriber | None,
-                        cache: dict[tuple[str, str, str], str | None], trace: str) -> SegmentDraft:
-    """渲染前为缺少 description 的媒体块结合上下文补齐文本描述（未配置多模态模型时零开销直通）。
+def _enrich_drafts_media(ctx, domain: str, user: str, drafts: Sequence[SegmentDraft],
+                         describer: MediaDescriber | None, trace: str) -> list[SegmentDraft]:
+    """跨整批草稿收集所有缺 description 的唯一媒体块，有界并发调用多模态理解器后回填（未配多模态时零开销直通）。
     注意：Unit.ref 已在展开时固定，补齐 description 不会改变 SegmentDraft.key 与幂等哈希。"""
-    if describer is None or isinstance(describer, NoopMediaDescriber):
-        return draft
-    ordered = tuple(sorted(draft.units, key=lambda u: (u.at, u.item_id, u.seq, u.ref.locator)))
-    updated_units: list[Unit] = []
-    changed = False
-    for idx, u in enumerate(ordered):
-        if not any(b.get("type") in ("image", "audio", "video") and not (b.get("description") or "").strip()
-                   for b in u.content):
-            updated_units.append(u)
-            continue
-        ctx_text = _unit_context_window(ordered, idx)
-        new_blocks: list[dict[str, Any]] = []
-        unit_changed = False
-        for b in u.content:
-            btype = b.get("type")
-            if btype not in ("image", "audio", "video") or (b.get("description") or "").strip():
-                new_blocks.append(b)
+    if not drafts or describer is None or isinstance(describer, NoopMediaDescriber):
+        return list(drafts)
+
+    ordered_per_draft = [
+        tuple(sorted(dr.units, key=lambda u: (u.at, u.item_id, u.seq, u.ref.locator)))
+        for dr in drafts
+    ]
+    # 1. 收集去重后的待理解媒体任务：key -> (btype, bid, url, mime, name, ctx_text)
+    pending_jobs: dict[tuple[str, str, str], tuple[str, str | None, str | None, str, str, str]] = {}
+    for ordered in ordered_per_draft:
+        for idx, u in enumerate(ordered):
+            if not any(b.get("type") in ("image", "audio", "video") and not (b.get("description") or "").strip()
+                       for b in u.content):
                 continue
-            ref = b.get("ref") or {}
-            bid = ref.get("blob_id") if isinstance(ref, dict) else None
-            url = ref.get("url") if isinstance(ref, dict) else None
-            cache_key = (str(btype), str(bid or url or ""), ctx_text[:200])
-            if cache_key in cache:
-                desc = cache[cache_key]
+            ctx_text = _unit_context_window(ordered, idx)
+            for b in u.content:
+                btype = b.get("type")
+                if btype not in ("image", "audio", "video") or (b.get("description") or "").strip():
+                    continue
+                ref = b.get("ref") or {}
+                bid = ref.get("blob_id") if isinstance(ref, dict) else None
+                url = ref.get("url") if isinstance(ref, dict) else None
+                if not bid and not url:
+                    continue
+                cache_key = (str(btype), str(bid or url), ctx_text[:200])
+                if cache_key not in pending_jobs:
+                    pending_jobs[cache_key] = (
+                        str(btype), bid, url, str(b.get("mime_type") or ""), str(b.get("name") or ""), ctx_text
+                    )
+
+    if not pending_jobs:
+        return list(drafts)
+
+    max_bytes = getattr(describer, "max_media_bytes", MAX_INLINE_DESCRIBE_BYTES)
+
+    def _run_job(item: tuple[tuple[str, str, str], tuple[str, str | None, str | None, str, str, str]]) -> tuple[tuple[str, str, str], str | None]:
+        ckey, (btype, bid, url, mime, name, ctx_text) = item
+        raw_bytes: bytes | None = None
+        ext_url: str | None = url
+        if bid:
+            raw_bytes, signed_url, blob_mime = _resolve_media_for_describe(ctx, domain, user, bid, max_bytes)
+            ext_url = signed_url or ext_url
+            mime = mime or blob_mime
+        if raw_bytes is None and not ext_url:
+            return ckey, None
+        try:
+            desc = describer.describe(
+                MediaDescribeInput(
+                    media_type=btype,
+                    mime_type=mime or "application/octet-stream",
+                    data=raw_bytes,
+                    url=ext_url if raw_bytes is None else None,
+                    context=ctx_text,
+                    name=name,
+                ),
+                trace=trace,
+            )
+            return ckey, desc
+        except Exception as e:  # noqa: BLE001  应理解尽理解：损坏文件/超规格/网关报错统一记 WARNING 并退化为占位符
+            step("6 多模态描述", f"媒体块 {bid or ext_url} 理解失败，退化为占位符：{e}", _level="WARNING",
+                 blob_id=bid, media_type=btype, error=f"{type(e).__name__}: {e}")
+            return ckey, None
+
+    cache = dict(_parallel_map(_run_job, list(pending_jobs.items())))
+
+    # 2. 按原顺序回填结果
+    out_drafts: list[SegmentDraft] = []
+    for dr, ordered in zip(drafts, ordered_per_draft):
+        updated_units: list[Unit] = []
+        changed = False
+        for idx, u in enumerate(ordered):
+            if not any(b.get("type") in ("image", "audio", "video") and not (b.get("description") or "").strip()
+                       for b in u.content):
+                updated_units.append(u)
+                continue
+            ctx_text = _unit_context_window(ordered, idx)
+            new_blocks: list[dict[str, Any]] = []
+            unit_changed = False
+            for b in u.content:
+                btype = b.get("type")
+                if btype not in ("image", "audio", "video") or (b.get("description") or "").strip():
+                    new_blocks.append(b)
+                    continue
+                ref = b.get("ref") or {}
+                bid = ref.get("blob_id") if isinstance(ref, dict) else None
+                url = ref.get("url") if isinstance(ref, dict) else None
+                desc = cache.get((str(btype), str(bid or url or ""), ctx_text[:200]))
+                if desc:
+                    new_blocks.append({**b, "description": desc})
+                    unit_changed = True
+                else:
+                    new_blocks.append(b)
+            if unit_changed:
+                changed = True
+                updated_units.append(replace(u, content=tuple(new_blocks)))
             else:
-                raw_bytes: bytes | None = None
-                mime = str(b.get("mime_type") or "")
-                if bid:
-                    raw_bytes, blob_mime = _read_blob_for_describe(ctx, domain, user, bid)
-                    mime = mime or blob_mime
-                desc = None
-                if raw_bytes is not None or url:
-                    try:
-                        desc = describer.describe(
-                            MediaDescribeInput(
-                                media_type=str(btype),
-                                mime_type=mime or "application/octet-stream",
-                                data=raw_bytes,
-                                url=url if raw_bytes is None else None,
-                                context=ctx_text,
-                                name=str(b.get("name") or ""),
-                            ),
-                            trace=trace,
-                        )
-                    except Exception as e:  # noqa: BLE001  单张媒体理解失败降级回占位符，不阻塞整条会话切段
-                        step("6 多模态描述", f"媒体块 {bid or url} 描述失败，降级为占位符：{e}", _level="WARNING",
-                             blob_id=bid, media_type=btype, error=f"{type(e).__name__}: {e}")
-                        desc = None
-                cache[cache_key] = desc
-            if desc:
-                new_blocks.append({**b, "description": desc})
-                unit_changed = True
-            else:
-                new_blocks.append(b)
-        if unit_changed:
-            changed = True
-            updated_units.append(replace(u, content=tuple(new_blocks)))
-        else:
-            updated_units.append(u)
-    return SegmentDraft(tuple(updated_units)) if changed else draft
+                updated_units.append(u)
+        out_drafts.append(SegmentDraft(tuple(updated_units)) if changed else dr)
+    return out_drafts
 
 
 def _payload_meta_context(item: ItemRecord | None) -> dict[str, Any] | None:
@@ -350,6 +449,12 @@ def _payload_meta_context(item: ItemRecord | None) -> dict[str, Any] | None:
     title = item.payload.get("title")
     if isinstance(title, str) and title.strip():
         bits.append(f"标题：{title.strip()[:120]}")
+    author = item.payload.get("author")
+    if isinstance(author, str) and author.strip():
+        bits.append(f"作者：{author.strip()[:80]}")
+    url = item.payload.get("url")
+    if isinstance(url, str) and url.strip():
+        bits.append(f"链接：{url.strip()[:160]}")
     ci = item.payload.get("context_info")
     if isinstance(ci, dict):
         env_bits = [f"{k}={str(ci[k]).strip()[:120]}" for k in ("cwd", "git_branch", "location", "project")

@@ -168,6 +168,8 @@ default = { model = "fast" }
 "observation.understand.audio" = { model = "fast", max_tokens = 16000 }
 "observation.understand.transcript" = { model = "fast", max_tokens = 16000 }
 "observation.understand.agent_session" = { model = "fast", max_tokens = 16000 }
+"observation.understand.note" = { model = "fast", max_tokens = 16000 }
+"observation.understand.doc" = { model = "fast", max_tokens = 16000 }
 
 # —— 记忆类型一：人生叙事与人生事件（life_timeline）——
 "life_timeline.assign" = { model = "fast", max_tokens = 16000, timeout_seconds = 180 }

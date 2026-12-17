@@ -474,8 +474,8 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 |---|---|---|---|---|---|
 | **批次 1** | `conversation/transcript.ambient` | ✅ 已完成（含内联多模态自动转 `Blob`） | ✅ 已完成（`transcript_profile`，过滤 `system/tool`、连续同说话人合并、可选内嵌媒体上下文描述） | ✅ `life_timeline`、`social_graph`、`ExternalMemoryModel` | **批次 1 已闭环**（JEV 打标留后续统一阶段） |
 | **批次 1** | `conversation/agent.session` | ✅ 已完成（支持主会话 QA、工具轮保真、内联 Base64/`Path` 自动落 `Blob`） | ✅ 已完成（`agent_session_profile`，60条+3万字双阈值且按完整 QA 边界切段、结合对话上下文自动补齐媒体 `description`） | ✅ `social_graph`（默认）、可选外部记忆 | **批次 1 已闭环**（JEV 准入过滤记 TODO） |
-| **批次 2** | `document/note` | ✅ 已就绪 | ⏳ 待开发（按段落/标题切段 + 内嵌图文本化） | ⏳ 待接入 | 当前 `segmenting = skipped`，批次 2 实现 |
-| **批次 2** | `document/doc` | ✅ 已就绪 | ⏳ 待开发（复用文档切段策略） | ⏳ 待评估信噪比后按需接入 | 当前 `segmenting = skipped`，批次 2 实现 |
+| **批次 2** | `document/note` | ✅ 已完成（支持 `content` 快捷写入与内联多模态落 `Blob`） | ✅ 已完成（`note_profile`，按 `ContentBlock` 边界立即闭合切段 + 上下文多模态描述/退化） | ⏸ 仅至 `Segment` 层（JEV 准入留后续阶段） | **批次 2 已闭环** |
+| **批次 2** | `document/doc` | ✅ 已完成（同上，支持 `title`/`author`/`url`/`attachments`） | ✅ 已完成（`doc_profile`，复用按 `ContentBlock` 切段、保护代码块与表格、单条无 `speaker` `entries`） | ⏸ 仅至 `Segment` 层（JEV 准入留后续阶段） | **批次 2 已闭环** |
 | **批次 3** | `media/file` | ✅ 已就绪 | ⏳ 待开发（成熟开源库解析 PDF/Office/表格 → Markdown + 抠图存派生 `Blob`） | ⏳ 待评估信噪比后按需接入 | 当前 `segmenting = skipped`，批次 3 实现 |
 | **批次 4** | `media/image` | ✅ 已就绪（支持单图 `ref` 与组图 `files`） | ⏳ 待开发（多模态工具底座生成详述+OCR `description`） | ⏳ 待接入 | 当前 `segmenting = skipped`，批次 4 实现 |
 | **批次 4** | `media/audio` | ✅ 已就绪 | 🟡 自带 `transcript` 已打通（产出 `audio` 块 + `time_ms`）；无转写自动理解待批次 4 补齐 | ✅ `life_timeline`、`social_graph` | 无转写音频当前 `segmenting = skipped`，批次 4 补齐 |

@@ -203,25 +203,31 @@ class Kristal:
     # ---------------- 写入 ----------------
 
     def add(self, messages: Iterable[Mapping[str, Any]] | None = None, *, user_id: str,
+            content: str | Sequence[Mapping[str, Any]] | None = None,
             items: Iterable[Mapping[str, Any]] | None = None, defaults: Mapping[str, Any] | None = None,
-            external_id: str | None = None, thread_id: str | None = None, subtype: str = "transcript.ambient",
-            visibility: str | None = None, title: str | None = None, context_info: Mapping[str, Any] | None = None,
+            external_id: str | None = None, thread_id: str | None = None, subtype: str | None = None,
+            visibility: str | None = None, title: str | None = None, author: str | None = None,
+            url: str | None = None, attachments: Sequence[Mapping[str, Any]] | None = None,
+            occurred_at: str | None = None, context_info: Mapping[str, Any] | None = None,
             source: Mapping[str, Any] | None = None, metadata: Mapping[str, Any] | None = None,
             _app: str | None = None) -> list[dict[str, Any]]:
-        """写入一段对话（messages）或协议格式的原文（items，见 docs/data-model.md Item），返回每条的写入结果。
+        """写入一段对话（messages）、一篇笔记/文档（content）或协议格式的原文（items，见 docs/data-model.md Item），返回每条的写入结果。
 
-        messages 的每一条：{"role": "user" | 其他, "content": 文字或内容块列表, "at": 发生时间（可选，带时区偏移）, "name": 说话人（可选）}；
-        role 是 user 的是用户本人说的。subtype 选素材类型：transcript.ambient（默认，环境录音转写）、
-        agent.session（和 AI 助手的主会话，无损保留 thinking / tool_calls / tool_call_id / model / usage）；
-        助手会话里 role 为 assistant / system / tool 的原样保留（助手归到这个 app 的 agent 人物），其余都算别人。
-        同一个 external_id 再写一次是续写 / 覆盖。"""
+        - messages：对话消息列表，默认 subtype="transcript.ambient"，助手会话传 subtype="agent.session"；
+        - content：笔记或文档正文（Markdown 字符串或 ContentBlock 列表，默认 subtype="note"，结构化文档传 subtype="doc"）；
+        - 内容块中可直接传本机 Path / bytes / Base64，自动秒传去重落入 Blob。"""
         from kristal.api.capture.items import ItemsBatchRequest
         batch = [dict(x) for x in items or []]
         if messages is not None:
-            batch.append(self._conversation(list(messages), external_id, thread_id, subtype, visibility,
-                                            title=title, context_info=context_info, source=source, metadata=metadata))
+            batch.append(self._conversation(list(messages), external_id, thread_id, subtype or "transcript.ambient",
+                                            visibility, title=title, context_info=context_info, source=source,
+                                            metadata=metadata))
+        if content is not None:
+            batch.append(self._document(content, external_id, thread_id, subtype or "note", visibility,
+                                        title=title, author=author, url=url, attachments=attachments,
+                                        occurred_at=occurred_at, source=source, metadata=metadata))
         if not batch:
-            raise ValueError("messages 和 items 至少给一个")
+            raise ValueError("messages、content 和 items 至少给一个")
         batch = _prepare_sdk_media_blocks(
             batch,
             lambda d, *, mime_type, name=None: self.put_blob(d, user_id=user_id, mime_type=mime_type, name=name, _app=_app),
@@ -231,6 +237,45 @@ class Kristal:
             req_kw["defaults"] = dict(defaults)
         out = self.services.items.write_batch(self._caller(user_id, _app), _req(ItemsBatchRequest, **req_kw))
         return out["results"]
+
+    @staticmethod
+    def _document(content: str | Sequence[Mapping[str, Any]], external_id: str | None, thread_id: str | None,
+                  subtype: str, visibility: str | None, *, title: str | None = None,
+                  author: str | None = None, url: str | None = None,
+                  attachments: Sequence[Mapping[str, Any]] | None = None,
+                  occurred_at: str | None = None, source: Mapping[str, Any] | None = None,
+                  metadata: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        if isinstance(content, str):
+            blocks: list[dict[str, Any]] = [{"type": "text", "format": "markdown", "text": content}]
+        else:
+            blocks = [{"type": "text", "format": "markdown", "text": str(b)} if isinstance(b, str) else dict(b)
+                      for b in content]
+        if not blocks:
+            raise ValueError("content 不能为空")
+        payload: dict[str, Any] = {"content": blocks}
+        if title is not None:
+            payload["title"] = title
+        if author is not None:
+            payload["author"] = author
+        if url is not None:
+            payload["url"] = url
+        if attachments is not None:
+            payload["attachments"] = [dict(a) for a in attachments]
+        item: dict[str, Any] = {
+            "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": subtype,
+            "external_id": external_id or f"doc-{uuid.uuid4().hex[:12]}",
+            "occurred_at": occurred_at or _now_local(),
+            "payload": payload,
+        }
+        if thread_id:
+            item["thread_id"] = thread_id
+        if visibility:
+            item["visibility"] = visibility
+        if source is not None:
+            item["source"] = dict(source)
+        if metadata is not None:
+            item["metadata"] = dict(metadata)
+        return item
 
     @staticmethod
     def _conversation(messages: list[Mapping[str, Any]], external_id: str | None, thread_id: str | None,
