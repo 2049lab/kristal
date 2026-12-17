@@ -47,7 +47,10 @@ def is_secret_key(key: Any) -> bool:
 
 
 def mask_url(text: str) -> str:
-    """URL 里的签名参数值换成 ***（地址、对象 key 保留，排查时还能看出读的是哪个文件）。"""
+    """URL 里的签名参数值换成 ***；内联大段 data:...;base64,... 摘要为媒体头与字符长度，避免撑爆日志行。"""
+    if text.startswith("data:") and ";base64," in text and len(text) > 256:
+        head_part, b64 = text.split(";base64,", 1)
+        return f"{head_part};base64,<{len(b64)} chars>"
     return _SIGNED_PARAM.sub(lambda m: m.group(1) + MASK, text) if "=" in text and "://" in text else text
 
 

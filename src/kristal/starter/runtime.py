@@ -222,6 +222,23 @@ def build_decision(s: Settings):
     return model
 
 
+def build_multimodal(s: Settings):
+    """可选通用多模态理解器（[multimodal]）：未配置时返回 NoopMediaDescriber（回退 [图片] 等占位符，不报错）。"""
+    from kristal.domain.ports import NoopMediaDescriber
+    from kristal.infrastructure.llm.multimodal import build_media_describer
+    from kristal.infrastructure.llm.router import LlmConfigError
+    if s.llm_provider == "mock" and not s.llm_config and not s.models_config:
+        return NoopMediaDescriber()
+    raw, source = model_config(s) if (s.llm_provider != "mock" or s.llm_config or s.models_config) else ({}, "none")
+    try:
+        describer = build_media_describer(raw, env_value)
+    except LlmConfigError as e:
+        raise ConfigError(f"模型配置（{source}）的多模态理解器：{e}") from e
+    if not isinstance(describer, NoopMediaDescriber):
+        logger.info("多模态理解器已组装 source={} impl={}", source, type(describer).__name__)
+    return describer
+
+
 def resolve_plan(s: Settings, infra: Infra, *, has_external_queue: bool = False) -> Plan:
     """配置 → 组装方案。不合法的组合启动即失败，并说明怎么改。"""
     storage = s.storage
@@ -499,6 +516,7 @@ def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any
         generator = build_generator(s, declared_stages(s.recognition_enabled, s.interpretation_enabled,
                                                        memory_type_overrides(s), extra_models(s)))
         ctx.decision = build_decision(s)
+        ctx.media_describer = build_multimodal(s)
         ctx.retrieval = build_retrieval(plan, s, infra, generator, db)
         _recognition(plan, s, infra, ctx, generator)
         rt, queue = (None, None)

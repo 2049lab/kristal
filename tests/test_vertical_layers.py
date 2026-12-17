@@ -1030,3 +1030,165 @@ def test_derived_blob_dedup_permission_inheritance_and_same_timestamp_seq_orderi
         assert [s["seq"] for s in desc_segs] == [1, 0]
         assert "同秒第 000 句" in asc_segs[0]["text"] and "同秒第 094 句" in asc_segs[1]["text"]
 
+
+def test_batch1_inline_multimodal_auto_blob_optional_describer_and_http_sdk_symmetry(tmp_path):
+    """批次 1 全链路验证（HTTP Server + KristalClient 与本地库 Kristal 完全对称）：
+    1) 免手动传 blob_id：直接传标准 data(Base64/Path/bytes)、OpenAI image_url/input_audio、Anthropic source，
+       自动按 sha256 秒传去重落入 Blob，库内 Item 不残留 Base64；
+    2) 安全防线：HTTP JSON 传入本地路径字符串（如 /etc/passwd）直接拒绝返回 42201，绝不读服务端磁盘；
+    3) 多模态理解器可选项：
+       - 未配置 [multimodal] 时，Segment.entries 完整保留各模态块与 blob_id，Segment.text 优雅回退 [图片：...] 占位符；
+       - 配置 [multimodal] 后，自动结合前后对话上下文补齐 entries[].content[].description 与纯文本 text，
+         且会话增量续写时已闭合的历史段零重复调用多模态模型。
+    """
+    import base64
+
+    png_bytes = b"\x89PNG\r\n\x1a\nredis-pool-100-spike"
+    wav_bytes = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00voice-clip"
+    png_b64 = base64.b64encode(png_bytes).decode("ascii")
+    wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
+    local_png = tmp_path / "local-shot.png"
+    local_png.write_bytes(png_bytes)
+
+    # ---------- A. 未配置 [multimodal]（本地库模式）：免传 blob_id 写入 + 自动回退占位符 ----------
+    with Kristal(data_dir=tmp_path / "no_mm", storage="sqlite", pipeline="local", app="cursor",
+                 llm_provider="mock", pipeline_silence_seconds=0, pipeline_debounce_seconds=1) as k_plain:
+        res_plain = k_plain.add(
+            messages=[
+                {
+                    "id": "m1", "role": "user", "at": "2026-12-21T10:00:00+08:00",
+                    "content": [
+                        {"type": "text", "text": "帮我看下这张报错截图和语音补充"},
+                        {"type": "image", "data": local_png, "name": "local-shot.png"},
+                        {"type": "input_audio", "input_audio": {"data": wav_b64, "format": "wav"}},
+                    ],
+                },
+                {
+                    "id": "m2", "role": "assistant", "at": "2026-12-21T10:00:05+08:00",
+                    "content": "收到，我来定位问题。",
+                },
+            ],
+            user_id="u_mm", subtype="agent.session", external_id="sess-no-mm",
+        )
+        assert res_plain[0]["status"] == "accepted" and k_plain.flush(timeout=30)
+
+        saved_item = k_plain.item("u_mm", res_plain[0]["item_id"])["item"]
+        c_blocks = saved_item["payload"]["messages"][0]["content"]
+        assert "data" not in c_blocks[1] and c_blocks[1]["ref"]["blob_id"].startswith("blob_")
+        assert c_blocks[2]["type"] == "audio" and c_blocks[2]["ref"]["blob_id"].startswith("blob_")
+        assert k_plain.read_blob("u_mm", c_blocks[1]["ref"]["blob_id"]) == png_bytes
+        assert k_plain.read_blob("u_mm", c_blocks[2]["ref"]["blob_id"]) == wav_bytes
+
+        [seg_plain] = k_plain.segments("u_mm")["segments"]
+        assert [b["type"] for b in seg_plain["entries"][0]["content"]] == ["text", "image", "audio"]
+        assert "description" not in seg_plain["entries"][0]["content"][1]
+        assert "[图片：local-shot.png]" in seg_plain["text"] and "[音频]" in seg_plain["text"]
+
+    # ---------- B. 配置 [multimodal] + HTTP Server (strict) + KristalClient：上下文看图 & 秒传去重 & 安全拦截 ----------
+    mm_cfg = {
+        "models": {"m": {"provider": "mock"}},
+        "stages": {"default": {"model": "m"}},
+        "jev": {"provider": "mock"},
+        "multimodal": {"provider": "mock"},
+    }
+    srv_settings = Settings(
+        _env_file=None,
+        storage="sqlite",
+        pipeline="local",
+        data_dir=tmp_path / "srv_mm",
+        log_dir=tmp_path / "srv_mm_logs",
+        auth_mode="strict",
+        admin_token="adm-mm",
+        mock_data_dir=None,
+        llm_provider="config",
+        models_config=mm_cfg,
+        pipeline_silence_seconds=0,
+        pipeline_debounce_seconds=1,
+    )
+    app = create_app(srv_settings)
+    with TestClient(app) as tc:
+        reg = tc.post("/admin/v1/apps", headers={"X-Admin-Token": "adm-mm"}, json={
+            "app_id": "claude-code", "name": "Claude Code", "owner": "dev",
+            "account_domain": "prod", "trust": "first_party", "read_scopes": ["*/*"],
+        }).json()["data"]
+        kc = KristalClient("http://testserver", reg["ak"], reg["sk"], client=tc)
+
+        # Spy 记录多模态描述器调用次数，验证续写时不重复处理已闭合段
+        describer = app.state.runtime.services.ctx.media_describer
+        calls = []
+        orig_describe = describer.describe
+
+        def spy_describe(inp, *, trace="-"):
+            calls.append((inp.media_type, inp.context))
+            return orig_describe(inp, trace=trace)
+
+        describer.describe = spy_describe
+
+        # 1. 安全拦截：HTTP JSON 传本机路径字符串必须报 42201 schema_invalid
+        bad_path = kc.add(
+            messages=[{"id": "b1", "role": "user", "at": "2026-12-21T11:00:00+08:00",
+                       "content": [{"type": "image", "data": "/etc/passwd"}]}],
+            user_id="u_http_mm", subtype="agent.session", external_id="sess-bad-path",
+        )
+        assert bad_path[0]["status"] == "rejected" and bad_path[0]["error"]["code"] == 42201
+
+        # 2. 同时传 SDK Path、OpenAI image_url(data URI) 与 Anthropic source(base64)，相同图片字节自动秒传复用同一 blob_id
+        w1 = kc.add(
+            messages=[
+                {
+                    "id": "m1", "role": "user", "at": "2026-12-21T12:00:00+08:00",
+                    "content": [
+                        {"type": "text", "text": "排查 Redis 连接池打满毛刺"},
+                        {"type": "image", "data": local_png, "name": "local-shot.png"},
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png_b64}"}},
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png_b64}},
+                    ],
+                },
+                {
+                    "id": "m2", "role": "assistant", "at": "2026-12-21T12:00:05+08:00",
+                    "content": "确认活跃连接触顶 100，建议扩容连接池。",
+                },
+            ],
+            user_id="u_http_mm", subtype="agent.session", external_id="sess-mm-1",
+        )
+        assert w1[0]["status"] == "accepted"
+
+        fl = kc._call("POST", "/v1/memories:flush", "u_http_mm", {})
+        import time as _t
+        deadline = _t.time() + 15
+        while fl["status"] == "running" and _t.time() < deadline:
+            _t.sleep(0.1)
+            fl = kc._call("GET", f"/v1/memories/flushes/{fl['flush_id']}", "u_http_mm")
+        assert fl["status"] == "done"
+
+        # 三种写法传入同一张 PNG：全部复用同一个 blob_id，且同一段内缓存只调 1~2 次描述器（按 name/缓存键）
+        segs = kc.segments("u_http_mm")["segments"]
+        assert len(segs) == 1
+        img_blocks = [b for b in segs[0]["entries"][0]["content"] if b["type"] == "image"]
+        assert len(img_blocks) == 3
+        assert len({b["ref"]["blob_id"] for b in img_blocks}) == 1
+        assert all("排查 Redis 连接池打满毛刺" in b["description"] for b in img_blocks)
+        assert "模拟看图" in segs[0]["text"]
+        assert kc.read_blob("u_http_mm", img_blocks[0]["ref"]["blob_id"]) == png_bytes
+
+        # 3. 超过 7 天间隔续写同一 external_id（产生第 2 个段 seq=1）：第 1 个已闭合段不重跑多模态描述器！
+        calls_before = len(calls)
+        w2 = kc.add(
+            messages=[
+                {"id": "m3", "role": "user", "at": "2026-12-30T12:00:00+08:00", "content": "扩容后压测通过了"},
+                {"id": "m4", "role": "assistant", "at": "2026-12-30T12:00:03+08:00", "content": "太好了，归档结单。"},
+            ],
+            user_id="u_http_mm", subtype="agent.session", external_id="sess-mm-1",
+        )
+        assert w2[0]["status"] == "updated"
+        fl2 = kc._call("POST", "/v1/memories:flush", "u_http_mm", {})
+        deadline = _t.time() + 15
+        while fl2["status"] == "running" and _t.time() < deadline:
+            _t.sleep(0.1)
+            fl2 = kc._call("GET", f"/v1/memories/flushes/{fl2['flush_id']}", "u_http_mm")
+        assert fl2["status"] == "done"
+        assert len(calls) == calls_before
+        segs_after = kc.segments("u_http_mm", order="asc")["segments"]
+        assert [s["seq"] for s in segs_after] == [0, 1]
+        assert segs_after[0]["segment_id"] == segs[0]["segment_id"]
+

@@ -21,12 +21,13 @@ from kristal.domain.observation.kinds.common import describe_material
 from kristal.domain.observation.model import Segment, SegmentDraft, TailState, Unit, UnitRef
 from kristal.domain.observation.repositories import CommitBatch, ItemProgress
 from kristal.domain.observation.strategies import UnderstandContext
-from kristal.domain.ports import Task
+from kristal.domain.ports import MediaDescribeInput, MediaDescriber, NoopMediaDescriber, Task
 from kristal.infrastructure.telemetry.logs import step
 
 from .tasks import TaskHandler, TaskName
 
 MAX_DRAFTS_PER_RUN = 20  # 一次 T2 最多生成几段【初值】：存量导入时任务时长有上界，其余放回尾部、立即再排一次
+MAX_INLINE_DESCRIBE_BYTES = 25 * 1024 * 1024  # 单次送入多模态描述器的媒体体积上限【初值】
 
 
 class SegmentObservation(TaskHandler):
@@ -147,9 +148,12 @@ class SegmentObservation(TaskHandler):
         material = rt.material_of(items.get(next(iter(items))) if items else None, obs)
         sup_seqs = sorted(s.seq for s in superseded.values())
         base_seq = (max(s.seq for s in kept_segs) + 1) if kept_segs else 0
+        describer: MediaDescriber | None = ctx.media_describer
+        desc_cache: dict[tuple[str, str, str], str | None] = {}
         new_segments: list[Segment] = []
         for n, dr in enumerate(drafts, 1):
-            r = profile.renderer.render(dr)
+            enriched_dr = _enrich_draft_media(ctx, d, u, dr, describer, desc_cache, task.trace)
+            r = profile.renderer.render(enriched_dr)
             progress = profile.builder.context_for(state, r.label.visibility)
             step("6 渲染", f"第 {n}/{len(drafts)} 段渲染完成：{timeutil.iso(r.start)} ~ {timeutil.iso(r.end)}，"
                  f"{len(r.entries)} 条，{len(r.text)} 字", draft=dr, rendered=r, material=material, progress=progress)
@@ -229,5 +233,132 @@ class SegmentObservation(TaskHandler):
                                 "stage": Stage.SEGMENTING}, "items")
 
 
+def _read_blob_for_describe(ctx, domain: str, user: str, blob_id: str) -> tuple[bytes | None, str]:
+    blob = ctx.blobs.get(blob_id)
+    if blob is None or blob.status != "ready" or (blob.account_domain, blob.user_id) != (domain, user):
+        return None, ""
+    if blob.size > MAX_INLINE_DESCRIBE_BYTES:
+        return None, blob.mime_type
+    data = ctx.blob_storage.read(blob)
+    if data is not None:
+        return data, blob.mime_type
+    stream = ctx.blob_storage.open_read(blob)
+    if stream is None:
+        return None, blob.mime_type
+    try:
+        chunks = []
+        total = 0
+        while True:
+            part = stream.read(1 << 20)
+            if not part:
+                break
+            total += len(part)
+            if total > MAX_INLINE_DESCRIBE_BYTES:
+                return None, blob.mime_type
+            chunks.append(part)
+        return b"".join(chunks), blob.mime_type
+    finally:
+        stream.close()
+
+
+def _unit_context_window(units: tuple[Unit, ...], idx: int) -> str:
+    """提取媒体所在消息及其前后轮次的纯文本上下文（最多约 1200 字），帮助多模态模型聚焦问题重点。"""
+    lo, hi = max(0, idx - 2), min(len(units), idx + 2)
+    lines: list[str] = []
+    for pos in range(lo, hi):
+        u = units[pos]
+        txt = " ".join(b["text"].strip() for b in u.content if b.get("type") == "text" and (b.get("text") or "").strip())
+        if not txt:
+            continue
+        tag = "当前消息" if pos == idx else ("上文" if pos < idx else "下文")
+        role = u.role or "content"
+        lines.append(f"[{tag}·{role}] {txt[:400]}")
+    return "\n".join(lines)[:1200]
+
+
+def _enrich_draft_media(ctx, domain: str, user: str, draft: SegmentDraft,
+                        describer: MediaDescriber | None,
+                        cache: dict[tuple[str, str, str], str | None], trace: str) -> SegmentDraft:
+    """渲染前为缺少 description 的媒体块结合上下文补齐文本描述（未配置多模态模型时零开销直通）。
+    注意：Unit.ref 已在展开时固定，补齐 description 不会改变 SegmentDraft.key 与幂等哈希。"""
+    if describer is None or isinstance(describer, NoopMediaDescriber):
+        return draft
+    ordered = tuple(sorted(draft.units, key=lambda u: (u.at, u.item_id, u.seq, u.ref.locator)))
+    updated_units: list[Unit] = []
+    changed = False
+    for idx, u in enumerate(ordered):
+        if not any(b.get("type") in ("image", "audio", "video") and not (b.get("description") or "").strip()
+                   for b in u.content):
+            updated_units.append(u)
+            continue
+        ctx_text = _unit_context_window(ordered, idx)
+        new_blocks: list[dict[str, Any]] = []
+        unit_changed = False
+        for b in u.content:
+            btype = b.get("type")
+            if btype not in ("image", "audio", "video") or (b.get("description") or "").strip():
+                new_blocks.append(b)
+                continue
+            ref = b.get("ref") or {}
+            bid = ref.get("blob_id") if isinstance(ref, dict) else None
+            url = ref.get("url") if isinstance(ref, dict) else None
+            cache_key = (str(btype), str(bid or url or ""), ctx_text[:200])
+            if cache_key in cache:
+                desc = cache[cache_key]
+            else:
+                raw_bytes: bytes | None = None
+                mime = str(b.get("mime_type") or "")
+                if bid:
+                    raw_bytes, blob_mime = _read_blob_for_describe(ctx, domain, user, bid)
+                    mime = mime or blob_mime
+                desc = None
+                if raw_bytes is not None or url:
+                    try:
+                        desc = describer.describe(
+                            MediaDescribeInput(
+                                media_type=str(btype),
+                                mime_type=mime or "application/octet-stream",
+                                data=raw_bytes,
+                                url=url if raw_bytes is None else None,
+                                context=ctx_text,
+                                name=str(b.get("name") or ""),
+                            ),
+                            trace=trace,
+                        )
+                    except Exception as e:  # noqa: BLE001  单张媒体理解失败降级回占位符，不阻塞整条会话切段
+                        step("6 多模态描述", f"媒体块 {bid or url} 描述失败，降级为占位符：{e}", _level="WARNING",
+                             blob_id=bid, media_type=btype, error=f"{type(e).__name__}: {e}")
+                        desc = None
+                cache[cache_key] = desc
+            if desc:
+                new_blocks.append({**b, "description": desc})
+                unit_changed = True
+            else:
+                new_blocks.append(b)
+        if unit_changed:
+            changed = True
+            updated_units.append(replace(u, content=tuple(new_blocks)))
+        else:
+            updated_units.append(u)
+    return SegmentDraft(tuple(updated_units)) if changed else draft
+
+
+def _payload_meta_context(item: ItemRecord | None) -> dict[str, Any] | None:
+    if item is None or not isinstance(item.payload, dict):
+        return None
+    bits: list[str] = []
+    title = item.payload.get("title")
+    if isinstance(title, str) and title.strip():
+        bits.append(f"标题：{title.strip()[:120]}")
+    ci = item.payload.get("context_info")
+    if isinstance(ci, dict):
+        env_bits = [f"{k}={str(ci[k]).strip()[:120]}" for k in ("cwd", "git_branch", "location", "project")
+                    if isinstance(ci.get(k), str) and str(ci[k]).strip()]
+        if env_bits:
+            bits.append("环境：" + "，".join(env_bits))
+    return {"description": "；".join(bits)} if bits else None
+
+
 def material_text(item: ItemRecord | None, kind: str, subtype: str, contexts: list[dict[str, Any] | None]) -> str:
-    return describe_material(kind, subtype, contexts + ([item.context] if item else []))
+    extra = [item.context, _payload_meta_context(item)] if item else []
+    return describe_material(kind, subtype, contexts + extra)

@@ -46,6 +46,72 @@ def _file_chunks(path: Path) -> Iterator[bytes]:
                 break
             yield part
 
+
+def _prepare_sdk_media_blocks(items: list[dict[str, Any]],
+                              upload_fn: Any) -> list[dict[str, Any]]:
+    """SDK 客户端侧预处理（Kristal 与 KristalClient 共用）：允许在内容块 `data` 中直接传本机 `Path` 或 `bytes`，
+    先在客户端本机流式调 `put_blob` 换取 `blob_id`，再走统一的写入请求。"""
+    import mimetypes
+    from kristal.application.capture.inline_media import sniff_mime
+
+    def convert_block(b: Any) -> Any:
+        if not isinstance(b, Mapping) or b.get("type") not in ("image", "audio", "video", "file"):
+            return b
+        data = b.get("data")
+        if not isinstance(data, (Path, bytes, bytearray, memoryview)):
+            return b
+        out = dict(b)
+        out.pop("data", None)
+        explicit_mime = out.get("mime_type")
+        if isinstance(data, Path):
+            guessed = explicit_mime or mimetypes.guess_type(data.name)[0]
+            if not guessed:
+                with open(data, "rb") as fh:
+                    head = fh.read(32)
+                guessed = sniff_mime(head, str(out["type"]))
+            name = out.get("name") or data.name
+            uploaded = upload_fn(data, mime_type=guessed, name=name)
+            out["ref"] = {"blob_id": uploaded["blob_id"]}
+            out.setdefault("mime_type", guessed)
+            out.setdefault("name", name)
+            return out
+        raw = bytes(data)
+        mime = sniff_mime(raw, str(out["type"]), explicit_mime)
+        uploaded = upload_fn(raw, mime_type=mime, name=out.get("name"))
+        out["ref"] = {"blob_id": uploaded["blob_id"]}
+        out.setdefault("mime_type", mime)
+        return out
+
+    def convert_item(it: dict[str, Any]) -> dict[str, Any]:
+        payload = it.get("payload")
+        if not isinstance(payload, Mapping):
+            return it
+        kind = str(it.get("kind") or "")
+        if kind == "conversation" and isinstance(payload.get("messages"), list):
+            new_msgs = []
+            changed = False
+            for m in payload["messages"]:
+                if isinstance(m, Mapping) and isinstance(m.get("content"), list):
+                    nc = [convert_block(x) for x in m["content"]]
+                    if nc != m["content"]:
+                        changed = True
+                        m = {**m, "content": nc}
+                new_msgs.append(m)
+            return {**it, "payload": {**payload, "messages": new_msgs}} if changed else it
+        if kind == "document":
+            new_p = dict(payload)
+            changed = False
+            for field in ("content", "attachments"):
+                if isinstance(new_p.get(field), list):
+                    nc = [convert_block(x) for x in new_p[field]]
+                    if nc != new_p[field]:
+                        changed = True
+                        new_p[field] = nc
+            return {**it, "payload": new_p} if changed else it
+        return it
+
+    return [convert_item(it) for it in items]
+
 # 库形态默认不加载演示 mock 数据；生产流水线的静默期（默认 10 分钟）与记忆级防抖（默认 30 分钟）与服务端完全一致
 LIBRARY_DEFAULTS = dict(mock_data_dir=None)
 
@@ -89,9 +155,10 @@ class Kristal:
         from .log_setup import setup_library_logging
         from .runtime import build_runtime
         values = {**(dict(config) if isinstance(config, Mapping) else {}), **settings}
-        if isinstance(config, Mapping) and any(k in config for k in ("models", "stages", "embedding", "rerank")):
-            values["models_config"] = {k: config[k] for k in ("models", "stages", "embedding", "rerank") if k in config}
-            for k in ("models", "stages", "embedding", "rerank"):
+        _model_sections = ("models", "stages", "embedding", "rerank", "jev", "multimodal")
+        if isinstance(config, Mapping) and any(k in config for k in _model_sections):
+            values["models_config"] = {k: config[k] for k in _model_sections if k in config}
+            for k in _model_sections:
                 values.pop(k, None)
         self.settings = settings_from(None if isinstance(config, Mapping) else config, **values)
         # 库形态的默认项只替代内置默认值：参数、环境变量、配置文件里给了的照用（优先级和服务端一样）
@@ -155,6 +222,10 @@ class Kristal:
                                             title=title, context_info=context_info, source=source, metadata=metadata))
         if not batch:
             raise ValueError("messages 和 items 至少给一个")
+        batch = _prepare_sdk_media_blocks(
+            batch,
+            lambda d, *, mime_type, name=None: self.put_blob(d, user_id=user_id, mime_type=mime_type, name=name, _app=_app),
+        )
         req_kw: dict[str, Any] = {"items": batch}
         if defaults is not None:
             req_kw["defaults"] = dict(defaults)

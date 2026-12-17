@@ -29,9 +29,11 @@ from kristal.infrastructure.telemetry.logs import step
 
 from ..support import (AppContext, WithheldCollector, audit, decision_of, item_out, now_iso, partial, read_ctx,
                        reader_app, require_scope, require_user)
+from .blobs import store_blob_bytes
+from .inline_media import extract_inline_media
 
 MAX_BATCH = 100
-MAX_BATCH_BYTES = 10 * 1024 * 1024
+MAX_BATCH_BYTES = 20 * 1024 * 1024
 MAX_GET_MANY = 50
 DELETE_PAGE = 500  # 按条件删除时每页读多少条原文【初值】
 WRITE_RETRIES = 3
@@ -57,7 +59,7 @@ class ItemAppService:
         if len(req.items) > MAX_BATCH:
             raise too_large(f"单次最多 {MAX_BATCH} 条", limit=MAX_BATCH)
         if len(json.dumps(req.model_dump(), ensure_ascii=False).encode()) > MAX_BATCH_BYTES:
-            raise too_large("单次请求超过 10 MiB")
+            raise too_large("单次请求超过 20 MiB")
         # 写入背压（concepts §6.9）：先计数再保存，超过硬上限整批拒绝；超过软上限这批的后续处理走批量车道
         lane = self.ctx.pipeline.admit_write(domain, user, len(req.items)) if self.ctx.pipeline is not None else None
         results, written = [], []
@@ -105,7 +107,7 @@ class ItemAppService:
         for rec in recs:
             process_item(self.ctx, rec)
 
-    def _check(self, caller: Caller, domain: str, user: str, it: ItemIn) -> None:
+    def _check_envelope(self, caller: Caller, it: ItemIn) -> dict[str, Any] | None:
         if not valid_name(it.subtype):
             raise DomainError(422, "schema_invalid", "subtype 写法不对", {"path": "$.subtype"})
         owner = custom_prefix_owner(it.subtype)
@@ -127,6 +129,9 @@ class ItemAppService:
                     raise DomainError(422, "schema_invalid", "source.origin 写法不对", {"path": "$.source.origin"})
                 if o_owner != caller.app_id:
                     raise forbidden("只能写本 app 的自定义来源 x.<app_id>.*", path="$.source.origin")
+        return type_def
+
+    def _check_payload(self, caller: Caller, domain: str, user: str, it: ItemIn, type_def: dict[str, Any] | None) -> None:
         validate_payload(it.kind, it.payload, it.occurred_at)
         if type_def and type_def.get("schema"):
             validate_schema(it.payload, type_def["schema"])
@@ -161,8 +166,17 @@ class ItemAppService:
             loc = [p for p in first.get("loc", ()) if isinstance(p, str)]
             msg = f"{loc[-1]} 必填" if first.get("type") == "missing" and loc else first.get("msg", "不符合协议")
             raise DomainError(422, "schema_invalid", msg, {"path": _pydantic_path(e)})
+        type_def = self._check_envelope(caller, it)
+        extracted_payload = extract_inline_media(
+            it.kind,
+            it.payload,
+            lambda b, mime, name: store_blob_bytes(self.ctx, domain, user, caller.app_id, b, mime, name).blob_id,
+        )
+        if extracted_payload is not it.payload:
+            it = it.model_copy(update={"payload": extracted_payload})
+            raw = {**raw, "payload": extracted_payload}
         check_sizes(raw)
-        self._check(caller, domain, user, it)
+        self._check_payload(caller, domain, user, it, type_def)
         vis, vis_src = self._visibility(caller, it)
         payload = json.loads(json.dumps(it.payload))
         self._tighten_messages(payload, vis)

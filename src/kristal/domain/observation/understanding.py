@@ -12,7 +12,7 @@ from typing import Any
 from ..ports import PromptSpec
 from ..writing import FIDELITY, OBSERVE_ONLY, PEOPLE, READABLE, TITLE
 
-MAX_TEXT_CHARS = 12000
+MAX_TEXT_CHARS = 40000
 MAX_TOPICS = 12
 
 # 模型写中文，存储用代码（话题清单进 mem_segments.understanding）

@@ -89,6 +89,9 @@ class MemoryFlushAppService:
                 if rt.cursors.get(domain, user, fname) < latest_rev:
                     return True, latest_rev
             for wname in getattr(model, "wait_for_consumers", ()) or ():
+                owner = wname.split(".", 1)[0]
+                if "." in wname and rt.models.get(owner) is None:
+                    continue
                 if wname in rt.dispatcher.handlers and rt.cursors.get(domain, user, wname) < latest_rev:
                     return True, latest_rev
             if rt.dirty.of_user(domain, user, mt):

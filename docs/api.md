@@ -510,7 +510,7 @@ signature = hex(hmac_sha256(SK, canonical))
 
 | 项 | 限制 |
 |---|---|
-| 单次批量写入 | 100 条，10 MiB |
+| 单次批量写入 | 100 条，20 MiB（内联 Base64 媒体块在校验大小前自动剥离存入 Blob；剥离后的单条 Item 正文上限 2 MiB） |
 | 单次批量申请上传（`blobs:batch`） / 单条 `media` 的 `files` 列表 | 20 个 |
 | 同一用户每分钟写入（所有 app 合计） | 超过 200 条：照常保存、后续处理延后；超过 5000 条：返回 `rate_limited`（[concepts §6.9](concepts.md#69-什么时候生成)） |
 | 单条 Item | 2 MiB（大内容走 Blob） |
@@ -893,7 +893,7 @@ signature = hex(hmac_sha256(SK, canonical))
 }
 ```
 
-**整个请求的错误**：超过 100 条或 10 MiB 返回 413；请求体不是合法 JSON、没有 `items` 返回 400；这个用户这一分钟写入的条数（含本批）超过上限返回 429 `rate_limited`，整批都没保存，`Retry-After` 是到下一分钟的秒数（[concepts §6.9](concepts.md#69-什么时候生成)）。
+**整个请求的错误**：超过 100 条或 20 MiB 返回 413；请求体不是合法 JSON、没有 `items` 返回 400；这个用户这一分钟写入的条数（含本批）超过上限返回 429 `rate_limited`，整批都没保存，`Retry-After` 是到下一分钟的秒数（[concepts §6.9](concepts.md#69-什么时候生成)）。
 
 **单条的错误**（`rejected`）：
 

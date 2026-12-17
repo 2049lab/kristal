@@ -391,7 +391,8 @@ payload 是任意 JSON 对象，结构由业务方定义。注册类型后可以
 | `height` | `integer` | 否 | `image`、`video` | 高，像素 |
 | `duration_ms` | `integer` | 否 | `audio`、`video` | 文件总时长，毫秒 |
 | `time_ms` | `[integer, integer]` | 否 | `audio`、`video` | 逻辑毫秒切片区间 `[start_ms, end_ms]`（相对该文件开头），无需物理切割原文件即可定位回放 |
-| `description` | `string` | 否 | 全部 | 该媒体块的文本化语义说明（如图片画面详述与 OCR、视频分镜画面与台词、音频转写等） |
+| `description` | `string` | 否 | 全部 | 该媒体块的文本化语义说明（如图片画面详述与 OCR、视频分镜画面与台词、音频转写等）；若写入时未传且配置了 `[multimodal]` 模型，观察层会结合上下文自动补齐 |
+| `data` | `string` | 否（仅写入输入） | 全部 | **免预传 `blob_id` 便捷内联输入**：写入时可直接传 Base64 字符串或 `data:<mime>;base64,...`（同时兼容直传 OpenAI `image_url` / `input_audio` 及 Anthropic `source.type="base64"` 块），服务端解码后自动按 `sha256` 秒传去重写入文件存储，并在落库前原地替换为 `ref: { "blob_id": "blob_..." }`（读取返回的 `Item` 与 `Segment` 中均不含大段 Base64，仅返回 `ref`） |
 
 ```json
 { "type": "image", "ref": { "blob_id": "blob_img_1" }, "mime_type": "image/png", "name": "[Image #1]", "width": 1280, "height": 800, "description": "架构草图：展示了三层存储与 WAL 恢复链路" }

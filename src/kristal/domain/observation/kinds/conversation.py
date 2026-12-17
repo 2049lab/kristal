@@ -62,10 +62,10 @@ class MessageUnits(UnitExtractor):
         out: list[Unit] = []
         table = {str(pt["id"]): pt for pt in item.payload.get("participants") or [] if isinstance(pt, dict) and pt.get("id")}
         for i, m in enumerate(item.payload.get("messages") or []):
+            if m.get("role") in ("system", "tool"):
+                continue
             blocks = _blocks(m.get("content") or [])
             if not blocks or not m.get("at"):
-                continue
-            if self.with_assistant and m.get("role") in ("system", "tool"):
                 continue
             sender = m.get("sender") or {}
             user = m.get("role") == "user"
@@ -110,11 +110,14 @@ def chat_profile(generator: Generator, silence: float = 600) -> ObservationProfi
 
 
 def agent_session_profile(generator: Generator, silence: float = 600) -> ObservationProfile:
-    """助手会话的清洗规则包：AI 助手是这个 app 的 agent 人物；一次会话一段，太长时按条数切。"""
+    """助手会话的清洗规则包：AI 助手是这个 app 的 agent 人物；一次会话按条数（60）与字数（30000）双重软上限切段，
+    且在下一轮 user 提问前对齐完整 QA 边界。"""
     return ObservationProfile(
         name="agent_session", selector="conversation/agent.session", threads=ItemThread(),
         units=MessageUnits(with_assistant=True),
-        segmentation=MessageCountSegmentation(gap=AGENT_SESSION_GAP, silence=silence),
+        segmentation=MessageCountSegmentation(
+            gap=AGENT_SESSION_GAP, max_messages=60, max_chars=30000, align_user_turn=True, silence=silence
+        ),
         renderer=TimelineRenderer(merge_speaker=False),
         understander=LlmUnderstander(generator, "observation.understand.agent_session", scene=AGENT_SCENE),
         builder=TieredSummaryBuilder())

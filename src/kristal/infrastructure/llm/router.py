@@ -29,10 +29,13 @@ from .openai_compat import Endpoint, OpenAICompatClient, Rejected, extract_json,
 
 PROVIDERS = ("openai", "mock")
 _MODEL_KEYS = {"base", "provider", "base_url", "api_key_env", "auth_header", "extra_headers", "model",
-               "temperature", "max_tokens", "extra_body", "timeout_seconds", "max_retries", "concurrency"}
+               "stream", "temperature", "max_tokens", "extra_body", "timeout_seconds", "max_retries", "concurrency"}
 _ENDPOINT_KEYS = ("base_url", "api_key_env", "auth_header", "extra_headers", "timeout_seconds", "max_retries",
                   "concurrency")
-_STAGE_KEYS = {"model", "extra_body", "max_tokens", "temperature", "timeout_seconds", "max_retries"}
+_STAGE_KEYS = {"model", "stream", "extra_body", "max_tokens", "temperature", "timeout_seconds", "max_retries"}
+OPTIONAL_MULTIMODAL_STAGES = frozenset({
+    "observation.describe.image", "observation.describe.audio", "observation.describe.video"
+})
 
 
 class LlmConfigError(ValueError):
@@ -48,6 +51,7 @@ class ModelEntry:
     temperature: float | None = None
     max_tokens: int | None = None
     extra_body: dict[str, Any] = field(default_factory=dict)
+    stream: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -59,9 +63,10 @@ class StageEntry:
     temperature: float | None = None
     timeout_seconds: float | None = None  # 这个阶段的单次超时（覆盖模型的）：读取时的规划要快速失败
     max_retries: int | None = None        # 这个阶段的重试次数（网络重试和输出不合格的重问都按它）
+    stream: bool | None = None
 
 
-SECTIONS = ("models", "stages", "embedding", "rerank", "jev")
+SECTIONS = ("models", "stages", "embedding", "rerank", "jev", "multimodal")
 
 
 def read_model_file(path: str | Path) -> dict[str, Any]:
@@ -121,7 +126,8 @@ def _resolve_models(raw: dict[str, Any]) -> dict[str, ModelEntry]:
             except ValueError as e:
                 raise LlmConfigError(str(e)) from None
         out[name] = ModelEntry(name, provider, m.get("model", name), endpoint,
-                               m.get("temperature"), m.get("max_tokens"), m["extra_body"])
+                               m.get("temperature"), m.get("max_tokens"), m["extra_body"],
+                               bool(m["stream"]) if m.get("stream") is not None else None)
     return out
 
 
@@ -136,7 +142,8 @@ def _resolve_stages(raw: dict[str, Any], models: dict[str, ModelEntry]) -> dict[
             raise LlmConfigError(f"stages.{name}.model 引用了不存在的模型：{cfg.get('model')!r}")
         out[name] = StageEntry(name, cfg["model"], _obj(cfg.get("extra_body", {}), f"stages.{name}.extra_body"),
                                cfg.get("max_tokens"), cfg.get("temperature"), cfg.get("timeout_seconds"),
-                               cfg.get("max_retries"))
+                               cfg.get("max_retries"),
+                               bool(cfg["stream"]) if cfg.get("stream") is not None else None)
     return out
 
 
@@ -180,7 +187,7 @@ class ModelRouter(Generator):
         missing = sorted(declared - set(self.stages))
         if missing and self.default is None:
             raise LlmConfigError(f"这些阶段没有配置模型：{missing}（在模型配置的 stages 里补上，或配一个 {DEFAULT_STAGE}）")
-        unused = sorted(set(self.stages) - declared - {DEFAULT_STAGE})
+        unused = sorted(set(self.stages) - declared - {DEFAULT_STAGE} - OPTIONAL_MULTIMODAL_STAGES)
         if unused:
             logger.warning("模型配置里有没被任何代码声明的阶段（忽略）：{}", unused)
 
@@ -197,7 +204,8 @@ class ModelRouter(Generator):
             raise Rejected(f"阶段 {spec.stage} 没有配置模型")
         m = self.models[st.model]
         temp = next((x for x in (st.temperature, m.temperature) if x is not None), spec.temperature)
-        return {"model": m.model, "stream": False, "temperature": temp,
+        stream = next((x for x in (st.stream, m.stream) if x is not None), False)
+        return {"model": m.model, "stream": bool(stream), "temperature": temp,
                 "max_tokens": st.max_tokens or m.max_tokens or spec.max_tokens, **m.extra_body, **st.extra_body,
                 "messages": [{"role": "system", "content": spec.system},
                              {"role": "user", "content": spec.render(payload)}]}
