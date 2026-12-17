@@ -259,7 +259,7 @@ with k.open_blob("u_alex", uploaded["blob_id"]) as stream:
   - **富文本文档与笔记剪藏（`document`）**：随手笔记 `note`、网页剪藏 `web.clip`、解析后的本地文档 `doc`、网页文章 `web.article`、论文 `paper`，正文 `content` 用 `ContentBlock[]` 按阅读顺序混排文字与图片/附件；
   - **传感器事件与自定义业务结构（`event` / `custom`）**：标准健康/行为事件，或免预注册的业务自定义结构 `custom/x.<app_id>.<name>`；
   - **来源标识（`source.origin`）**：优先使用 `k.origins()` 推荐的标准名，传入其他符合 `[a-z0-9._-]+` 规范的小写来源名（如 `"gemini"`、`"obsidian"`）同样直接放行；写入不在平台清单里的标准 `subtype` 则会在该条返回 `status="rejected"`（`42201 schema_invalid`）；
-- **等待处理完成 `k.flush()`**（仅嵌入式库模式 `Kristal` 提供；HTTP 模式请调 `POST /v1/memories:flush`）：在脚本、导入任务或本地桌面同步后阻塞等待切段、当日叙事、社交记忆与向量索引就绪（未配置切段规则的类型自动记为 `segmenting="skipped"`，立即可通过 `k.items()` / `k.item()` 读取）。
+- **主动追平处理 `k.flush()`**（与 HTTP 模式 `POST /v1/memories:flush` 同源）：库模式默认与服务端一致采用 **30 分钟（`1800s`）** 记忆级防抖合并节奏与 **10 分钟（`600s`）** 尾部静默窗口，多条素材线持续写入时自动合并重建、避免频繁调用大模型；在脚本、导入任务或调试需要立即看到最新记忆时调用 `k.flush()`，会强制闭合未收尾素材线、追平各记忆类型消费游标、重建脏单元并刷新向量索引（`full=True` 还会催熟人物画像等长尾任务；未配置切段规则的类型自动记为 `segmenting="skipped"`，立即可通过 `k.items()` / `k.item()` 读取）。
 
 ### 方法签名
 
@@ -280,7 +280,14 @@ k.add(
     metadata: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]
 
-k.flush(timeout: float = 600, *, full: bool = False, horizon: float = 120) -> bool
+k.flush(
+    timeout: float = 600,
+    *,
+    full: bool = False,
+    horizon: float = 120,
+    user_id: str | None = None,
+    memory_types: list[str] | None = None,
+) -> bool
 ```
 
 ### 真实入参与出参示例

@@ -68,12 +68,12 @@ data_dir = "~/.kristal"
 pipeline_gap_seconds = 300
 pipeline_max_seconds = 900
 pipeline_silence_seconds = 600
-pipeline_debounce_seconds = 60
+pipeline_debounce_seconds = 1800
 # 留空时按 pipeline_debounce_seconds 自动推算；需要单独控制时取消注释：
 # pipeline_assign_delay_seconds = 1800
 # pipeline_event_debounce_seconds = 300
 # pipeline_story_debounce_seconds = 10800
-# pipeline_social_delay_seconds = 15
+# pipeline_social_delay_seconds = 900
 pipeline_profile_delay_seconds = 600
 pipeline_interpret_delay_seconds = 1800
 pipeline_correction_debounce_seconds = 120

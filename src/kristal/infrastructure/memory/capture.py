@@ -149,8 +149,9 @@ class MemoryItemRepo:
     def unsettled_of_user(self, domain: str, user: str) -> list[ItemRecord]:
         with self._lock:
             return [copy.deepcopy(i) for i in self._mine(domain, user) if (
-                i.received_version < i.version
-                or i.processing.get(Stage.SEGMENTING) in (StageStatus.PENDING, StageStatus.RUNNING))]
+                i.processing.get(Stage.SEGMENTING) not in (StageStatus.SKIPPED, StageStatus.FAILED)
+                and (i.received_version < i.version
+                     or i.processing.get(Stage.SEGMENTING) in (StageStatus.PENDING, StageStatus.RUNNING)))]
 
 
 class MemoryBlobRepo:

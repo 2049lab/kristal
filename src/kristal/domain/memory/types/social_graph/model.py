@@ -143,15 +143,15 @@ class SocialGraphModel(MemoryModel):
     sources = ("conversation/*", "media/recording.*")
     params_model = SocialGraphParams
     default_limit = 15
-    debounce_seconds = 30
+    debounce_seconds = 1800
     stages = STAGES
     retrieval_task = "Given a question about someone's relationships, acquaintances or social interactions, retrieve character memories that answer it"
-    extract_delay = 15.0  # 段闭合后多久提取社交线索（短防抖合并同一批闭合的段，保证日叙事无需久等）【初值】
+    extract_delay = 900.0  # 段闭合后多久提取社交线索（15 分钟批量合并闭合段，早于日叙事 30 分钟重建窗口完成）【初值】
 
     def __init__(self, debounce_seconds: float | None = None, extract_delay: float | None = None):
         if debounce_seconds is not None:
             self.debounce_seconds = debounce_seconds
-            self.extract_delay = max(1.0, debounce_seconds * 0.5)
+            self.extract_delay = 0.0 if debounce_seconds <= 0 else max(1.0, debounce_seconds * 0.5)
         if extract_delay is not None:
             self.extract_delay = extract_delay
         self.followups = {CONSUMER: self.extract_delay}

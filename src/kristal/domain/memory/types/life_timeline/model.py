@@ -337,7 +337,7 @@ class LifeTimelineModel(MemoryModel):
     sources = ("conversation/transcript.*", "media/recording.*")
     params_model = LifeTimelineParams
     default_limit = 20
-    debounce_seconds = 60
+    debounce_seconds = 1800
     # 立意、落笔（日和月、年上卷共用）、修正；读取时的检索规划
     stages = (STYLE_DAY.stage, DAY.stage, REVISE.stage, PLAN.stage, ASSIGN.stage, EVENT.stage, STORY.stage, TIDY.stage)
     wait_for_consumers = ("life_timeline.assign", "social_graph.extract")
@@ -352,12 +352,12 @@ class LifeTimelineModel(MemoryModel):
 
     def __init__(self, debounce_seconds: float | None = None, assign_delay: float | None = None,
                  event_debounce: float | None = None, story_debounce: float | None = None):
-        """人生事件线（internals/life-events.md）总是维护。事件的三个节奏不单独配置，按叙事防抖（KRISTAL_PIPELINE_DEBOUNCE_SECONDS，
-        默认 60 秒）等比缩放：归事件 30 倍、梗概 5 倍、事件叙事 180 倍（默认即 30 分钟、5 分钟、3 小时）；单测、脚本可以直接给值。"""
+        """人生事件线（internals/life-events.md）总是维护。事件的三个节奏不单独配置，按记忆重建防抖（KRISTAL_PIPELINE_DEBOUNCE_SECONDS，
+        默认 1800 秒即 30 分钟）等比缩放：归事件 1 倍、梗概 1/6 倍、事件叙事 6 倍（默认即 30 分钟、5 分钟、3 小时）；单测、脚本可以直接给值。"""
         if debounce_seconds is not None:
             self.debounce_seconds = debounce_seconds
-            self.assign_delay, self.event_debounce = 30 * debounce_seconds, 5 * debounce_seconds
-            self.story_debounce = 180 * debounce_seconds
+            self.assign_delay, self.event_debounce = debounce_seconds, debounce_seconds / 6
+            self.story_debounce = 6 * debounce_seconds
         if assign_delay is not None:
             self.assign_delay = assign_delay
         if event_debounce is not None:

@@ -14,8 +14,7 @@ MSGS = [{"role": "user", "content": "今天把新版本的发布计划定下来�
 
 
 def _open(tmp_path, **kw) -> Kristal:
-    return Kristal(data_dir=tmp_path / "data", storage="auto", pipeline="auto", llm_provider="mock",
-                   pipeline_story_debounce_seconds=3, **kw)
+    return Kristal(data_dir=tmp_path / "data", storage="auto", pipeline="auto", llm_provider="mock", **kw)
 
 
 def test_add_flush_read_trace_and_reopen(tmp_path):
@@ -113,20 +112,76 @@ def test_http_client_has_the_same_methods_against_a_strict_server(tmp_path):
 
 
 def test_library_pacing_defaults_yield_to_explicit_configuration(tmp_path, monkeypatch):
-    """库形态的默认节奏（静默期 2 秒等）只替代内置默认值：环境变量、配置文件、构造参数给了的照用。"""
-    from kristal.starter.sdk import LIBRARY_DEFAULTS
-    with _open(tmp_path / "a") as k:
-        assert k.settings.pipeline_silence_seconds == LIBRARY_DEFAULTS["pipeline_silence_seconds"]
+    """库形态与服务端统一采用 30 分钟（1800s）记忆级防抖与 10 分钟静默期；环境变量、配置文件、构造参数按优先级覆盖。"""
+    cfg_mem0 = {"mem0": {"enabled": True, "options": {"infer": False, "search_threshold": 0.0}}}
+    with Kristal(data_dir=tmp_path / "a", storage="auto", pipeline="auto", llm_provider="mock",
+                 memory_types=cfg_mem0) as k:
+        assert k.settings.pipeline_silence_seconds == 600
+        assert k.settings.pipeline_debounce_seconds == 1800
+        assert k.settings.pipeline_profile_delay_seconds == 600
+        models = k.runtime.pipeline.models
+        assert models.get("life_timeline").debounce_seconds == 1800
+        assert models.get("social_graph").debounce_seconds == 1800
+        assert models.get("mem0").debounce_seconds == 1800
+    monkeypatch.setenv("KRISTAL_PIPELINE_DEBOUNCE_SECONDS", "3600")
     monkeypatch.setenv("KRISTAL_PIPELINE_SILENCE_SECONDS", "120")
-    with _open(tmp_path / "b") as k:
-        assert k.settings.pipeline_silence_seconds == 120                     # 环境变量
-    with _open(tmp_path / "c", pipeline_silence_seconds=30) as k:
-        assert k.settings.pipeline_silence_seconds == 30                      # 构造参数最优先
+    with _open(tmp_path / "b", memory_types=cfg_mem0) as k:
+        assert k.settings.pipeline_debounce_seconds == 3600                   # 环境变量（含外部记忆框架同步遵循 1 小时窗口）
+        assert k.settings.pipeline_silence_seconds == 120
+        assert k.runtime.pipeline.models.get("mem0").debounce_seconds == 3600
+    with _open(tmp_path / "c", pipeline_debounce_seconds=2400, pipeline_silence_seconds=30) as k:
+        assert k.settings.pipeline_debounce_seconds == 2400                   # 构造参数最优先
+        assert k.settings.pipeline_silence_seconds == 30
     cfg = tmp_path / "kristal.toml"
-    cfg.write_text("pipeline_silence_seconds = 45\nllm_provider = \"mock\"\n", encoding="utf-8")
+    cfg.write_text("pipeline_debounce_seconds = 2700\npipeline_silence_seconds = 45\nllm_provider = \"mock\"\n",
+                   encoding="utf-8")
+    monkeypatch.delenv("KRISTAL_PIPELINE_DEBOUNCE_SECONDS")
     monkeypatch.delenv("KRISTAL_PIPELINE_SILENCE_SECONDS")
     with Kristal(cfg, data_dir=tmp_path / "d", storage="auto", pipeline="auto") as k:
-        assert k.settings.pipeline_silence_seconds == 45                      # 配置文件
+        assert k.settings.pipeline_debounce_seconds == 2700                   # 配置文件
+        assert k.settings.pipeline_silence_seconds == 45
+
+
+def test_library_coalesces_multi_source_updates_until_debounce_or_flush(tmp_path):
+    """库模式默认不在 1–2 秒内抢跑重建记忆：多条素材线写入后在 30 分钟窗口内合并等待，显式调 flush 才立即追平。"""
+    import time
+    with Kristal(data_dir=tmp_path / "data", storage="auto", pipeline="auto", llm_provider="mock",
+                 pipeline_silence_seconds=0) as k:
+        r1 = k.add([
+            {"role": "user", "content": "我好朋友周凯在字节跳动做推荐架构，今天我们约好周五下午发新版。", "at": "2026-11-20T09:00:00+08:00"},
+            {"role": "participant", "content": "没问题，周五见。", "at": "2026-11-20T09:01:00+08:00"},
+        ], user_id="alice", subtype="transcript.ambient", external_id="src-1")
+        r2 = k.add([
+            {"role": "user", "content": "帮我列一份周五发版检查清单。", "at": "2026-11-20T10:00:00+08:00"},
+            {"role": "assistant", "content": "已整理好检查清单。", "at": "2026-11-20T10:00:05+08:00"},
+        ], user_id="alice", subtype="agent.session", external_id="src-2")
+        r3 = k.add(items=[{
+            "schema_version": "1.0", "kind": "custom", "kind_version": "1",
+            "subtype": "x.default.card", "external_id": "src-skip-1",
+            "occurred_at": "2026-11-20T10:05:00+08:00", "payload": {"tag": "release"},
+        }], user_id="alice")
+        assert r1[0]["status"] == "accepted" and r2[0]["status"] == "accepted" and r3[0]["status"] == "accepted"
+
+        # 等观察层把两条素材线都切段入库，且超过旧版 1–2 秒防抖窗口
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            i1 = k.services.items.get(k._caller("alice", None), r1[0]["item_id"], Access())["item"]
+            i2 = k.services.items.get(k._caller("alice", None), r2[0]["item_id"], Access())["item"]
+            if i1["processing"]["segmenting"] == "done" and i2["processing"]["segmenting"] == "done":
+                break
+            time.sleep(0.1)
+        time.sleep(1.5)
+        # 处于 30 分钟防抖合并窗口内：各记忆类型均未提前调大模型重建
+        assert k.memories("alice")["memories"] == []
+        assert k.social_memories("alice")["memories"] == []
+
+        # 显式调 flush(full=True)：立即冲开防抖追平各记忆类型与用户本人画像
+        assert k.flush(60, full=True)
+        assert {m["data"]["level"] for m in k.memories("alice", levels=["day", "month", "year"])["memories"]} == {
+            "day", "month", "year"
+        }
+        assert len(k.social_memories("alice")["memories"]) >= 1
+        assert k.person("alice", "me")["person"].get("profile")
 
 
 @pytest.mark.parametrize("subtype", ["chat.im", "agent.session"])
