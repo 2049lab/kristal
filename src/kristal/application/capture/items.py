@@ -522,10 +522,11 @@ class ItemAppService:
 
     def _remove(self, rec: ItemRecord) -> None:
         ctx = self.ctx
+        all_bids = ctx.items.blobs_of_item(rec.account_domain, rec.user_id, rec.item_id)
         ctx.items.delete(rec.account_domain, rec.user_id, rec.item_id)
         ctx.people.forget_items(rec.account_domain, rec.user_id, [rec.item_id])
         removed = []
-        for bid in blob_refs(rec.payload):  # 不再被任何 Item 引用的文件一并清理
+        for bid in all_bids:  # 不再被任何 Item 引用的文件（含观察层派生子文件）一并清理
             if not ctx.items.referencing_blob(rec.account_domain, rec.user_id, bid):
                 b = ctx.blobs.get(bid)
                 if b is not None:

@@ -178,7 +178,7 @@ def test_blob_upload_recording_and_correction(client):
     assert r["upload"]["url"].startswith("http://testserver/files/") and "sig=" in r["upload"]["url"]
     assert client.put(r["upload"]["url"], content=data).status_code == 200
     assert client.post(f"/v1/blobs/{r['blob_id']}:complete", headers=REC).json()["status"] == "ready"
-    item = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+    item = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
             "external_id": "rec-x", "occurred_at": "2026-11-10T10:00:00+08:00", "payload": {
                 "media_type": "audio", "ref": {"blob_id": r["blob_id"]},
                 "participants": [{"id": "s1", "role": "user"}, {"id": "s2", "person_id": "p_3"}, {"id": "s3"}],
@@ -231,7 +231,7 @@ def test_old_framework_removed(client):
 def test_settings_and_changes(client):
     assert {a["app_id"] for a in client.get("/v1/apps", headers=AS).json()["apps"]} == {"recorder", "assistant", "wearable"}
     cat = client.get("/v1/catalog", headers=AS, params={"owner_app_id": "recorder"}).json()["entries"]
-    assert {e["subtype"] for e in cat} == {"recording.meeting", "recording.call"}
+    assert {e["subtype"] for e in cat} == {"audio", "transcript.ambient"}
     start = client.get("/v1/changes", headers=AS).json()
     client.patch("/v1/person/p_5", headers=REC, json={"name": "王五"})
     ch = client.get("/v1/changes", headers=AS, params={"cursor": start["next_cursor"]}).json()["changes"]
@@ -281,7 +281,7 @@ def test_recording_to_context_over_http(tmp_path):
     model = c.app.state.runtime.pipeline.models.get("life_timeline")  # 真实时钟：归事件、梗概的防抖调成 0，不等 30 分钟
     model.assign_delay = model.event_debounce = model.story_debounce = 0
     model.followups = {"life_timeline.assign": 0}
-    rec = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+    rec = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
            "external_id": "http-rec-1", "occurred_at": "2026-11-10T10:00:00+08:00", "payload": {
                "media_type": "audio", "ref": {"blob_id": "blob_101"},
                "participants": [{"id": "s1", "person_id": "p_3"}, {"id": "s2", "role": "user"}],

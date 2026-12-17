@@ -73,10 +73,13 @@ class MySQLItemRepo:
                               (domain, user, app_id, thread_id, exclude or ""))
         return _item(r) if r else None
 
-    def _sync_blobs(self, tx, rec: ItemRecord, fresh: bool = False) -> None:
-        if not fresh:   # 新建的原文还没有引用行：不做这次删除，免得空删在索引上留间隙锁、和并发写入互相死锁
-            tx.execute(f"DELETE FROM {self.tb} WHERE item_id=%s", (rec.item_id,))
-        for bid in blob_refs(rec.payload):
+    def _sync_blobs(self, tx, rec: ItemRecord, fresh: bool = False, old_payload: dict[str, Any] | None = None) -> None:
+        new_bids = blob_refs(rec.payload)
+        if not fresh and old_payload is not None:
+            for gone in set(blob_refs(old_payload)) - set(new_bids):
+                tx.execute(f"DELETE FROM {self.tb} WHERE account_domain=%s AND user_id=%s AND blob_id=%s AND item_id=%s",
+                           (rec.account_domain, rec.user_id, gone, rec.item_id))
+        for bid in new_bids:
             tx.execute(f"INSERT IGNORE INTO {self.tb} (account_domain, user_id, blob_id, item_id) VALUES (%s,%s,%s,%s)",
                        (rec.account_domain, rec.user_id, bid, rec.item_id))
 
@@ -99,10 +102,14 @@ class MySQLItemRepo:
         cols = [c.strip() for c in _ITEM_COLS.split(",")][1:]
         sets = ", ".join(f"{c}=%s" for c in cols)
         with self.db.transaction() as tx:
+            old_row = tx.fetch_one(f"SELECT payload FROM {self.t} WHERE item_id=%s AND version=%s",
+                                   (rec.item_id, expected_version))
+            if old_row is None:
+                return False
             n = tx.execute(f"UPDATE {self.t} SET {sets}, touched_ms=%s WHERE item_id=%s AND version=%s",
                            (*_values(rec)[1:], now_ms(), rec.item_id, expected_version))
             if n:
-                self._sync_blobs(tx, rec)
+                self._sync_blobs(tx, rec, old_payload=loads(old_row["payload"], {}))
         return bool(n)
 
     @deadlock_retry
@@ -155,6 +162,26 @@ class MySQLItemRepo:
         rows = self.db.fetch_all(f"SELECT item_id FROM {self.tb} WHERE account_domain=%s AND user_id=%s AND blob_id=%s",
                                  (domain, user, blob_id))
         return list(self.get_many(domain, user, [r["item_id"] for r in rows]).values())
+
+    @deadlock_retry
+    def link_blobs(self, domain: str, user: str, item_id: str, blob_ids: Sequence[str]) -> None:
+        uniq = list(dict.fromkeys(b for b in blob_ids if b))
+        if not uniq:
+            return
+        with self.db.transaction() as tx:
+            if not tx.fetch_one(f"SELECT item_id FROM {self.t} WHERE item_id=%s AND account_domain=%s AND user_id=%s",
+                                (item_id, domain, user)):
+                return
+            for bid in uniq:
+                tx.execute(f"INSERT IGNORE INTO {self.tb} (account_domain, user_id, blob_id, item_id) VALUES (%s,%s,%s,%s)",
+                           (domain, user, bid, item_id))
+
+    def blobs_of_item(self, domain: str, user: str, item_id: str) -> list[str]:
+        rows = self.db.fetch_all(f"SELECT blob_id FROM {self.tb} WHERE account_domain=%s AND user_id=%s AND item_id=%s",
+                                 (domain, user, item_id))
+        rec = self.get(domain, user, item_id)
+        payload_bids = blob_refs(rec.payload) if rec is not None else []
+        return list(dict.fromkeys([*payload_bids, *(r["blob_id"] for r in rows)]))
 
     def catalog(self, domain: str, user: str) -> list[CatalogRow]:
         # occurred_at 是调用方写的字符串，偏移可能不同（各地用户、出差）：同一偏移的字符串按字典序比较就是按时刻比较，

@@ -356,24 +356,32 @@ class MemoryReadService:
         lookup = scope.people(self.ctx).prefetch(codes_of([], segs.values()))
         render_fn = self._renderer(lookup)
         out = []
-        for s in sorted(segs.values(), key=lambda s: s.start_at):
+        for s in sorted(segs.values(), key=lambda s: (s.start_at, s.seq, s.segment_id)):
             if s.label_id not in scope.visible.readable:
                 continue
             out.append({
-                "segment_id": s.segment_id, "observation_id": s.observation_id, "owner_app_id": s.owner_app_id,
-                "owner_app_name": self.ctx.app_name(s.owner_app_id),
+                "segment_id": s.segment_id, "observation_id": s.observation_id, "seq": s.seq,
+                "owner_app_id": s.owner_app_id, "owner_app_name": self.ctx.app_name(s.owner_app_id),
                 "kind": s.kind, "subtype": s.subtype, "time_range": [timeutil.iso(s.start_at), timeutil.iso(s.end_at)],
                 "utc_offset": s.utc_offset, "entries": [self._entry(e, render_fn) for e in s.entries],
-                "text": render_fn(s.text), "data": s.data, "title": render_fn(s.title),
+                "text": render_fn(s.text), "title": render_fn(s.title),
                 "summary": render_fn(s.summary), "tags": s.tags,
                 "mentions": self._mentions(lookup, " ".join("{{" + c + "}}" for c in s.persons)),
-                "attachments": s.attachments, "sources": self._segment_sources(s), "visibility": str(s.visibility),
+                "sources": self._segment_sources(s), "visibility": str(s.visibility),
                 "created_at": s.created_at})
         return out
 
     @staticmethod
     def _entry(e: dict[str, Any], render_fn) -> dict[str, Any]:
-        sp = e.get("speaker")
+        out = dict(e)
+        sp = out.get("speaker")
         if sp and (sp == "me" or sp.startswith("p_")):
-            e = {**e, "speaker": render_fn("{{" + sp + "}}") or ANONYMOUS}
-        return e
+            out["speaker"] = render_fn("{{" + sp + "}}") or ANONYMOUS
+        if "content" in out:
+            out["content"] = [
+                {**b, "description": render_fn(b["description"])}
+                if isinstance(b, dict) and isinstance(b.get("description"), str) and "{{" in b["description"]
+                else b
+                for b in out["content"]
+            ]
+        return out

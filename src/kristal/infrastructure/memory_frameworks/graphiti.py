@@ -210,7 +210,7 @@ def _build_bridges(generator: Generator, embedder: Embedder, reranker: Reranker 
 
 class GraphitiModel(ExternalMemoryModel):
     memory_type = "graphiti"
-    sources = ("conversation/*", "media/recording.*")
+    sources = ("conversation/*", "media/audio")
     config_model = GraphitiOptions
     rewrite_replaces = True
     search_timeout = 25.0

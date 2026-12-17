@@ -178,7 +178,7 @@ class GroupMemBenchHarness(BenchmarkHarness):
                 msg_total += len(out_msgs)
                 batch_chunks += 1
                 res = k.add(
-                    out_msgs, user_id=case.user_id, subtype="transcript.meeting",
+                    out_msgs, user_id=case.user_id, subtype="transcript.ambient",
                     external_id=f"{ch}_{start}", thread_id=f"ch_{ch}",
                 )
                 assert res[0]["status"] in ("accepted", "updated", "duplicate"), f"写入被拒收：{res}"

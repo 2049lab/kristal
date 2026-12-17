@@ -78,10 +78,7 @@
       "attribution_id": "attr_6",
       "item_id": "itm_103",
       "locator": {
-        "time_ms": [
-          0,
-          4500
-        ]
+        "message_id": "m1"
       },
       "role": "speaker",
       "person_id": "p_7",
@@ -93,10 +90,7 @@
       "attribution_id": "attr_7",
       "item_id": "itm_103",
       "locator": {
-        "time_ms": [
-          5000,
-          9500
-        ]
+        "message_id": "m2"
       },
       "role": "speaker",
       "person_id": "p_1",

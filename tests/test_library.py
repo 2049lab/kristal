@@ -184,14 +184,19 @@ def test_library_coalesces_multi_source_updates_until_debounce_or_flush(tmp_path
         assert k.person("alice", "me")["person"].get("profile")
 
 
-@pytest.mark.parametrize("subtype", ["chat.im", "agent.session"])
-def test_add_conversation_types(tmp_path, subtype):
-    """库的 add 选素材类型：聊天、助手会话都进观察层成段；助手的话保留 assistant，不算在用户头上。"""
+@pytest.mark.parametrize("subtype, expected_roles", [
+    ("transcript.ambient", ["user", "participant"]),
+    ("agent.session", ["user", "assistant"]),
+])
+def test_add_conversation_types(tmp_path, subtype, expected_roles):
+    """库的 add 选素材类型：第一期标准对话类型（环境转写、助手主会话）都进观察层成段；暂缓类型如 chat.im 返回 rejected。"""
     msgs = [{"role": "user", "content": "帮我记一下：周五下午发布新版本", "at": "2026-11-20T09:00:00+08:00"},
             {"role": "assistant", "content": "好的，已记下周五下午发布。", "at": "2026-11-20T09:00:05+08:00"}]
     with _open(tmp_path) as k:
         [r] = k.add(msgs, user_id="alice", subtype=subtype)
         assert r["status"] == "accepted" and k.flush(120)
         item = k.services.items.get(k._caller("alice", None), r["item_id"], Access())["item"]
-        assert [m["role"] for m in item["payload"]["messages"]] == ["user", "assistant"]
+        assert [m["role"] for m in item["payload"]["messages"]] == expected_roles
         assert item["processing"]["segmenting"] == "done"
+        [deferred] = k.add(msgs, user_id="alice", subtype="chat.im")
+        assert deferred["status"] == "rejected" and deferred["error"]["code"] == 42201

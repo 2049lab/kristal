@@ -8,18 +8,18 @@
     {
       "note": "周一上午的周会，一段录音被设备切成 3 个文件，按顺序到达",
       "items": [
-        {"external_id": "story-meeting-1109-a", "thread_id": "story-meeting-1109", "subtype": "recording.meeting",
+        {"external_id": "story-meeting-1109-a", "thread_id": "story-meeting-1109", "subtype": "audio",
          "occurred_at": "2026-11-09T10:00:00+08:00",
          "lines": [["p_3", 0, "这周我们把检索方案定下来，周五前要给结论。"],
                    ["me", 9000, "我倾向混合检索，关键词召回和向量一起用，长尾问题能兜住。"],
                    ["p_3", 21000, "向量那边的成本你估过吗？"],
                    ["me", 27000, "估了，比纯向量多两成，但准确率能高一截。"]]},
-        {"external_id": "story-meeting-1109-b", "thread_id": "story-meeting-1109", "subtype": "recording.meeting",
+        {"external_id": "story-meeting-1109-b", "thread_id": "story-meeting-1109", "subtype": "audio",
          "occurred_at": "2026-11-09T10:01:00+08:00",
          "lines": [["p_4", 0, "对比数据我来准备，周三评审前给大家。"],
                    ["p_3", 8000, "好，那就按小雨说的方向先做。"],
                    ["me", 15000, "那我今天把两套方案的指标表整理出来。"]]},
-        {"external_id": "story-meeting-1109-c", "thread_id": "story-meeting-1109", "subtype": "recording.meeting",
+        {"external_id": "story-meeting-1109-c", "thread_id": "story-meeting-1109", "subtype": "audio",
          "occurred_at": "2026-11-09T10:02:00+08:00",
          "lines": [["p_3", 0, "散会。小雨，这次靠你了。"],
                    ["me", 5000, "放心，周三见。"]]}
@@ -28,7 +28,7 @@
     {
       "note": "周一午饭和张三闲聊：谈天说地，大学的雨天和面包店的梦想——是“聊到”的事，不是当天发生的事",
       "items": [
-        {"external_id": "story-lunch-1109", "subtype": "recording.meeting", "occurred_at": "2026-11-09T12:10:00+08:00",
+        {"external_id": "story-lunch-1109", "subtype": "audio", "occurred_at": "2026-11-09T12:10:00+08:00",
          "lines": [["p_3", 0, "你还记得大学那会儿我们骑车去海边吗？"],
                    ["me", 6000, "记得，那天下大雨，我们躲在公交站，你说以后要开一家面包店。"],
                    ["p_3", 16000, "哈哈，现在还在写代码。不过我最近真在看烘焙课。"],
@@ -39,12 +39,12 @@
     {
       "note": "周二晚上和妈妈通电话，结尾那个文件先到、中间的文件晚到（乱序到达）",
       "items": [
-        {"external_id": "story-call-1110-b", "thread_id": "story-call-1110", "subtype": "recording.call",
+        {"external_id": "story-call-1110-b", "thread_id": "story-call-1110", "subtype": "audio",
          "occurred_at": "2026-11-10T20:31:00+08:00",
          "lines": [["p_6", 0, "下周三吃饭的地方订好了吗？别订辣的。"],
                    ["me", 6000, "订好了，就是你上次说想去的那家粤菜馆。"],
                    ["p_6", 13000, "那好，早点睡，别老熬夜。"]]},
-        {"external_id": "story-call-1110-a", "thread_id": "story-call-1110", "subtype": "recording.call",
+        {"external_id": "story-call-1110-a", "thread_id": "story-call-1110", "subtype": "audio",
          "occurred_at": "2026-11-10T20:30:00+08:00",
          "lines": [["p_6", 0, "小雨，今天降温了，你穿厚点没有？"],
                    ["me", 5000, "穿了穿了，还带了你织的那条围巾。"],
@@ -54,7 +54,7 @@
     {
       "note": "周三上午方案评审，结论落地",
       "items": [
-        {"external_id": "story-review-1111", "subtype": "recording.meeting", "occurred_at": "2026-11-11T10:00:00+08:00",
+        {"external_id": "story-review-1111", "subtype": "audio", "occurred_at": "2026-11-11T10:00:00+08:00",
          "lines": [["p_4", 0, "对比数据出来了，混合检索的准确率高了九个点。"],
                    ["p_3", 9000, "那就定混合检索。小雨牵头，下周开始落地。"],
                    ["me", 17000, "好，我今晚把排期拉出来。"]]}
@@ -63,7 +63,7 @@
     {
       "note": "周三傍晚和李四散步：楼下的猫、对明年的打算（打算是“想着”，不是事实）",
       "items": [
-        {"external_id": "story-walk-1111", "subtype": "recording.meeting", "occurred_at": "2026-11-11T18:20:00+08:00",
+        {"external_id": "story-walk-1111", "subtype": "audio", "occurred_at": "2026-11-11T18:20:00+08:00",
          "lines": [["p_4", 0, "你看那只橘猫，又在便利店门口晒太阳。"],
                    ["me", 6000, "它认得我，上次我喂过它一根火腿肠。"],
                    ["p_4", 14000, "方案定了，你明年有什么打算？"],
@@ -74,7 +74,7 @@
     {
       "note": "周三的评审录音转写被业务方修正后覆盖写入：旧段作废、新段生成，当天叙事随之更新",
       "items": [
-        {"external_id": "story-review-1111", "subtype": "recording.meeting", "occurred_at": "2026-11-11T10:00:00+08:00",
+        {"external_id": "story-review-1111", "subtype": "audio", "occurred_at": "2026-11-11T10:00:00+08:00",
          "lines": [["p_4", 0, "对比数据出来了，混合检索的准确率高了九个点，延迟也只多了二十毫秒。"],
                    ["p_3", 9000, "那就定混合检索。小雨牵头，下周开始落地。"],
                    ["me", 17000, "好，我今晚把排期拉出来，周五前发给大家。"]]}

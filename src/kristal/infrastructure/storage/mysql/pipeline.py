@@ -82,7 +82,8 @@ _SEG_COLS = ("segment_id, segment_key, account_domain, user_id, observation_id, 
              "end_ms, utc_offset, entries, text, data, title, summary, tags, attachments, sources, persons, unit_refs, "
              "label_id, visibility, revision, supersedes, superseded, created_at, local_day")
 _N_SEG = len(_SEG_COLS.split(","))  # 插入的占位符个数跟着列走
-_SEG_HEAVY = {"entries", "text", "data", "attachments", "unit_refs", "understanding"}  # 只要段的标题、时间、来源时不取（正文可能很长）
+# data 列仅持久化轻量内部元数据 {"seq": n}（零 DDL 保序），在 light 查询中也一并取出供排序使用
+_SEG_HEAVY = {"entries", "text", "attachments", "unit_refs", "understanding"}
 
 
 class MySQLSegmentRepo:
@@ -113,14 +114,16 @@ class MySQLSegmentRepo:
     @staticmethod
     def _seg(r: dict[str, Any]) -> Segment:
         persons = loads(r["persons"], {})
+        meta = loads(r["data"], {}) or {}
+        seq = int(meta.get("seq", 0)) if isinstance(meta, dict) else 0
         return Segment(r["segment_id"], r["segment_key"], r["account_domain"], r["user_id"], r["observation_id"],
                        r["owner_app_id"], r["kind"], r["subtype"], from_ms(r["start_ms"]), from_ms(r["end_ms"]),
-                       r["utc_offset"], loads(r["entries"], []), r["text"] or "", loads(r["data"], {}), r["title"],
-                       r["summary"] or "", loads(r["tags"], []), loads(r["attachments"], []), loads(r["sources"], []),
+                       r["utc_offset"], loads(r["entries"], []), r["text"] or "", r["title"],
+                       r["summary"] or "", loads(r["tags"], []), loads(r["sources"], []),
                        persons.get("codes", []), r["label_id"], _label(r.get("label_groups")),
                        [UnitRef.from_dict(d) for d in loads(r["unit_refs"], [])], persons.get("hints", {}),
                        int(r["revision"]), loads(r["supersedes"], []), bool(r["superseded"]), r["created_at"],
-                       loads(r.get("understanding"), {}) or {})
+                       loads(r.get("understanding"), {}) or {}, seq=seq)
 
     @deadlock_retry
     def commit(self, batch: CommitBatch) -> list[SegmentChange]:
@@ -139,8 +142,8 @@ class MySQLSegmentRepo:
                 n = tx.execute(
                     f"INSERT IGNORE INTO {self.t} ({self.cols}) VALUES ({placeholders(_N_SEG + self.has_understanding)})",
                     (s.segment_id, s.segment_key, d, u, s.observation_id, s.owner_app_id, str(s.kind), s.subtype,
-                     ms(s.start_at), ms(s.end_at), s.utc_offset, dumps(s.entries), s.text, dumps(s.data), s.title[:255],
-                     s.summary, dumps(s.tags), dumps(s.attachments), dumps(s.sources),
+                     ms(s.start_at), ms(s.end_at), s.utc_offset, dumps(s.entries), s.text, dumps({"seq": s.seq}),
+                     s.title[:255], s.summary, dumps(s.tags), None, dumps(s.sources),
                      dumps({"codes": s.persons, "hints": s.person_hints}), dumps([r.to_dict() for r in s.unit_refs]),
                      s.label_id, str(s.visibility), rev + 1, dumps(s.supersedes), 0, s.created_at,
                      s.local_day.isoformat(), *((dumps(s.understanding) if s.understanding else None,)
@@ -199,9 +202,10 @@ class MySQLSegmentRepo:
         return out
 
     def of_observation(self, domain: str, user: str, observation_id: str, lo: datetime, hi: datetime) -> list[Segment]:
-        return [self._seg(r) for r in self.db.fetch_all(self._select(
+        segs = [self._seg(r) for r in self.db.fetch_all(self._select(
             "s.observation_id=%s AND s.superseded=0 AND s.start_ms <= %s AND s.end_ms >= %s AND s.account_domain=%s "
             "AND s.user_id=%s ORDER BY s.start_ms"), (observation_id, ms(hi), ms(lo), domain, user))]
+        return sorted(segs, key=lambda s: (s.start_at, s.seq, s.segment_id))
 
     def using_items(self, domain: str, user: str, item_ids: Sequence[str]) -> list[Segment]:
         ids: list[str] = []
@@ -212,9 +216,10 @@ class MySQLSegmentRepo:
         return [s for s in self.get_many(domain, user, ids) if not s.superseded]
 
     def between(self, domain: str, user: str, lo: datetime, hi: datetime) -> list[Segment]:
-        return [self._seg(r) for r in self.db.fetch_all(self._select(
+        segs = [self._seg(r) for r in self.db.fetch_all(self._select(
             "s.account_domain=%s AND s.user_id=%s AND s.start_ms >= %s AND s.start_ms < %s AND s.superseded=0 "
             "ORDER BY s.start_ms"), (domain, user, ms(lo), ms(hi)))]
+        return sorted(segs, key=lambda s: (s.start_at, s.seq, s.segment_id))
 
     def query_user(self, domain: str, user: str, *, label_ids: Sequence[str] = (), kinds: Sequence[str] = (),
                    owner_app_ids: Sequence[str] = (), observation_ids: Sequence[str] = (),
@@ -255,7 +260,7 @@ class MySQLSegmentRepo:
         segs += [s for s in (self._seg(r) for r in self.db.fetch_all(self._select(
             "s.account_domain=%s AND s.user_id=%s AND s.start_ms >= %s AND s.start_ms < %s AND s.local_day IS NULL "
             "AND s.superseded=0"), (domain, user, ms(lo), ms(hi)))) if s.local_day == day]
-        return sorted(segs, key=lambda s: (s.start_at, s.segment_id))
+        return sorted(segs, key=lambda s: (s.start_at, s.seq, s.segment_id))
 
     def before(self, domain: str, user: str, before: datetime, limit: int) -> list[Segment]:
         rows = self.db.fetch_all(self._select(

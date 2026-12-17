@@ -61,7 +61,7 @@ class StageEntry:
     max_retries: int | None = None        # 这个阶段的重试次数（网络重试和输出不合格的重问都按它）
 
 
-SECTIONS = ("models", "stages", "embedding", "rerank")
+SECTIONS = ("models", "stages", "embedding", "rerank", "jev")
 
 
 def read_model_file(path: str | Path) -> dict[str, Any]:

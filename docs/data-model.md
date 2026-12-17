@@ -258,7 +258,7 @@ Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant]
 | `width` | `integer` | 否 | 宽，图片和视频 |
 | `height` | `integer` | 否 | 高，图片和视频 |
 | `participants` | [Participant](#participant)`[]` | 否 | 参与的人，如会议录音。`transcript.segments` 的 `sender.id` 指向这里的 `id` |
-| `transcript` | [Transcript](#transcript) | 否 | 转写，由调用方提供（服务不做 ASR）；`media/recording.*` 音频带它时进入观察层 |
+| `transcript` | [Transcript](#transcript) | 否 | 转写，可由调用方提供；`media/audio` 音频带它时直接进入观察层切段 |
 
 **MediaFile**（`files` 列表里的单文件项）：包含必填的 `ref`（[FileRef](#fileref)），以及可选的 `mime_type`、`name`、`description`、`width`、`height`、`duration_ms`。
 
@@ -382,17 +382,19 @@ payload 是任意 JSON 对象，结构由业务方定义。注册类型后可以
 
 | 字段 | 类型 | 必填 | 适用 | 说明 |
 |---|---|---|---|---|
-| `type` | `enum` | 是 | 全部 | `image` 图片 / `audio` 音频 / `video` 视频 / `file` 其他文件（如 PDF） |
+| `type` | `enum` | 是 | 全部 | `image` 图片 / `audio` 音频 / `video` 视频 / `file` 未拆解正文的原始文件兜底 |
 | `ref` | [FileRef](#fileref) | 否 | 全部 | 文件在哪；不传表示只有描述 |
-| `mime_type` | `string` | 否 | 全部 | 如 `image/png` |
+| `mime_type` | `string` | 否 | 全部 | 如 `image/png`、`audio/mp4`、`video/mp4` |
 | `name` | `string` | 否 | 全部 | 来源给的显示名或文件名 |
 | `path` | `string` | 否 | 全部 | 来源给的本地路径，只作描述 |
 | `width` | `integer` | 否 | `image`、`video` | 宽，像素 |
 | `height` | `integer` | 否 | `image`、`video` | 高，像素 |
-| `duration_ms` | `integer` | 否 | `audio`、`video` | 时长，毫秒 |
+| `duration_ms` | `integer` | 否 | `audio`、`video` | 文件总时长，毫秒 |
+| `time_ms` | `[integer, integer]` | 否 | `audio`、`video` | 逻辑毫秒切片区间 `[start_ms, end_ms]`（相对该文件开头），无需物理切割原文件即可定位回放 |
+| `description` | `string` | 否 | 全部 | 该媒体块的文本化语义说明（如图片画面详述与 OCR、视频分镜画面与台词、音频转写等） |
 
 ```json
-{ "type": "image", "ref": { "blob_id": "blob_img_1" }, "mime_type": "image/png", "name": "[Image #1]", "width": 1280, "height": 800 }
+{ "type": "image", "ref": { "blob_id": "blob_img_1" }, "mime_type": "image/png", "name": "[Image #1]", "width": 1280, "height": 800, "description": "架构草图：展示了三层存储与 WAL 恢复链路" }
 ```
 
 ### 结构化数据：`type: "json"`
@@ -481,90 +483,70 @@ payload 是任意 JSON 对象，结构由业务方定义。注册类型后可以
 
 ## Segment
 
-Observation 按自然时间切开的一段，是**和 kind、和记忆类型都无关的通用清洗结果**：不管来源是录音、对话、文档还是心率，都用同一个结构；某一种记忆要的东西（如叙事的重要程度）不放在这里，由记忆层自己算。生成后不变；原文被覆盖、密级变化、涉及用户本人的身份变化时生成新版本（新的 `segment_id`），旧版本作废（[规则](concepts.md#67-原文和身份变化时)）。
+Observation 切开的一个**自包含多模态切片**，是**和 kind、和记忆类型都无关的通用清洗结果**：不管来源是音频、视频、对话、图片、文档还是原始文件，都用同一个结构；某一种记忆要的东西（如叙事的重要程度）不放在这里，由记忆层自己算。生成后不变；原文被覆盖、密级变化、涉及用户本人的身份变化时生成新版本（新的 `segment_id`），旧版本作废（[规则](concepts.md#67-原文和身份变化时)）。
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `segment_id` | `string` | 是 | ID，前缀 `seg_` |
-| `observation_id` | `string` | 是 | 属于哪条 Observation |
+| `segment_id` | `string` | 是 | ID，前缀 `seg_`（由所属素材线、权限配料表和单元内容版本哈希生成，无序、幂等、不可变） |
+| `observation_id` | `string` | 是 | 属于哪条 Observation（整场会话、整段录音、整份文档的容器 ID） |
+| `seq` | `integer` | 是 | 从 `0` 起步，该切片在所属 `Observation` 内的先后顺序号；解决同一文件/同一时间戳切多段时的局部保序问题 |
 | `owner_app_id` | `string` | 是 | 写入方，同 Observation |
 | `owner_app_name` | `string` | 是 | 写入方的显示名 |
 | `kind`、`subtype` | `enum`、`string` | 是 | 同 Observation |
 | `time_range` | `[time, time]` | 是 | 这一段的自然时间范围 |
 | `utc_offset` | `string` | 是 | 这一段按哪个时区换算用户当地的时间，如 `+08:00`：取开头那条内容的发生时间的偏移。这一段算用户的哪一天 = 开始时间在这个偏移下的日期（[规则](concepts.md#时间和时区)） |
-| `entries` | [SegmentEntry](#segmententry)`[]` | 条件 | **清洗后的内容**，按时间顺序：音频是一句一句的话，对话是一条一条消息，文档是一个一个段落，event 是一条一条读数。`segments:list` 传 `include_entries = false` 时不返回 |
-| `text` | `string` | 条件 | 由 `entries` 渲染的纯文本，给模型和展示直接用，如“`[14:05:12] 张三：这周先把检索方案定下来`”逐行排列；人物已换成当前名字。`segments:list` 传 `include_entries = false` 时不返回 |
-| `data` | `object` | 是 | 这类数据专属的结构化结果，如 event 一天的降采样曲线和统计值；没有时为空对象。结构按 kind / subtype 定义 |
-| `title` | `string` | 是 | 一句话标题 |
-| `summary` | `string` | 是 | 这一段发生了什么，客观描述，不针对任何一种记忆 |
+| `entries` | [SegmentEntry](#segmententry)`[]` | 条件 | **多模态内容切片本体**（面向外部富媒体渲染与还原）：多人交谈按发言轮次排列；无说话人场景（文档、PDF、图片、视频分镜）固定为 1 条并按顺序包含图文音视频 `ContentBlock[]`。`segments:list` 传 `include_entries = false` 时不返回 |
+| `text` | `string` | 条件 | **这一段完整的纯文本表达**（面向记忆层与纯文本 RAG 消费的唯一正文入口）：不局限于 `entries` 的机械拼接，也可以是图像/视频分镜的完整文字说明；人物已换成当前名字。`segments:list` 传 `include_entries = false` 时不返回 |
+| `title` | `string` | 是 | 一句话客观标题 |
+| `summary` | `string` | 是 | 这一段发生了什么，客观概括，不针对任何一种记忆 |
 | `tags` | `string[]` | 是 | 话题标签，可以为空 |
 | `mentions` | [Mention](#mention)`[]` | 是 | 出现的人物；`entries`、`text`、`title`、`summary` 里的人物已换成当前名字，带代号的原始写法不对外 |
-| `attachments` | [SegmentAttachment](#segmentattachment)`[]` | 是 | 多模态附件，可以为空 |
-| `sources` | [SegmentSource](#segmentsource)`[]` | 是 | 来源原文，至少一条 |
+| `sources` | [SegmentSource](#segmentsource)`[]` | 是 | 来源原文，至少一条；顺着 `item_id` 可在 `Item` 层取回原始母文件 |
 | `visibility` | `enum` | 是 | 来源里最严的密级，只用于展示和过滤；能不能读按来源判断（[规则](concepts.md#65-记忆的权限配料表)） |
 | `created_at` | `time` | 是 | 生成时间 |
 
 ```json
 {
-  "segment_id": "seg_7", "observation_id": "obs_3", "owner_app_id": "glasses", "owner_app_name": "眼镜",
-  "kind": "media", "subtype": "recording.meeting",
-  "time_range": ["2026-11-10T10:00:00+08:00", "2026-11-10T10:15:00+08:00"], "utc_offset": "+08:00",
+  "segment_id": "seg_7", "observation_id": "obs_3", "seq": 0, "owner_app_id": "glasses", "owner_app_name": "眼镜",
+  "kind": "media", "subtype": "audio",
+  "time_range": ["2026-11-10T02:00:05+00:00", "2026-11-10T02:00:18+00:00"], "utc_offset": "+08:00",
   "entries": [
-    { "at": "2026-11-10T10:00:05+08:00", "end_at": "2026-11-10T10:00:09+08:00", "speaker": "p_3", "role": "participant",
-      "content": [{ "type": "text", "text": "这周先把检索方案定下来。" }],
+    { "at": "2026-11-10T02:00:05+00:00", "end_at": "2026-11-10T02:00:09+00:00", "speaker": "张三", "role": "participant",
+      "content": [{ "type": "audio", "ref": { "blob_id": "blob_123" }, "mime_type": "audio/mp4", "time_ms": [5000, 9000], "description": "这周先把检索方案定下来。" }],
       "source": { "item_id": "itm_31", "locator": { "time_ms": [5000, 9000] } } },
-    { "at": "2026-11-10T10:00:12+08:00", "end_at": "2026-11-10T10:00:18+08:00", "speaker": "p_1", "role": "user",
-      "content": [{ "type": "text", "text": "我倾向混合检索，下周给结论。" }],
+    { "at": "2026-11-10T02:00:12+00:00", "end_at": "2026-11-10T02:00:18+00:00", "speaker": "我", "role": "user",
+      "content": [{ "type": "audio", "ref": { "blob_id": "blob_123" }, "mime_type": "audio/mp4", "time_ms": [12000, 18000], "description": "我倾向混合检索，下周给结论。" }],
       "source": { "item_id": "itm_31", "locator": { "time_ms": [12000, 18000] } } }
   ],
   "text": "[10:00:05] 张三：这周先把检索方案定下来。\n[10:00:12] 我：我倾向混合检索，下周给结论。",
-  "data": {},
   "title": "周会定下检索方案", "summary": "张三要求本周定下检索方案，你倾向混合检索，答应下周给出结论。", "tags": ["工作", "检索方案"],
   "mentions": [{ "person_id": "p_3", "name": "张三", "confirmed": true }, { "person_id": "p_1", "name": "我", "confirmed": true }],
-  "attachments": [{ "type": "audio", "ref": { "blob_id": "blob_123" }, "item_id": "itm_31", "item_version": 1, "range_ms": [0, 900000], "role": "clip", "anchor_at": "2026-11-10T10:00:00+08:00" }],
-  "sources": [{ "item_id": "itm_31", "item_version": 1, "owner_app_id": "glasses", "owner_app_name": "眼镜", "locator": { "time_ms": [0, 900000] } }],
-  "visibility": "app", "created_at": "2026-11-10T10:26:00+08:00"
+  "sources": [{ "item_id": "itm_31", "item_version": 1, "owner_app_id": "glasses", "owner_app_name": "眼镜", "locator": { "time_ms": [5000, 18000] } }],
+  "visibility": "app", "created_at": "2026-11-10T02:26:00+00:00"
 }
 ```
 
 ### SegmentEntry
 
-清洗后的一条内容。所有 kind 共用这个结构，有没有说话人、内容是文字还是图片，由各自的清洗规则决定。
+切片内的一条多模态内容记录。多人/人机对话每轮发言一条（带 `speaker`、`role`）；无说话人的文档、PDF、图片、视频分镜等场景，整个 `Segment` 固定只有 1 条（不返回 `speaker`、`role`），`content` 直接按顺序装入该切片的所有 [ContentBlock](#contentblock)。
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `at` | `time` | 是 | 这一条的时间：一句话的开始、消息的发送时间、一条读数的时间 |
-| `end_at` | `time` | 否 | 结束时间，有时长的才有（如一句话） |
-| `speaker` | `string` | 否 | 说话的人：人物代号（读取时换成名字，见 `mentions`）；没有身份的说话人统一是“其他人”（不是代号，可能是好几个人）。没有说话人的内容（文档段落、读数）不返回 |
+| `at` | `time` | 是 | 这一条的时间：一句话的开始、消息的发送时间、切片锚点时间 |
+| `end_at` | `time` | 否 | 结束时间，有持续时长的才有（如语音句、视频片段） |
+| `speaker` | `string` | 否 | 说话的人：读取时已换成当前显示名（见 `mentions`）；没有身份的说话人统一是“其他人”（不是代号，可能是好几个人）。无说话人的内容（文档、PDF、图片、纯画面视频）不返回 |
 | `role` | `enum` | 否 | 同 [Message](#message) 的 `role`；有说话人时才有 |
-| `content` | [ContentBlock](#contentblock)`[]` | 是 | 清洗后的内容：文字，或图片、文件块（带描述）等 |
-| `source` | `object` | 是 | 指向原文：`{ "item_id": …, "locator": `[Locator](#locator)` }` |
+| `content` | [ContentBlock](#contentblock)`[]` | 是 | 自包含的多模态内容块列表（`text` / `image` / `audio` / `video` 及未拆解兜底 `file`）；服务端从 PDF/视频等提取出的子图存为独立派生 Blob（按 `sha256` 去重并自动继承母 `Item` 权限） |
+| `source` | `object` | 是 | 指向原文：`{ "item_id": …, "locator"?: `[Locator](#locator)` }` |
 
 ### SegmentSource
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `item_id` | `string` | 是 | 来源 Item |
+| `item_id` | `string` | 是 | 来源 Item（原始母文件如整本 PDF、原长视频存放在该 Item 上） |
 | `item_version` | `integer` | 是 | 生成时 Item 的版本 |
 | `owner_app_id` | `string` | 是 | 写入方 |
-| `locator` | [Locator](#locator) | 否 | 这一段在原文里的范围，如音频的 `time_ms`；整条原文都在这一段里时不返回 |
-
-### SegmentAttachment
-
-这一段对应的原始素材片段，上层可以用它构建多模态记忆。只引用原文里的文件和区间，不复制。
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `type` | `enum` | 是 | `audio` / `video` / `image` / `file` |
-| `ref` | [FileRef](#fileref) | 是 | 文件；服务生成的文件（如视频关键帧）也存成 Blob |
-| `item_id`、`item_version` | `string`、`integer` | 是 | 来自哪条原文 |
-| `range_ms` | `[integer, integer]` | 条件 | 音视频：在这个文件里的起止毫秒。一段跨多个文件时每个文件一个附件 |
-| `role` | `enum` | 是 | `clip` 原始片段 / `keyframe` 关键帧 / `photo` 照片 / `inline` 正文或消息里夹带的文件（对话消息里的图片、音频、视频、文件块，原样引用） |
-| `anchor_at` | `time` | 是 | 对应的绝对时间，用来和 `entries` 对齐 |
-| `locator` | [Locator](#locator) | 条件 | `inline`：来自原文的哪个位置，对话是 `{ "message_id": … }` |
-| `mime_type`、`name` | `string` | 否 | `inline`：原内容块上的媒体类型、显示名 |
-
-段的理解、标题、概括只看文字：消息里的文件块在 `text` 里写成占位（如 `[图片：菜单]`），文件本身放在 `attachments`，`entries` 里也按原位置保留。需要多模态的记忆类型自己从附件取用。
+| `locator` | [Locator](#locator) | 否 | 这一段在原文里的粗粒度范围；整条原文都在这一段里或无页码概念时不返回 |
 
 ---
 
@@ -752,7 +734,7 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 |---|---|---|---|
 | `recipe` | `string` | 是 | 用的是哪套组合规则 |
 | `sections` | [ContextSection](#contextsection)`[]` | 是 | 每种记忆类型一组，按这次使用的记忆类型的顺序排列；被请求的类型即使没有内容也返回一个空组 |
-| `segments` | [Segment](#segment)`[]` | 条件 | 组合规则的 `include_segments` 为 `true` 时有：各组记忆引用到的、读取方能读的 Segment，带多模态附件，去重 |
+| `segments` | [Segment](#segment)`[]` | 条件 | 组合规则的 `include_segments` 为 `true` 时有：各组记忆引用到的、读取方能读的 Segment（含多模态 `entries`），去重 |
 | `conflict_segments` | [Segment](#segment)`[]` | 条件 | 组合规则的 `conflict_segments` 为 `true` 且本轮跨渠道去重检测到同一个 `Segment` 产出了数值/极性矛盾的记忆时返回：仅包含发生同段脑裂且读取方有权读的 `Segment`，供下游仲裁 |
 | `fusion` | `object` | 条件 | 带 `query` 且组合规则开启了 `dedup` 或 `max_hits` 时返回：跨记忆切面的去重、多源共识与同段冲突统计（`raw_hits`、`lexical_merged`、`semantic_merged`、`guardrail_kept`、`same_segment_conflicts`、`conflict_segment_ids`、`selected_hits`、`by_type`、`merged_pairs`） |
 | `generated_at` | `time` | 是 | 组装时间 |
@@ -771,15 +753,14 @@ Observation 按自然时间切开的一段，是**和 kind、和记忆类型都�
 
 ## Locator
 
-指向原文中的位置，是一个对象，按内容类型只出现其中一个字段：
+指向原文中的粗粒度位置，初版采用通用场景枚举（按内容类型填写对应字段；整条原文即本段或无页码概念时不返回）：
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `message_id` | `string` | 条件 | 对话：哪条消息，如 `"m1"` |
-| `time_ms` | `[integer, integer]` | 条件 | 音视频：起止毫秒，如 `[120000, 135000]` |
-| `page` | `integer` | 条件 | 文档：页码，如 `3` |
-| `chars` | `[integer, integer]` | 条件 | 文本：起止字符位置，如 `[12, 96]` |
-| `field` | `string` | 条件 | 结构化数据：[字段路径](#typedefinition)，数组写下标，如 `"highlights[1].text"` |
+| `message_id` | `string` | 条件 | 对话单条消息定位，如 `"m1"` |
+| `message_ids` | `[string, string]` | 条件 | 对话多条消息起止范围，如 `["m1", "m12"]` |
+| `time_ms` | `[integer, integer]` | 条件 | 音视频起止毫秒，如 `[120000, 135000]` |
+| `pages` | `[integer, integer]` | 条件 | 分页文件起止页码（从 1 开始），如 `[23, 24]`，单页为 `[3, 3]` |
 
 ---
 

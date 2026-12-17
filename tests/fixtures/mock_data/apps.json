@@ -21,7 +21,7 @@
       "owner": "assistant-team@example.com",
       "account_domain": "demo",
       "read_scopes": [
-        "media/recording.*",
+        "media/*",
         "conversation/*",
         "document/*"
       ],

@@ -57,6 +57,8 @@ class AppContext:
     derived_view: Any = None
     # 读取时的模型和向量索引（application/memory/retrieval.Retrieval）：web 和 worker 都装上，没配置时为空
     retrieval: Any = None
+    # 快速结构化决策模型（domain/ports.DecisionModel）：用于切面准入过滤与轻量判别
+    decision: Any = None
     # 人物服务（application/graph/service.PersonService）：组合根按存储选仓储后挂上，web 和 worker 共用
     people: Any = None
     routing: Any = None        # app 级路由（application/memory/routing.py）：改 App Profile 时让本实例立即生效

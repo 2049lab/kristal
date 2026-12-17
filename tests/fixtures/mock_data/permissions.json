@@ -5,7 +5,7 @@
       "user_id": "u_alice",
       "owner_app_id": "recorder",
       "grantee_app_id": "assistant",
-      "scope": "media/recording.meeting",
+      "scope": "media/audio",
       "level": "app",
       "set_by": "settings",
       "updated_at": "2026-11-02T08:00:00+08:00"

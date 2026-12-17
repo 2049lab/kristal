@@ -99,40 +99,28 @@ print(k.memory_types())
     {
       "memory_type": "life_timeline",
       "mode": "builtin",
-      "sources": ["conversation/transcript.*", "media/recording.*"]
+      "sources": ["conversation/transcript.ambient", "media/audio"]
     },
     {
       "memory_type": "social_graph",
       "mode": "builtin",
-      "sources": ["conversation/*", "media/recording.*"]
+      "sources": ["conversation/*", "media/audio"]
     }
   ]
 }
 ```
 
 ```python
-# 2. 查询标准 event 子类型（支持 subtype="health.*" 前缀过滤）
-print(k.types(kind="event", subtype="health.*"))
+# 2. 查询第一期公开的标准 media 子类型
+print(k.types(kind="media"))
 ```
 ```json
 {
   "types": [
-    {
-      "kind": "event",
-      "subtype": "health.blood_pressure",
-      "version": "1",
-      "schema": { "type": "object", "required": ["attributes"], "properties": { "attributes": { "type": "object" } } },
-      "context": { "description": "一次血压测量" }
-    },
-    {
-      "kind": "event",
-      "subtype": "health.heart_rate",
-      "version": "1",
-      "schema": { "type": "object", "required": ["value", "unit"], "properties": { "value": { "type": "number" }, "unit": { "enum": ["bpm"] } } },
-      "context": { "description": "一次心率测量" }
-    },
-    { "kind": "event", "subtype": "health.sleep", "version": "1", "context": { "description": "一晚睡眠" } },
-    { "kind": "event", "subtype": "health.workout", "version": "1", "context": { "description": "一次运动" } }
+    { "kind": "media", "subtype": "audio", "version": "1", "context": { "description": "通用音频（语音备忘录、会议/环境录音、播客、音频片段等）" } },
+    { "kind": "media", "subtype": "file", "version": "1", "context": { "description": "未拆解正文的独立原始文件（PDF、表格、Office、二进制附件等）" } },
+    { "kind": "media", "subtype": "image", "version": "1", "context": { "description": "通用图片（照片、截图、设计图、图表、扫描件等）" } },
+    { "kind": "media", "subtype": "video", "version": "1", "context": { "description": "通用视频（实拍视频、录屏、短视频、录像片段等）" } }
   ]
 }
 ```
@@ -156,8 +144,8 @@ print(k.catalog("u_alex"))
     {
       "owner_app_id": "glasses-app",
       "owner_app_name": "glasses-app",
-      "kind": "event",
-      "subtype": "health.workout",
+      "kind": "document",
+      "subtype": "note",
       "count": 1,
       "by_visibility": { "app": 1 },
       "time_range": ["2026-12-15T23:30:00+00:00", "2026-12-15T23:30:00+00:00"]
@@ -166,7 +154,7 @@ print(k.catalog("u_alex"))
       "owner_app_id": "glasses-app",
       "owner_app_name": "glasses-app",
       "kind": "media",
-      "subtype": "recording.meeting",
+      "subtype": "audio",
       "count": 1,
       "by_visibility": { "domain": 1 },
       "time_range": ["2026-12-16T02:00:00+00:00", "2026-12-16T02:00:00+00:00"]
@@ -184,7 +172,7 @@ print(k.catalog("u_alex"))
 - **上传本地录音、截图、照片或 PDF 文档**：写入引用文件的 `media`、`conversation` 或 `document` 原文前，先用 `put_blob()` 存入文件拿到 `blob_id`（单文件上限 200 MiB）。
 - **大文件低内存流式保障**：传入本地 `Path` 或二进制流对象时，内部按 **1 MiB 分块**流式计算 SHA-256（同用户同 App 已传过相同内容直接秒传复用 `blob_id`、零重复落盘）并流式写入临时文件后原子替换，处理百兆级长录音峰值堆内存仅约 2 MiB。
 - **在本地记忆可视化 App 中播放原声或展示图片**：
-  - 优先调 **`k.blob(user_id, blob_id)`**：校验读取权限并写审计后，**0 字节读入 Python 内存**，在本地库模式下直接返回磁盘只读路径 `path`（如 `~/.kristal/files/blobs/blob_xxx`，可直接交给桌面播放器并结合 `Segment.attachments[].range_ms` 定位毫秒区间播放）；在 `KristalClient` 模式下返回带签名的 `download.url`；
+  - 优先调 **`k.blob(user_id, blob_id)`**：校验读取权限并写审计后，**0 字节读入 Python 内存**，在本地库模式下直接返回磁盘只读路径 `path`（如 `~/.kristal/files/blobs/blob_xxx`，可直接交给桌面播放器并结合 `Segment.entries[].content[]` 中音视频块的 `time_ms` 定位毫秒区间播放）；在 `KristalClient` 模式下返回带签名的 `download.url`；
   - 需要按流分块处理大文件时使用 `with k.open_blob(user_id, blob_id) as f:`；
   - 读取小图片或短语音字节时直接调 `k.read_blob(user_id, blob_id)`。
 
@@ -252,13 +240,13 @@ with k.open_blob("u_alex", uploaded["blob_id"]) as stream:
 ## 3. 原文写入与后台追平（Capture & Flush）
 
 ### 使用场景
-- **快捷对话与 Code Agent 会话写入 `k.add(messages=[...], ...)`**：快速接入聊天（`chat.im`）、录音转写（`transcript.*`）或通用 AI / Code Agent 会话（`agent.session`）。消息支持纯文本或多模态 `ContentBlock` 数组，且原样无损保留 `thinking`、`tool_calls`、分离式工具消息 `tool_call_id` / `is_error`、`content=None` 纯工具轮、`model`、`usage`、`message_type`、`visibility`；同一个 `external_id` 再次调用会按消息 `id` 自动增量续写。
+- **快捷对话与 Code Agent 会话写入 `k.add(messages=[...], ...)`**：快速接入环境录音转写（`transcript.ambient`）或通用 AI / Code Agent 主会话（`agent.session`）。消息支持纯文本或多模态 `ContentBlock` 数组，且原样无损保留 `thinking`、`tool_calls`、分离式工具消息 `tool_call_id` / `is_error`、`content=None` 纯工具轮、`model`、`usage`、`message_type`、`visibility`；同一个 `external_id` 再次调用会按消息 `id` 自动增量续写。
   - **Code Agent 厂商格式薄转换约定（由调用方在写入前转换）**：Kristal 统一校验标准协议，采集 Claude Code / Anthropic 原始日志时，需把 `thinking`、`tool_use` 提到消息的 `thinking` / `tool_calls`，**并把原始报文中挂在 `role="user"` 下的 `tool_result` 转为 `role="tool"`（配 `tool_call_id`）或填回 `tool_calls[].output`**（切勿保留 `role="user"`，否则工具长输出会被误判为用户本人的话）；原始日志中的 UTC `Z` 时间需换算为当地偏移 `±HH:MM`；单场超长编程会话接近 `2 MiB` 时，换新 `external_id` 并传相同的 `thread_id` 即可无缝分片续写。
 - **完整协议批量写入 `k.add(items=[...], ...)`（单批最多 100 条，逐条返回 `item_id`）**：
-  - **多模态媒体与独立文件（`media`）**：支持 `image`、`audio`、`video`、`file`（未解析的 PDF/表格/压缩包等，`media_type="file"`）、`photo`、`screen.*`、`recording.*`；单条可传单个 `ref` 或多文件列表 `files`（最多 20 个）；同一音视频/文件需覆盖更新时，上传新文件后保持相同的 `kind` 与 `external_id`（`thread_id` 不变或不传）再次写入即可原地更新（`item_id` 不变，`version + 1`）；
-  - **富文本文档与笔记剪藏（`document`）**：随手笔记 `note`、网页剪藏 `web.clip`、解析后的本地文档 `doc`、网页文章 `web.article`、论文 `paper`，正文 `content` 用 `ContentBlock[]` 按阅读顺序混排文字与图片/附件；
-  - **传感器事件与自定义业务结构（`event` / `custom`）**：标准健康/行为事件，或免预注册的业务自定义结构 `custom/x.<app_id>.<name>`；
-  - **来源标识（`source.origin`）**：优先使用 `k.origins()` 推荐的标准名，传入其他符合 `[a-z0-9._-]+` 规范的小写来源名（如 `"gemini"`、`"obsidian"`）同样直接放行；写入不在平台清单里的标准 `subtype` 则会在该条返回 `status="rejected"`（`42201 schema_invalid`）；
+  - **多模态媒体与独立文件（`media`）**：第一期公开标准子类型包括 `image`、`audio`、`video`、`file`（未解析的 PDF/表格/Office 等，`media_type="file"`）；单条可传单个 `ref` 或多文件列表 `files`（最多 20 个）；同一音视频/文件需覆盖更新时，上传新文件后保持相同的 `kind` 与 `external_id`（`thread_id` 不变或不传）再次写入即可原地更新（`item_id` 不变，`version + 1`）；
+  - **富文本文档与笔记（`document`）**：第一期公开标准子类型包括随手笔记 `note` 与通用文档 `doc`，正文 `content` 用 `ContentBlock[]` 按阅读顺序混排文字与图片/附件；
+  - **自定义业务结构或事件（`custom` / `event`）**：免预注册的业务自定义结构 `custom/x.<app_id>.<name>` 或业务自有事件 `event/x.<app_id>.<name>`；
+  - **来源标识（`source.origin`）**：优先使用 `k.origins()` 推荐的标准名，传入其他符合 `[a-z0-9._-]+` 规范的小写来源名（如 `"gemini"`、`"obsidian"`）同样直接放行；写入不在当前标准清单里的未开放标准 `subtype` 会在该条返回 `status="rejected"`（`42201 schema_invalid`）；
 - **主动追平处理 `k.flush()`**（与 HTTP 模式 `POST /v1/memories:flush` 同源）：库模式默认与服务端一致采用 **30 分钟（`1800s`）** 记忆级防抖合并节奏与 **10 分钟（`600s`）** 尾部静默窗口，多条素材线持续写入时自动合并重建、避免频繁调用大模型；在脚本、导入任务或调试需要立即看到最新记忆时调用 `k.flush()`，会强制闭合未收尾素材线、追平各记忆类型消费游标、重建脏单元并刷新向量索引（`full=True` 还会催熟人物画像等长尾任务；未配置切段规则的类型自动记为 `segmenting="skipped"`，立即可通过 `k.items()` / `k.item()` 读取）。
 
 ### 方法签名
@@ -272,7 +260,7 @@ k.add(
     defaults: Mapping[str, Any] | None = None,
     external_id: str | None = None,
     thread_id: str | None = None,
-    subtype: str = "transcript.ambient",   # 快捷对话默认按环境转写；IM 聊天传 "chat.im"，AI 会话传 "agent.session"
+    subtype: str = "transcript.ambient",   # 快捷对话默认按环境转写；AI 主会话传 "agent.session"
     visibility: str | None = None,         # "once" | "session" | "app" | "domain"
     title: str | None = None,
     context_info: Mapping[str, Any] | None = None,
@@ -293,7 +281,7 @@ k.flush(
 ### 真实入参与出参示例
 
 ```python
-# 同时示范：1) 标准协议写入带原声引用的会议录音 + 手表运动记录；2) 快捷写入带内嵌白板图片的 AI 会话
+# 同时示范：1) 标准协议写入带原声引用的音频 + 随手笔记；2) 快捷写入带内嵌白板图片的 AI 会话
 res = k.add(
     user_id="u_alex",
     items=[
@@ -301,7 +289,7 @@ res = k.add(
             "schema_version": "1.0",
             "kind": "media",
             "kind_version": "1",
-            "subtype": "recording.meeting",
+            "subtype": "audio",
             "external_id": "mtg-20261216-01",
             "thread_id": "th-arch-sync",
             "occurred_at": "2026-12-16T10:00:00+08:00",
@@ -324,15 +312,15 @@ res = k.add(
         },
         {
             "schema_version": "1.0",
-            "kind": "event",
+            "kind": "document",
             "kind_version": "1",
-            "subtype": "health.workout",
-            "external_id": "wk-20261216-run",
+            "subtype": "note",
+            "external_id": "note-20261216-morning",
             "occurred_at": "2026-12-16T07:30:00+08:00",
             "visibility": "app",
-            "source": {"origin": "apple_watch", "device_id": "aw-ultra"},
+            "source": {"origin": "obsidian", "device_id": "mac-01"},
             "metadata": {"sync_batch": "morning"},
-            "payload": {"value": 5.2, "unit": "km", "attributes": {"sport": "running", "avg_hr": 148}},
+            "payload": {"title": "晨间待办", "content": [{"type": "text", "text": "定下 Segment 多模态块协议。"}]},
         },
     ],
 )
@@ -377,7 +365,7 @@ k.add(
     ],
 )
 
-# 批量写入新增基础多模态与网页剪藏（组图列表 media/image、独立原始文件 media/file、网页剪藏 document/web.clip）
+# 批量写入多模态与文档标准类型（组图列表 media/image、独立原始文件 media/file、通用文档 document/doc）
 k.add(
     user_id="u_alex",
     defaults={"schema_version": "1.0", "kind_version": "1", "occurred_at": "2026-12-16T15:00:00+08:00"},
@@ -408,12 +396,11 @@ k.add(
         },
         {
             "kind": "document",
-            "subtype": "web.clip",
-            "external_id": "clip-01",
-            "source": {"origin": "chrome"},
+            "subtype": "doc",
+            "external_id": "doc-wal-01",
+            "source": {"origin": "notion"},
             "payload": {
-                "title": "SQLite WAL 调优摘录",
-                "url": "https://example.com/wal",
+                "title": "SQLite WAL 调优说明",
                 "content": [{"type": "text", "format": "markdown", "text": "> `synchronous=NORMAL` 兼顾吞吐与安全。"}],
             },
         },
@@ -537,10 +524,10 @@ page_data = k.items(
 ## 5. 纵切面二：成段观察检索（Segment Layer）
 
 ### 使用场景
-- **消费规整后的对话与会议切片**：当记忆层的叙事过于概括、而原始 Item 过于零散或冗长时，直接检索 `Segment` 可获得按时间/话题切好的段落、客观标题与摘要、实时替换成最新人名的对话文本，以及原声起止毫秒 `attachments[].range_ms`；
+- **消费自包含多模态切片**：当记忆层的叙事过于概括、而原始 Item 过于零散或冗长时，直接检索 `Segment` 可获得带顺序号 `seq`、客观标题与摘要、实时替换成最新人名的纯文本表达 `text`，以及包含图文音视频内容块（含毫秒区间 `time_ms` 与 `description`）的 `entries`；
 - **按人物查历史交集**：传 `person_ids=["p_xxx"]`（或 `["me"]`）直接拉取该人物参与说话的所有有效片段；
-- **两步渐进式披露（省 Token）**：先用 `segments(..., include_entries=False)` 读轻摘要目录，Agent 挑出目标 `segment_id` 后再调 `get_segments()` 读详细逐句 `entries` 与 `text`；
-- **未切段类型防误查保护**：仅接入了观察层清洗规则包的类型（默认 `conversation/transcript.*`、`conversation/chat.*`、`conversation/agent.session`、`media/recording.*`）会生成 `Segment`；若传入 `document/note`、`media/video`、`event/*` 等仅存于 Item 层的 `kinds`/`subtypes`，会直接抛出 `KristalError`（`code == "segmenting_not_supported"`, `numeric == 42203`，`details` 含 `unsupported` 与 `supported_scopes`），引导调用方改用 `k.items(...)` 查询。
+- **两步渐进式披露（省 Token）**：先用 `segments(..., include_entries=False)` 读轻摘要目录，Agent 挑出目标 `segment_id` 后再调 `get_segments()` 读详细多模态 `entries` 与 `text`；
+- **未切段类型防误查保护**：仅接入了观察层清洗规则包的类型（当前默认 `conversation/transcript.ambient`、`conversation/agent.session`、`media/audio`）会生成 `Segment`；若传入尚未接入切段的类型（如 `document/note`、`media/video`、`media/file`），会直接抛出 `KristalError`（`code == "segmenting_not_supported"`, `numeric == 42203`，`details` 含 `unsupported` 与 `supported_scopes`），引导调用方改用 `k.items(...)` 查询。
 
 ### 方法签名
 
@@ -549,13 +536,13 @@ k.segments(
     user_id: str,
     *,
     kinds: list[str] | None = None,
-    subtypes: list[str] | None = None,          # 如 ["recording.*", "transcript.*"]
+    subtypes: list[str] | None = None,          # 如 ["audio", "transcript.*"]
     owner_app_ids: list[str] | None = None,
     thread_ids: list[str] | None = None,
     observation_ids: list[str] | None = None,
     person_ids: list[str] | None = None,        # 支持 "me" 或人物 ID（自动展开合并进该人物的历史代号）
     time_range: Mapping[str, str] | None = None,
-    include_entries: bool = True,               # False 时省略长对话 entries 和 text
+    include_entries: bool = True,               # False 时省略多模态 entries 和 text
     order: str = "desc",
     page: int = 1,
     page_size: int = 20,
@@ -568,32 +555,33 @@ k.get_segments(user_id: str, segment_ids: Sequence[str], *, purpose: str | None 
 ### 真实入参与出参示例
 
 ```python
-# 第一步：按出场人物“陈明”查询会议成段目录（轻模式，不拉逐句正文）
+# 第一步：按出场人物“陈明”查询音频成段目录（轻模式，不拉逐句正文）
 seg_dir = k.segments("u_alex", person_ids=["p_0mxpz46jcz9yqqqrnot"], include_entries=False)
 
-# 第二步：按选中的 segment_id 批量读取完整逐句内容与附件锚点
+# 第二步：按选中的 segment_id 批量读取完整多模态块与纯文本表达
 seg_detail = k.get_segments("u_alex", [seg_dir["segments"][0]["segment_id"]])
 
-# 注意：若对尚未接入观察层切段的类型（如 media/file、document/web.clip）调 segments()，将抛出 42203 错误引导改查 k.items()
+# 注意：若对尚未接入观察层切段的类型（如 media/file、document/note）调 segments()，将抛出 42203 错误引导改查 k.items()
 try:
-    k.segments("u_alex", subtypes=["web.clip"])
+    k.segments("u_alex", subtypes=["note"])
 except KristalError as err:
     # err.numeric == 42203, err.code == "segmenting_not_supported"
-    # err.details == {"unsupported": ["web.clip"], "supported_scopes": [...]}
-    clips = k.items("u_alex", subtypes=["web.clip"])
+    # err.details == {"unsupported": ["note"], "supported_scopes": [...]}
+    notes = k.items("u_alex", subtypes=["note"])
 ```
 
-`get_segments()` 输出（含渲染后的人名与原声毫秒区间 `range_ms: [5000, 23000]`）：
+`get_segments()` 输出（含段序号 `seq`、渲染后的人名，以及 `entries[].content` 内自包含的 `audio` 块与 `time_ms`）：
 ```json
 {
   "segments": [
     {
       "segment_id": "seg_978b0e0239000823251e3dd2",
       "observation_id": "obs_d6be416e87d66e85786a903f",
+      "seq": 0,
       "owner_app_id": "glasses-app",
       "owner_app_name": "glasses-app",
       "kind": "media",
-      "subtype": "recording.meeting",
+      "subtype": "audio",
       "time_range": ["2026-12-16T02:00:05+00:00", "2026-12-16T02:00:23+00:00"],
       "utc_offset": "+08:00",
       "entries": [
@@ -602,7 +590,15 @@ except KristalError as err:
           "end_at": "2026-12-16T02:00:14+00:00",
           "speaker": "陈明",
           "role": "participant",
-          "content": [{ "type": "text", "text": "下周把多端上下文同步压测跑完。" }],
+          "content": [
+            {
+              "type": "audio",
+              "ref": { "blob_id": "blob_0mxpz46jey6chqtyvfb" },
+              "mime_type": "audio/mp4",
+              "time_ms": [5000, 14000],
+              "description": "下周把多端上下文同步压测跑完。"
+            }
+          ],
           "source": { "item_id": "itm_0mxpz46jiqbyqqn2t3i", "locator": { "time_ms": [5000, 14000] } }
         },
         {
@@ -610,29 +606,25 @@ except KristalError as err:
           "end_at": "2026-12-16T02:00:23+00:00",
           "speaker": "我",
           "role": "user",
-          "content": [{ "type": "text", "text": "好，我今天先把本地文件流式接口定下来。" }],
+          "content": [
+            {
+              "type": "audio",
+              "ref": { "blob_id": "blob_0mxpz46jey6chqtyvfb" },
+              "mime_type": "audio/mp4",
+              "time_ms": [15000, 23000],
+              "description": "好，我今天先把本地文件流式接口定下来。"
+            }
+          ],
           "source": { "item_id": "itm_0mxpz46jiqbyqqn2t3i", "locator": { "time_ms": [15000, 23000] } }
         }
       ],
       "text": "[10:00:05] 陈明：下周把多端上下文同步压测跑完。\n[10:00:15] 我：好，我今天先把本地文件流式接口定下来。",
-      "data": {},
-      "title": "media/recording.meeting 10:00–10:00",
+      "title": "media/audio 10:00–10:00",
       "summary": "[10:00:05] 陈明：下周把多端上下文同步压测跑完。\n[10:00:15] 我：好，我今天先把本地文件流式接口定下来。",
-      "tags": ["media/recording.meeting"],
+      "tags": ["media/audio"],
       "mentions": [
         { "person_id": "p_0mxpz46jcz9yqqqrnot", "confirmed": true, "name": "陈明" },
         { "person_id": "p_c5ebc273033cc52619cf", "confirmed": true, "name": "我" }
-      ],
-      "attachments": [
-        {
-          "type": "audio",
-          "ref": { "blob_id": "blob_0mxpz46jey6chqtyvfb" },
-          "item_id": "itm_0mxpz46jiqbyqqn2t3i",
-          "item_version": 1,
-          "role": "clip",
-          "anchor_at": "2026-12-16T02:00:05+00:00",
-          "range_ms": [5000, 23000]
-        }
       ],
       "sources": [
         {
@@ -819,13 +811,13 @@ from pathlib import Path
 from kristal import Kristal
 
 with Kristal(data_dir="~/.local_memory_studio", app="studio") as k:
-    # 1. 流式导入本地长会议录音并写入转写与运动记录
+    # 1. 流式导入本地长会议录音并写入转写
     blob = k.put_blob(Path("~/Recordings/standup.m4a"), user_id="me_local", mime_type="audio/mp4")
     k.add(
         user_id="me_local",
         items=[{
             "schema_version": "1.0", "kind": "media", "kind_version": "1",
-            "subtype": "recording.meeting", "external_id": "standup-1216",
+            "subtype": "audio", "external_id": "standup-1216",
             "occurred_at": "2026-12-16T09:30:00+08:00",
             "payload": {
                 "media_type": "audio",
@@ -841,13 +833,15 @@ with Kristal(data_dir="~/.local_memory_studio", app="studio") as k:
     # 2. 顶部概览栏：查看本地存有哪些数据类型
     overview = k.catalog("me_local")
 
-    # 3. 时间轴视图（Memory 层）+ 点击展开会议切片（Segment 层）+ 本地文件定位播放（Blob 层）
+    # 3. 时间轴视图（Memory 层）+ 点击展开音频切片（Segment 层）+ 本地文件定位播放（Blob 层）
     seg_page = k.segments("me_local", kinds=["media"], page=1, page_size=20)
     for seg in seg_page["segments"]:
-        for att in seg["attachments"]:
-            local_file = k.blob("me_local", att["ref"]["blob_id"])["path"]
-            start_ms, end_ms = att.get("range_ms", [0, 0])
-            print(f"播放本地文件 {local_file} 区间 {start_ms}ms ~ {end_ms}ms：{seg['title']}")
+        for entry in seg["entries"]:
+            for block in entry["content"]:
+                if block["type"] == "audio" and block.get("ref"):
+                    local_file = k.blob("me_local", block["ref"]["blob_id"])["path"]
+                    start_ms, end_ms = block.get("time_ms", [0, 0])
+                    print(f"播放本地文件 {local_file} 区间 {start_ms}ms ~ {end_ms}ms：{seg['title']}")
 ```
 
 ### 配方 B：同一用户跨多应用写入与权限隔离消费
@@ -856,24 +850,24 @@ with Kristal(data_dir="~/.local_memory_studio", app="studio") as k:
 from kristal import Kristal
 
 with Kristal(app="assistant", llm_provider="mock") as k:
-    # 运维应用写入 domain 级共享日志；健康应用写入 app 级私有心率
+    # 运维应用写入 domain 级共享日志；笔记应用写入 app 级私有笔记
     k.app("ops").add(
         [{"role": "user", "content": "v2.1 灰度错误率 0.1%，符合放量条件。", "at": "2026-12-16T10:00:00+08:00"}],
         user_id="u_dev", visibility="domain",
     )
-    k.app("watch").add(
+    k.app("notes").add(
         items=[{
-            "schema_version": "1.0", "kind": "event", "kind_version": "1",
-            "subtype": "health.heart_rate", "external_id": "hr-1",
+            "schema_version": "1.0", "kind": "document", "kind_version": "1",
+            "subtype": "note", "external_id": "note-1",
             "occurred_at": "2026-12-16T10:01:00+08:00", "visibility": "app",
-            "payload": {"value": 76, "unit": "bpm"},
+            "payload": {"content": [{"type": "text", "text": "季度复盘草稿"}]},
         }],
         user_id="u_dev",
     )
     k.flush()
 
-    # assistant 默认可读 ops 的 domain 共享数据，而 watch 的 app 私有数据自动进入 withheld 待用户授权
+    # assistant 默认可读 ops 的 domain 共享数据，而 notes 的 app 私有数据自动进入 withheld 待用户授权
     items_res = k.items("u_dev")
     assert len(items_res["items"]) == 1 and items_res["items"][0]["owner_app_id"] == "ops"
-    assert items_res["complete"] is False and items_res["withheld"][0]["owner_app_id"] == "watch"
+    assert items_res["complete"] is False and items_res["withheld"][0]["owner_app_id"] == "notes"
 ```

@@ -74,6 +74,26 @@ default = { model = "main" }                       # 没单独配的阶段都用
 
 阶段的覆盖项另有 `timeout_seconds`、`max_retries`：`life_timeline.plan` 配成 6 秒、不重试（读路径上要快速失败，退回按时间读）。前面有网关时，读路径上的超时要低于网关的超时，否则模型慢时整个请求被网关切断。
 
+### 2.5 快速结构化决策模型（`jev` 段）
+
+代码：`domain/ports.py`（`QuestionSpec`、`DecisionModel`）、`infrastructure/llm/jev.py`（`OpenAIJevModel`、`MockDecisionModel`、`build_decision_model`）。用于记忆切面信噪比准入过滤与轻量结构化判别，作为模型配置中的必需段 `[jev]` 配置（`KRISTAL_LLM_PROVIDER=mock` 或仅使用 `OPENAI_API_KEY` 极简默认配置时自动回退至 `MockDecisionModel`；暂未部署独立决策模型的公有云配置可显式写 `provider = "mock"`）。
+
+```toml
+[jev]
+base_url = "https://api.example.com/v1"
+api_key_env = "JEV_API_KEY"
+model = "jev"
+timeout_seconds = 10
+max_retries = 2
+concurrency = 32
+```
+
+- **调用与返回协议**：复用通用 OpenAI 兼容 `/chat/completions`（`stream = false`），认证与额外头（`auth_header`、`extra_headers`）规则同 `models.*`；通过 `response_format` 声明结构化判别问题集（`type = "questions"`），`choices[0].message.content` 返回按问题键组织的 JSON 对象：
+  - **`noul`（二元置信度判别，0–1）**：请求 `{ "type": "noul", "instructions": "..." }` → 返回 `{ "type": "noul", "noul": 0.96 }`；
+  - **`choice`（多选一归类及概率分布）**：请求 `{ "type": "choice", "instructions": "...", "criteria": { "<选项键>": "<判定标准>", ... } }` → 返回 `{ "type": "choice", "choice": "<选项键>", "confidence": 1.0, "probabilities": { ... } }`；
+  - **`score`（分档连续打分，0 至 N-1）**：请求 `{ "type": "score", "instructions": "...", "criteria": ["<0档说明>", ..., "<N-1档说明>"] }` → 返回 `{ "type": "score", "score": 2.98, "confidence": 0.98, "legend": { "0": "...", ... }, "probabilities": { ... } }`。
+- **可观测与容错**：与 `OpenAICompatClient` 一致记录脱敏后的耗时、状态码及 Langfuse generation 埋点，超时/5xx 退避重试，429 抛 `RateLimited` 交由任务队列延迟重投。
+
 ## 3. 失败怎么处理
 
 | 情况 | 处理 |

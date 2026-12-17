@@ -11,38 +11,73 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from .. import timeutil
 from ..access.labels import Label, PermissionGroup
 
 
-def _locator_key(locator: dict[str, Any]) -> str:
-    return json.dumps(locator, sort_keys=True, separators=(",", ":"))
+def _locator_key(locator: Mapping[str, Any]) -> str:
+    return json.dumps(dict(locator), sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(frozen=True)
 class UnitRef:
-    """尾部缓冲、segment_sources 里存的 Unit 引用：原文、版本、原文里的位置。"""
+    """尾部缓冲、unit_refs 里存的 Unit 引用：原文、版本、原文里的位置（及无细粒度唯一坐标时的内部序号 seq）。"""
 
     item_id: str
     item_version: int
     locator: str  # 规整后的 JSON
+    seq: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"item_id": self.item_id, "item_version": self.item_version, "locator": json.loads(self.locator)}
+        out: dict[str, Any] = {"item_id": self.item_id, "item_version": self.item_version,
+                               "locator": json.loads(self.locator)}
+        if self.seq is not None:
+            out["seq"] = self.seq
+        return out
 
     @staticmethod
-    def from_dict(d: dict[str, Any]) -> "UnitRef":
-        return UnitRef(d["item_id"], int(d["item_version"]), _locator_key(d["locator"]))
+    def from_dict(d: Mapping[str, Any]) -> "UnitRef":
+        seq = int(d["seq"]) if d.get("seq") is not None else None
+        return UnitRef(d["item_id"], int(d["item_version"]), _locator_key(d.get("locator") or {}), seq)
 
 
-FILE_BLOCKS = {"image": "图片", "audio": "音频", "video": "视频", "file": "文件"}   # 内容块里的文件类型 → 占位里的叫法
+FILE_BLOCKS = {"image": "图片", "audio": "音频", "video": "视频", "file": "文件"}
 
 
-def _placeholder(block: dict[str, Any]) -> str:
-    name = str(block.get("name") or "").strip()
-    return f"[{FILE_BLOCKS[block['type']]}：{name}]" if name else f"[{FILE_BLOCKS[block['type']]}]"
+def _fmt_clock_ms(ms_val: int) -> str:
+    sec = max(0, int(ms_val) // 1000)
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def format_ms_span(time_ms: Sequence[int]) -> str:
+    return f"{_fmt_clock_ms(time_ms[0])}-{_fmt_clock_ms(time_ms[1])}"
+
+
+def render_block_text(block: Mapping[str, Any], *, spoken: bool = False) -> str:
+    """将单个 ContentBlock 投影为纯文本语义：文字块取 text；媒体块取 description（带语音说话人时音频描述直接作台词）。"""
+    btype = block.get("type")
+    if btype == "text":
+        return str(block.get("text") or "")
+    if btype not in FILE_BLOCKS:
+        return ""
+    desc = str(block.get("description") or "").strip()
+    tms = block.get("time_ms")
+    if spoken and btype == "audio" and desc:
+        return desc
+    label = FILE_BLOCKS[btype]
+    if isinstance(tms, (list, tuple)) and len(tms) == 2:
+        label = f"{label} {format_ms_span(tms)}"
+    elif not desc and (name := str(block.get("name") or "").strip()):
+        return f"[{label}：{name}]"
+    return f"[{label}：{desc}]" if desc else f"[{label}]"
+
+
+def render_content_text(content: Sequence[Mapping[str, Any]], *, spoken: bool = False) -> str:
+    return " ".join(p for b in content if (p := render_block_text(b, spoken=spoken))).strip()
 
 
 @dataclass(frozen=True)
@@ -59,17 +94,18 @@ class Unit:
     speaker: str | None = None           # 人物代号（p_3 / me）；没有身份的说话人是“其他人”（directory.OTHERS）
     speaker_name: str | None = None      # 原文里的显示名，给模型当线索
     role: str | None = None
-    file: dict[str, Any] | None = None   # 多模态素材：{"type": "audio", "ref": {...}}，配合 locator.time_ms
     # 这个单元内容的版本：段的身份按它算。默认就是原文版本（覆盖即全部重来）；对话按消息合并，
     # 没变的消息在新版本里内容相同，给内容摘要，续写时已经闭合的段身份不变
     content_rev: str | None = None
     # 用户订正过的说话人（归属表里 source = user 的那一行）：段的身份要带上它，改了谁说的，这一段就是新段；
     # 没订正过的为空，段的身份和以前一样（上线不会让已有的段变身份）
     corrected_speaker: str | None = None
+    seq: int = 0                         # 同一条原文内提取出的单调递增序号（保序与粗粒度坐标下防撞键）
 
     @property
     def ref(self) -> UnitRef:
-        return UnitRef(self.item_id, self.item_version, _locator_key(self.locator))
+        unique_loc = "message_id" in self.locator or "time_ms" in self.locator
+        return UnitRef(self.item_id, self.item_version, _locator_key(self.locator), None if unique_loc else self.seq)
 
     @property
     def rev(self) -> str:
@@ -82,15 +118,19 @@ class Unit:
 
     @property
     def text(self) -> str:
-        """给理解、叙事看的文字：文字块原样，文件块在原位置写成占位（如“[图片：截图1]”），内容本身随段的附件走。"""
-        parts = [b.get("text", "") if b.get("type") == "text" else _placeholder(b) for b in self.content
-                 if b.get("type") == "text" or b.get("type") in FILE_BLOCKS]
-        return " ".join(p for p in parts if p).strip()
+        """给理解与记忆层看的纯文本投影：文字块与媒体块的 description 一并展开。"""
+        return render_content_text(self.content, spoken=bool(self.speaker))
+
+
+def _unit_key_token(u: Unit) -> str:
+    r = u.ref
+    loc = f"{r.locator}#{r.seq}" if r.seq is not None else r.locator
+    return f"{u.item_id}@{u.rev}#{loc}"
 
 
 @dataclass(frozen=True)
 class SegmentDraft:
-    """切段的结果：一组按时间排好的 Unit。"""
+    """切段的结果：一组按时间与序号排好的 Unit。"""
 
     units: tuple[Unit, ...]
 
@@ -113,8 +153,8 @@ class SegmentDraft:
     def key(self, observation_id: str) -> str:
         """段的身份由“来自哪条素材线的哪些单元、配料表是什么”确定：重复执行生成同一个段，INSERT IGNORE 天然幂等；
         同样的单元密级变了（配料表不同）就是另一个段，旧段作废，配料表随之放宽或收紧。"""
-        raw = observation_id + "\n" + self.label.hash + "\n" + "\n".join(
-            f"{u.item_id}@{u.rev}#{u.ref.locator}" for u in sorted(self.units, key=lambda u: (u.item_id, u.ref.locator)))
+        ordered = sorted(self.units, key=lambda u: (u.item_id, u.ref.locator, u.ref.seq if u.ref.seq is not None else -1))
+        raw = observation_id + "\n" + self.label.hash + "\n" + "\n".join(_unit_key_token(u) for u in ordered)
         return hashlib.sha1(raw.encode()).hexdigest()
 
 
@@ -135,8 +175,6 @@ class RenderedSegment:
 
     entries: list[dict[str, Any]]
     text: str
-    data: dict[str, Any]
-    attachments: list[dict[str, Any]]
     sources: list[dict[str, Any]]
     persons: list[str]
     person_hints: dict[str, str]
@@ -163,7 +201,7 @@ class Understanding:
 
 @dataclass
 class Segment:
-    """聚合根：生成后不可变；重新生成是新的 Segment，旧的标记作废（concepts §6.2）。"""
+    """聚合根：自包含多模态切片；生成后不可变，重新生成是新的 Segment，旧的标记作废（concepts §6.2）。"""
 
     segment_id: str
     segment_key: str
@@ -178,11 +216,9 @@ class Segment:
     utc_offset: str
     entries: list[dict[str, Any]]
     text: str
-    data: dict[str, Any]
     title: str
     summary: str
     tags: list[str]
-    attachments: list[dict[str, Any]]
     sources: list[dict[str, Any]]
     persons: list[str]
     label_id: str
@@ -195,6 +231,7 @@ class Segment:
     created_at: str = ""
     # 理解的附加产出 {scene, topics, mood}：段的身份、正文、标题、摘要都不依赖它，存量可以就地补（internals/life-events.md）
     understanding: dict[str, Any] = field(default_factory=dict)
+    seq: int = 0  # 该切片在所属 Observation 内的顺序号（从 0 起步）
 
     @property
     def topics(self) -> list[dict[str, Any]]:

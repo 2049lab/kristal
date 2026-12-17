@@ -64,7 +64,7 @@ def _parse_refs(raw: Any) -> tuple[str, ...]:
 
 class HindsightModel(ExternalMemoryModel):
     memory_type = "hindsight"
-    sources = ("conversation/*", "media/recording.*")
+    sources = ("conversation/*", "media/audio")
     config_model = HindsightOptions
     rewrite_replaces = True
     search_timeout = 25.0

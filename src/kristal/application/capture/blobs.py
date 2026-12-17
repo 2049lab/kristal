@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable
@@ -161,6 +162,28 @@ class BlobAppService:
         step("本地写入文件", f"文件 {blob.blob_id} 流式写入完成（{size} 字节）", blob=blob)
         lp = self.ctx.blob_storage.local_path(blob)
         return {**blob.to_dict(), **({"path": str(lp)} if lp is not None else {})}
+
+    def put_derived(self, domain: str, user: str, owner_app_id: str, item_id: str, data: bytes, *,
+                    mime_type: str, name: str | None = None) -> BlobRecord:
+        """观察层从母 Item 派生出子文件（如 PDF 抠图、视频关键帧）：按 (域, 用户, app, sha256) 查重复用 blob_id，
+        新文件分配唯一 blob_id 落盘，并在 kristal_item_blobs 中幂等绑定母 item_id 以继承权限与删除生命周期。"""
+        if not mime_type or "/" not in mime_type:
+            raise schema_invalid("mime_type 必填且格式应为 type/subtype", "$.mime_type")
+        if len(data) > MAX_BLOB_BYTES:
+            raise too_large("文件超过大小限制", limit=MAX_BLOB_BYTES)
+        sha = hashlib.sha256(data).hexdigest()
+        same = self.ctx.blobs.find_ready(domain, user, owner_app_id, sha)
+        if same is not None:
+            self.ctx.items.link_blobs(domain, user, item_id, [same.blob_id])
+            return same
+        blob = BlobRecord(self.ctx.ids.next("blob"), domain, user, owner_app_id, sha, len(data), mime_type, "ready",
+                          name, now_iso())
+        self.ctx.blob_storage.write(blob, data)
+        self.ctx.blobs.save(blob)
+        self.ctx.items.link_blobs(domain, user, item_id, [blob.blob_id])
+        step("保存派生文件", f"原文 {item_id} 派生文件 {blob.blob_id}（{len(data)} 字节，{mime_type}）",
+             item_id=item_id, blob_id=blob.blob_id, size=len(data), sha256=sha, mime_type=mime_type)
+        return blob
 
     def local_meta(self, caller: Caller, blob_id: str, access: Access | None = None) -> dict[str, Any]:
         """库模式获取已授权文件的元信息（本地存储时附带磁盘只读路径 path，0 字节读入内存）。"""

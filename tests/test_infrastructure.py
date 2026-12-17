@@ -31,7 +31,7 @@ def test_seed_loads_mock_data():
     repo = ctx.people.repo
     assert repo.me("demo", "u_alice").person_id == "p_1" and repo.me("demo", "u_bob").person_id == "p_101"
     assert repo.attributions_of_items("demo", "u_alice", ["itm_101"]) and repo.samples_of("demo", "u_alice", ["p_3"])
-    assert ctx.types.get("media/recording.meeting") is not None
+    assert ctx.types.get("media/audio") is not None and ctx.types.get("media/recording.meeting") is None
     b = ctx.blobs.get("blob_101")
     assert hashlib.sha256(ctx.blob_storage.read(b)).hexdigest() == b.sha256
     load_seed(ctx, ROOT / "tests" / "fixtures" / "mock_data")  # 重复加载结果相同
@@ -356,9 +356,9 @@ def test_declared_stages_are_known():
     from kristal.domain.memory.types.life_timeline.prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
     from kristal.application.container import default_registries
     from kristal.infrastructure.llm.mock import MockGenerator
-    # 段内认人的两个阶段（observation.identify.*）不再声明：规则包不配这个策略了
+    # 第一期注册的观察规则包为 audio / transcript / agent_session（chat.im 暂缓未注册）
     assert _declared() == {"observation.understand.audio", "observation.understand.transcript",
-                           "observation.understand.chat", "observation.understand.agent_session", "life_timeline.style",
+                           "observation.understand.agent_session", "life_timeline.style",
                            "life_timeline.write", "life_timeline.revise", "life_timeline.plan", "life_timeline.assign",
                            "life_timeline.event", "life_timeline.story", "life_timeline.tidy",
                            "social_graph.extract", "social_graph.write", "social_graph.tidy", "social_graph.plan"}
@@ -368,9 +368,9 @@ def test_declared_stages_are_known():
 
 @pytest.mark.parametrize("name", ["openai", "deepseek", "gemini", "qwen", "ollama", "template"])
 def test_example_configs_cover_every_declared_stage(name, monkeypatch):
-    """kristal.toml.template 与 examples/config/ 的每份示例都能加载，覆盖代码声明的全部阶段，向量与记忆类型配置也合法。"""
+    """kristal.toml.template 与 examples/config/ 的每份示例都能加载，覆盖代码声明的全部阶段，向量、jev 与记忆类型配置也合法。"""
     from kristal.starter.config import Settings
-    from kristal.starter.runtime import Plan, build_generator, build_retrieval, memory_type_overrides
+    from kristal.starter.runtime import Plan, build_decision, build_generator, build_retrieval, memory_type_overrides
     from kristal.infrastructure.clients.connections import Infra
     path = ROOT / "kristal.toml.template" if name == "template" else ROOT / "examples" / "config" / f"{name}.toml"
     monkeypatch.setenv("KRISTAL_CONFIG", str(path))
@@ -382,8 +382,93 @@ def test_example_configs_cover_every_declared_stage(name, monkeypatch):
     memory_type_overrides(s)
     g = build_generator(s, _declared() | {"person.profile.user"})
     assert g.stage("person.profile.user") is not None and g.stage("social_graph.write") is not None
+    d = build_decision(s)
+    assert d is not None
     r = build_retrieval(Plan("memory", "off", "memory"), s, Infra(), g)
     assert r.embedder is not None and r.embedder.dim > 0
+
+
+def test_jev_decision_model_protocol_and_required_config():
+    """快速决策模型 [jev]：作为必需配置段校验；支持 OpenAI 兼容 /chat/completions 的 questions（noul/choice/score）与离线 mock。"""
+    import httpx
+    import json as _json
+    from kristal.domain.ports import QuestionSpec
+    from kristal.infrastructure.llm.jev import JevConfigError, MockDecisionModel, build_decision_model
+
+    # 1. 缺失 [jev] 或缺必要字段启动报错
+    with pytest.raises(JevConfigError, match=r"\[jev\]"):
+        build_decision_model({"models": {}, "stages": {}}, {"K": "k"}.get)
+    with pytest.raises(JevConfigError, match="base_url"):
+        build_decision_model({"jev": {"model": "jev"}}, {"K": "k"}.get)
+    with pytest.raises(JevConfigError, match="密钥"):
+        build_decision_model({"jev": {"base_url": "http://x", "api_key_env": "MISSING", "model": "jev"}}, {}.get)
+
+    # 2. HTTP 契约校验：发送标准 /chat/completions + response_format.type = "questions"
+    captured = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://api.example.com/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer test-secret"
+        captured.append(_json.loads(request.content))
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": _json.dumps({
+                "satisfied": {"type": "noul", "noul": 0.96},
+                "sentiment": {"type": "choice", "choice": "positive", "confidence": 0.99,
+                              "probabilities": {"positive": 0.99, "neutral": 0.01, "negative": 0.0}},
+                "rating": {"type": "score", "score": 1.95, "confidence": 0.95,
+                           "legend": {"0": "Very dissatisfied", "1": "Neutral", "2": "Very satisfied"}},
+            })}}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 12, "total_tokens": 42},
+        })
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    jev = build_decision_model(
+        {"jev": {"base_url": "https://api.example.com/v1", "api_key_env": "JEV_KEY", "model": "jev", "timeout_seconds": 5}},
+        {"JEV_KEY": "test-secret"}.get,
+        client=client,
+    )
+    questions = {
+        "satisfied": QuestionSpec("noul", "The customer is satisfied with the purchase."),
+        "sentiment": QuestionSpec("choice", "What is the sentiment?", {
+            "positive": "Happy.", "neutral": "No clear opinion.", "negative": "Unhappy."
+        }),
+        "rating": QuestionSpec("score", "How satisfied?", ["Very dissatisfied", "Neutral", "Very satisfied"]),
+    }
+    res = jev.ask("Delivery was fast and exceeded my expectations.", questions)
+    assert res["satisfied"] == {"type": "noul", "noul": 0.96}
+    assert res["sentiment"]["choice"] == "positive"
+    assert res["rating"]["score"] == 1.95
+    assert captured[0] == {
+        "model": "jev",
+        "stream": False,
+        "messages": [{"role": "user", "content": "Delivery was fast and exceeded my expectations."}],
+        "response_format": {
+            "type": "questions",
+            "questions": {
+                "satisfied": {"type": "noul", "instructions": "The customer is satisfied with the purchase."},
+                "sentiment": {
+                    "type": "choice",
+                    "instructions": "What is the sentiment?",
+                    "criteria": {"positive": "Happy.", "neutral": "No clear opinion.", "negative": "Unhappy."},
+                },
+                "rating": {
+                    "type": "score",
+                    "instructions": "How satisfied?",
+                    "criteria": ["Very dissatisfied", "Neutral", "Very satisfied"],
+                },
+            },
+        },
+    }
+
+    # 3. MockDecisionModel 离线输出同样校验协议约束并对齐真实响应结构
+    mock = build_decision_model({"jev": {"provider": "mock"}}, {}.get)
+    assert isinstance(mock, MockDecisionModel)
+    mock_out = mock.ask("text", questions)
+    assert mock_out["satisfied"] == {"type": "noul", "noul": 1.0}
+    assert mock_out["sentiment"]["choice"] == "positive"
+    assert mock_out["rating"]["score"] == 1.0
+    with pytest.raises(ValueError, match="criteria"):
+        mock.ask("text", {"bad": {"type": "noul", "instructions": "ok", "criteria": ["nope"]}})
 
 
 def test_config_precedence_and_model_tables(tmp_path, monkeypatch):

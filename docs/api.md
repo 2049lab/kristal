@@ -797,7 +797,7 @@ signature = hex(hmac_sha256(SK, canonical))
 }
 ```
 
-样例二：一次批量写入多图组图（`media/image` 的 `files` 列表）、独立原始文件（`media/file`）与网页剪藏（`document/web.clip`）：
+样例二：一次批量写入多图组图（`media/image` 的 `files` 列表）、独立原始文件（`media/file`）与随手笔记（`document/note`）：
 
 ```json
 {
@@ -836,12 +836,11 @@ signature = hex(hmac_sha256(SK, canonical))
     },
     {
       "kind": "document",
-      "subtype": "web.clip",
-      "external_id": "clip-sqlite-wal",
-      "source": { "origin": "chrome" },
+      "subtype": "note",
+      "external_id": "note-sqlite-wal",
+      "source": { "origin": "obsidian" },
       "payload": {
-        "title": "SQLite WAL 调优摘录",
-        "url": "https://example.com/wal",
+        "title": "SQLite WAL 调优笔记",
         "content": [
           { "type": "text", "format": "markdown", "text": "> `synchronous=NORMAL` 在 WAL 下兼顾安全与吞吐。" }
         ]
@@ -1243,9 +1242,9 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 按条件和时间范围分页查询观察层成段信息（[Segment](data-model.md#segment)），只返回当前有效的段（不含已被覆盖替代的旧段）。
 
 **典型使用场景**
-- **Agent 渐进式上下文检索**：先传 `include_entries = false` 拉取某天或某段时间的成段目录（仅含一句话 `title`、客观 `summary`、`tags`、出场人物 `mentions` 与多模态 `attachments` 索引，体积小、无长对话噪音），挑中相关 `segment_id` 后再调 [`POST /v1/segments:get`](#post-v1segmentsget) 取逐句原话；
-- **按人物查共现片段**：传 `person_ids: ["p_xxx"]` 直接找出某个人物参与说话或出场的所有会议/聊天片段（合并过的人物会自动包含历史旧代号）；
-- **还原整场会议/长会话纪要**：传 `thread_ids` + `order: "asc"` 按自然时间正序拉出整条素材线切出的所有段。
+- **Agent 渐进式上下文检索**：先传 `include_entries = false` 拉取某天或某段时间的成段目录（仅含段序号 `seq`、一句话 `title`、客观 `summary`、`tags`、出场人物 `mentions` 与来源 `sources`，体积小、无长正文噪音），挑中相关 `segment_id` 后再调 [`POST /v1/segments:get`](#post-v1segmentsget) 取完整多模态 `entries` 与 `text`；
+- **按人物查共现片段**：传 `person_ids: ["p_xxx"]` 直接找出某个人物参与说话或出场的所有录音/对话片段（合并过的人物会自动包含历史旧代号）；
+- **还原整份文档/长会话切片**：传 `thread_ids` + `order: "asc"` 按 `(start_ms, seq, segment_id)` 严格保序拉出整条素材线切出的所有段。
 
 **认证**：令牌或 AK/SK（`segments:read`），带用户。审计 `segments.list`。
 
@@ -1254,21 +1253,21 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `kinds` | `enum[]` | 否 | 只看这些 `kind` |
-| `subtypes` | `string[]` | 否 | 只看这些 `subtype`，支持精确匹配与前缀 `transcript.*`、`recording.*` |
+| `subtypes` | `string[]` | 否 | 只看这些 `subtype`，支持精确匹配与前缀 `transcript.*`、`agent.*` |
 | `owner_app_ids` | `string[]` | 否 | 只看这些写入方 app |
 | `thread_ids` | `string[]` | 否 | 只看这些 `thread_id` 素材线切出的段 |
 | `observation_ids` | `string[]` | 否 | 只看这些 `observation_id` 下的段 |
 | `person_ids` | `string[]` | 否 | 只看包含这些人物出场/说话的段（支持 `me` 或 `p_xxx`，自动包含合并进该人物的旧代号） |
 | `time_range` | [TimeRange](#post-v1datadelete) | 否 | 只要与 `[from, to)` 时间区间有交集的段（`end_at >= from` 且 `start_at < to`） |
-| `include_entries` | `boolean` | 否 | 默认 `true`；为 `false` 时只返回标题、摘要、标签、时间、人物、附件与来源等轻字段，省略 `entries` 和 `text` |
-| `order` | `enum` | 否 | 按段开始时间排序：`desc`（默认，最新在前）或 `asc` |
+| `include_entries` | `boolean` | 否 | 默认 `true`；为 `false` 时只返回序号、标题、摘要、标签、时间、人物与来源等轻字段，省略 `entries` 和 `text` |
+| `order` | `enum` | 否 | 按 `(start_at, seq)` 排序：`desc`（默认，最新在前）或 `asc` |
 | `page` | `integer` | 否 | 页码，从 `1` 开始，默认 `1` |
 | `page_size` | `integer` | 否 | 每页条数，`1`–`100`，默认 `20` |
 | `access` | [access](#14-读取上下文-access) | 否 | 读取上下文 |
 
 ```json
 {
-  "subtypes": ["recording.*"],
+  "subtypes": ["audio"],
   "person_ids": ["p_0mxpz46jcz9yqqqrnot"],
   "include_entries": false,
   "order": "desc",
@@ -1291,30 +1290,19 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
     {
       "segment_id": "seg_978b0e0239000823251e3dd2",
       "observation_id": "obs_d6be416e87d66e85786a903f",
+      "seq": 0,
       "owner_app_id": "glasses-app",
       "owner_app_name": "智能眼镜",
       "kind": "media",
-      "subtype": "recording.meeting",
+      "subtype": "audio",
       "time_range": ["2026-12-16T02:00:05+00:00", "2026-12-16T02:00:23+00:00"],
       "utc_offset": "+08:00",
-      "data": {},
       "title": "与陈明对齐多端同步压测与文件流式接口",
       "summary": "陈明提议下周跑完多端上下文同步压测，你确认今天先把本地文件流式接口定下来。",
       "tags": ["接口设计", "压测"],
       "mentions": [
         { "person_id": "p_0mxpz46jcz9yqqqrnot", "confirmed": true, "name": "陈明" },
         { "person_id": "p_c5ebc273033cc52619cf", "confirmed": true, "name": "我" }
-      ],
-      "attachments": [
-        {
-          "type": "audio",
-          "ref": { "blob_id": "blob_0mxpz46jey6chqtyvfb" },
-          "item_id": "itm_0mxpz46jiqbyqqn2t3i",
-          "item_version": 1,
-          "role": "clip",
-          "anchor_at": "2026-12-16T02:00:05+00:00",
-          "range_ms": [5000, 23000]
-        }
       ],
       "sources": [
         {
@@ -1339,7 +1327,7 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 ```
 
 **错误与规则**
-- **未配置观察层切段的类型拒绝查询（`42203 segmenting_not_supported`）**：若请求传入的 `kinds`、`subtypes`（或仅对应未切段原文的 `thread_ids`）未配置观察层清洗切段规则（如 `document/note`、`document/web.clip`、`media/video`、`media/file`、`event/*`、`custom/*` 等仅保存在 Item 层的类型），接口直接返回 HTTP `422`（`code: 42203`, `error: "segmenting_not_supported"`），并在 `details` 中明确列出不支持的范围 `unsupported` 以及当前已启用切段的 `supported_scopes`，提示改用 [`POST /v1/items:list`](#post-v1itemslist) 查询原文层：
+- **未配置观察层切段的类型拒绝查询（`42203 segmenting_not_supported`）**：若请求传入的 `kinds`、`subtypes`（或仅对应未切段原文的 `thread_ids`）尚未配置观察层清洗切段规则（如当前尚未接入切段的 `document/note`、`media/video`、`media/file`、`custom/*` 等仅保存在 Item 层的类型），接口直接返回 HTTP `422`（`code: 42203`, `error: "segmenting_not_supported"`），并在 `details` 中明确列出不支持的范围 `unsupported` 以及当前已启用切段的 `supported_scopes`，提示改用 [`POST /v1/items:list`](#post-v1itemslist) 查询原文层：
   ```json
   {
     "code": 42203,
@@ -1348,7 +1336,7 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
       "error": "segmenting_not_supported",
       "details": {
         "unsupported": ["document/note"],
-        "supported_scopes": ["conversation/agent.session", "conversation/chat.*", "conversation/transcript.*", "media/recording.*"]
+        "supported_scopes": ["conversation/agent.session", "conversation/transcript.ambient", "media/audio"]
       }
     },
     "trace_id": "7f3c91a04d2e4b8ca1029384756ab123"
@@ -1357,10 +1345,10 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 - 权限与记忆层一样按段的配料表（`label_id`）及指定条目设置（`item_level_blocks`）判断；需要确认的段签发 `read_kind = "segment"` 的票据，批准后用 `segments:read` 调用 `tickets/{ticket_id}:read` 直接取回。
 
 ### `POST /v1/segments:get`
-按 `segment_id` 批量读取完整成段信息详情（始终包含逐条清洗内容 `entries`、渲染文本 `text`、多模态 `attachments` 与来源 `sources`）。
+按 `segment_id` 批量读取完整成段信息详情（始终包含自包含多模态 `entries`、纯文本表达 `text` 与来源 `sources`）。
 
 **典型使用场景**
-- 从 `Memory.sources[].segment_id` 或 `segments:list`（轻模式）选定目标段后，批量拉取完整对话原文与内嵌图片/原声附件定位。
+- 从 `Memory.sources[].segment_id` 或 `segments:list`（轻模式）选定目标段后，批量拉取完整多模态内容块（`text` / `image` / `audio` / `video`）及精确时间戳定位。
 
 **认证**：令牌或 AK/SK（`segments:read`），带用户。审计 `segments.get`。
 
@@ -1392,6 +1380,7 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
     {
       "segment_id": "seg_8b09c3f9364ef3f9a5ee945a",
       "observation_id": "obs_bc6278e8f1dde70ccf1dbdfe",
+      "seq": 0,
       "owner_app_id": "glasses-app",
       "owner_app_name": "智能眼镜",
       "kind": "conversation",
@@ -1406,7 +1395,7 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
           "role": "user",
           "content": [
             { "type": "text", "text": "这是刚拍的白板草图，帮我记一下重点" },
-            { "type": "image", "ref": { "blob_id": "blob_0mxpz46jgoenpgeqv9w" }, "mime_type": "image/png", "name": "whiteboard.png" }
+            { "type": "image", "ref": { "blob_id": "blob_0mxpz46jgoenpgeqv9w" }, "mime_type": "image/png", "name": "whiteboard.png", "description": "白板架构草图：列出了缓存 TTL 与流式文件读写接口" }
           ],
           "source": { "item_id": "itm_0mxpz46jlxcy53ez3eq", "locator": { "message_id": "m1" } }
         },
@@ -1419,8 +1408,7 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
           "source": { "item_id": "itm_0mxpz46jlxcy53ez3eq", "locator": { "message_id": "m2" } }
         }
       ],
-      "text": "[14:10:00] 我：这是刚拍的白板草图，帮我记一下重点 [图片：whiteboard.png]\n[14:10:08] 智能眼镜：已记录白板架构草图与待办。",
-      "data": {},
+      "text": "[14:10:00] 我：这是刚拍的白板草图，帮我记一下重点 [图片：白板架构草图：列出了缓存 TTL 与流式文件读写接口]\n[14:10:08] 智能眼镜：已记录白板架构草图与待办。",
       "title": "记录白板架构草图重点",
       "summary": "你上传了白板草图照片并请助手记录重点。",
       "tags": ["架构草图"],
@@ -1428,26 +1416,13 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
         { "person_id": "p_c5ebc273033cc52619cf", "confirmed": true, "name": "我" },
         { "person_id": "p_c9e3b5bdb5b02be55336", "confirmed": true, "name": "智能眼镜" }
       ],
-      "attachments": [
-        {
-          "type": "image",
-          "ref": { "blob_id": "blob_0mxpz46jgoenpgeqv9w" },
-          "item_id": "itm_0mxpz46jlxcy53ez3eq",
-          "item_version": 1,
-          "role": "inline",
-          "anchor_at": "2026-12-16T06:10:00+00:00",
-          "locator": { "message_id": "m1" },
-          "mime_type": "image/png",
-          "name": "whiteboard.png"
-        }
-      ],
       "sources": [
         {
           "item_id": "itm_0mxpz46jlxcy53ez3eq",
           "item_version": 1,
           "owner_app_id": "glasses-app",
           "owner_app_name": "智能眼镜",
-          "locator": { "message_id": "m1" }
+          "locator": { "message_ids": ["m1", "m2"] }
         }
       ],
       "visibility": "app",

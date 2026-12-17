@@ -99,7 +99,7 @@ class LoCoMoHarness(BenchmarkHarness):
                 for i, t in enumerate(turns)
             ]
             msg_total += len(msgs)
-            k.add(msgs, user_id=case.user_id, subtype="chat.im",
+            k.add(msgs, user_id=case.user_id, subtype="transcript.ambient",
                   external_id=f"{case.case_id}_{key}", thread_id=f"{case.case_id}_{key}")
         return {"sessions": len(sess_list), "messages": msg_total}
 

@@ -144,9 +144,9 @@ class Kristal:
         """写入一段对话（messages）或协议格式的原文（items，见 docs/data-model.md Item），返回每条的写入结果。
 
         messages 的每一条：{"role": "user" | 其他, "content": 文字或内容块列表, "at": 发生时间（可选，带时区偏移）, "name": 说话人（可选）}；
-        role 是 user 的是用户本人说的。subtype 选素材类型：transcript.*（默认 transcript.ambient，录音转写）、
-        chat.im（即时聊天）、agent.session（和 AI 助手的会话，无损保留 thinking / tool_calls / tool_call_id / model / usage）；
-        聊天和助手会话里 role 为 assistant / system / tool 的原样保留（助手归到这个 app 的 agent 人物），其余都算别人。
+        role 是 user 的是用户本人说的。subtype 选素材类型：transcript.ambient（默认，环境录音转写）、
+        agent.session（和 AI 助手的主会话，无损保留 thinking / tool_calls / tool_call_id / model / usage）；
+        助手会话里 role 为 assistant / system / tool 的原样保留（助手归到这个 app 的 agent 人物），其余都算别人。
         同一个 external_id 再写一次是续写 / 覆盖。"""
         from kristal.api.capture.items import ItemsBatchRequest
         batch = [dict(x) for x in items or []]

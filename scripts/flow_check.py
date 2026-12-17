@@ -95,7 +95,7 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     f = "接入"
     reg = c.call("POST", "/admin/v1/apps", admin=True, body={
         "app_id": "partner", "name": "合作方", "owner": "qa@example.com", "account_domain": "demo",
-        "read_scopes": ["media/recording.*"], "trust": "third_party"})
+        "read_scopes": ["media/*"], "trust": "third_party"})
     r.check(f, "平台注册第三方 app，SK 只给一次", reg.status_code == 200 and j(reg).get("sk"))
     partner = (j(reg)["ak"], j(reg)["sk"])
     r.check(f, "新 app 能调用", c.call("GET", "/v1/apps", partner, user=None).status_code == 200)
@@ -104,9 +104,12 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
                 "recorder", "assistant", "wearable", "partner"} and all("owner" not in a for a in j(
                     c.call("GET", "/v1/apps", partner, user=None))["apps"]))
     prof = j(c.call("GET", "/v1/apps/me/profile", "rec", user=None))
-    r.check(f, "读 App Profile", prof["types"]["media/recording.meeting"]["default_visibility"] == "app")
-    r.check(f, "类型清单按前缀", {t["subtype"] for t in j(c.call("GET", "/v1/types", "rec", user=None, params={
-        "subtype": "recording.*"}))["types"]} >= {"recording.meeting", "recording.call"})
+    r.check(f, "读 App Profile", prof["types"]["media/audio"]["default_visibility"] == "app")
+    r.check(f, "第一期 8 种标准类型清单", {f"{t['kind']}/{t['subtype']}" for t in j(c.call("GET", "/v1/types", "rec",
+            user=None))["types"]} == {
+                "conversation/transcript.ambient", "conversation/agent.session",
+                "document/note", "document/doc",
+                "media/image", "media/audio", "media/video", "media/file"})
     r.check(f, "origin 清单", any(o["origin"] == "glasses" for o in j(c.call("GET", "/v1/origins", "rec",
                                                                             user=None))["origins"]))
     r.check(f, "注册自定义类型", c.call("PUT", "/v1/types/custom/x.recorder.todo", "rec", user=None, body={
@@ -125,7 +128,7 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     r.check(f, "助理读会议：权限设置 perm_1 放行，带说话人归属", m["complete"] and [
         a.get("name") for a in m["item"]["attributions"]] == ["张三", "我", None])
     call = j(c.call("GET", "/v1/items/itm_103", "as"))
-    r.check(f, "银行来电（密级 once）被挡住", call["item"] is None and call["withheld"][0]["subtype"] == "recording.call")
+    r.check(f, "银行来电（密级 once）被挡住", call["item"] is None and call["withheld"][0]["subtype"] == "transcript.ambient")
     r.check(f, "once 对写入方也要确认", j(c.call("GET", "/v1/items/itm_103", "rec"))["item"] is None)
     r.check(f, "录音 app 没资格读对话 → 404", c.call("GET", "/v1/items/itm_201", "rec").status_code == 404)
     chat = j(c.call("GET", "/v1/items/itm_201", "as"))
@@ -157,21 +160,21 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     # ---------- 设置页 ----------
     f = "设置页"
     cat = j(c.call("GET", "/v1/catalog", "as", params={"owner_app_id": "recorder"}))["entries"]
-    r.check(f, "数据目录", {e["subtype"] for e in cat} == {"recording.meeting", "recording.call"})
+    r.check(f, "数据目录", {e["subtype"] for e in cat} == {"audio", "transcript.ambient"})
     r.check(f, "第三方的数据目录只有自己的", j(c.call("GET", "/v1/catalog", partner))["entries"] == [])
     perms = j(c.call("GET", "/v1/permissions", "as", params={"owner_app_id": "recorder"}))["permissions"]
     r.check(f, "列出权限设置", any(p["permission_id"] == "perm_1" for p in perms))
     pu = c.call("PUT", "/v1/permissions", "as", body={"owner_app_id": "recorder", "target": {
-        "scope": "media/recording.meeting"}, "grantee_app_id": "assistant", "level": "deny"})
+        "scope": "media/audio"}, "grantee_app_id": "assistant", "level": "deny"})
     r.check(f, "设成禁止", pu.status_code == 200 and c.call("GET", "/v1/items/itm_101", "as").status_code == 404)
     c.call("PUT", "/v1/permissions", "as", body={"owner_app_id": "recorder", "target": {
-        "scope": "media/recording.meeting"}, "grantee_app_id": "assistant", "level": "app"})
+        "scope": "media/audio"}, "grantee_app_id": "assistant", "level": "app"})
     r.check(f, "改回一直允许", c.call("GET", "/v1/items/itm_101", "as").status_code == 200)
     sh = c.call("PUT", "/v1/permissions", "rec", body={"owner_app_id": "recorder", "target": {
-        "scope": "media/recording.meeting"}, "grantee_app_id": "partner", "level": "app"})
+        "scope": "media/audio"}, "grantee_app_id": "partner", "level": "app"})
     r.check(f, "写入方共享给第三方", j(sh)["set_by"] == "owner" and j(c.call("GET", "/v1/items/itm_101", partner))["item"])
     r.check(f, "第三方改别人的数据 403", c.call("PUT", "/v1/permissions", partner, body={
-        "owner_app_id": "recorder", "target": {"scope": "media/recording.call"}, "grantee_app_id": "partner",
+        "owner_app_id": "recorder", "target": {"scope": "media/file"}, "grantee_app_id": "partner",
         "level": "app"}).status_code == 403)
     aud = j(c.call("GET", "/v1/audit", "as", params={"actor_app_id": "partner"}))["records"]
     r.check(f, "审计：谁看过我的数据", len(aud) > 0)
@@ -250,7 +253,7 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     c.http.put(bl["upload"]["url"], content=audio, headers=bl["upload"].get("headers") or {})
     r.check(f, "上传完成", j(c.call("POST", f"/v1/blobs/{bl['blob_id']}:complete", token=token))["status"] == "ready")
     st = j(c.call("GET", "/v1/changes", token=token))
-    rec = {**env, "kind": "media", "subtype": "recording.meeting", "external_id": "flow-rec-1", "payload": {
+    rec = {**env, "kind": "media", "subtype": "audio", "external_id": "flow-rec-1", "payload": {
         "media_type": "audio", "ref": {"blob_id": bl["blob_id"]},
         "participants": [{"id": "s1", "role": "user"}, {"id": "s2", "person_id": "p_3"}, {"id": "s3"}],
         "transcript": {"segments": [
@@ -287,7 +290,7 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     r.check(f, "lookup", j(c.call("GET", "/v1/items:lookup", "as", params={"kind": "document",
                                                                           "external_id": "flow-note"}))["item_id"]
             == res["item_id"])
-    conv = {**env, "kind": "conversation", "subtype": "chat.im", "external_id": "flow-chat", "visibility": "app",
+    conv = {**env, "kind": "conversation", "subtype": "agent.session", "external_id": "flow-chat", "visibility": "app",
             "payload": {"messages": [{"id": "a", "role": "user", "at": "2026-11-10T09:00:00+08:00", "content": [{"type": "text", "text": "明天和三哥吃饭"}]}]}}
     cid = j(c.call("POST", "/v1/items:batch", "as", body={"items": [conv]}))["results"][0]["item_id"]
     at = j(c.call("GET", f"/v1/items/{cid}", "as"))["item"]["attributions"]
@@ -409,7 +412,7 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     # ---------- 删除与注销 ----------
     f = "删除与注销"
     r.check(f, "删还没进入观察层的原文", c.call("DELETE", f"/v1/items/{res['item_id']}", "as").status_code == 200)
-    dd = c.call("POST", "/v1/data:delete", "rec", body={"filter": {"subtypes": ["recording.*"]}})
+    dd = c.call("POST", "/v1/data:delete", "rec", body={"filter": {"subtypes": ["audio", "transcript.*"]}})
     st = j(c.call("GET", f"/v1/data/deletions/{j(dd)['deletion_id']}", "rec"))
     r.check(f, "按条件删：没进入观察层的删除，进入了的跳过（证据不能删）", st["status"] == "done"
             and (st["skipped"] == 0 if pipeline == "off" else st["skipped"] >= 1) and st["deleted"] >= 3,

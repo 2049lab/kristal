@@ -14,7 +14,7 @@
 |---|---|---|
 | **Blob** | 文件本体，存放在我们的 OSS | 调用方上传 |
 | **Item** | 一条原文数据，是记忆的来源，只用于溯源。再次写入时覆盖，不保留旧内容 | 调用方写入 |
-| **Observation** | 一个标的物（一段录音、一个会话）清洗后的内容，由按时间切开的 **Segment** 组成；Segment 是和 kind、记忆类型都无关的通用结构，带多模态附件（§6.2） | 服务从 Item 清洗生成 |
+| **Observation** | 一个标的物（一段录音、一个会话、一份文档）清洗后的内容，由切开的 **Segment** 组成；Segment 是和 kind、记忆类型都无关的自包含多模态切片（§6.2） | 服务从 Item 清洗生成 |
 | **Memory** | 基于 Observation 按类型建模的记忆，如人生叙事；所有类型结构统一，可追溯到 Segment 和原文（§6.3） | 服务生成 |
 | **ContextPackage** | 按读取方 app 配置的组合规则，把各类记忆检索、组装成的一份上下文（§6.8） | 读取时生成，不保存 |
 | **Person** | 社交图谱里的人物：用户本人、认识的人、agent，所有发言和行为都归属到人物（§8） | 调用方写入时给出；用户在产品里注册、订正 |
@@ -84,33 +84,32 @@ Blob ◀── Item ──▶ Segment / Observation ──▶ Memory ──▶ C
 **覆盖**：原文只保留最新内容，旧内容不留存；`version` 只是修改次数，每覆盖一次加 1。覆盖后，服务按新内容重新生成相关的 Segment，记忆随之增量更新（§6.7）。
 
 容易混淆的边界：
-- 交谈只有转写文本时是 `conversation`（`transcript.meeting` / `transcript.call` / `transcript.ambient`），每句话一条消息；同时有录音时是 `media`（`recording.meeting` / `recording.call` / `recording.ambient`），转写放在 `transcript` 里，不用存两条。两种写法进入观察层后是同一种段，记忆一样用。
-- 能取出文字的 PDF 是 `document`；录音要转写，是 `media`。
+- 交谈只有转写文本时是 `conversation`（`transcript.ambient`），每句话一条消息；同时有音频文件时是 `media`（`media/audio`），调用方已有转写时可放在 `transcript` 里，不用存两条。两种写法进入观察层后都产出同一种 `Segment` 结构。
+- 已拆解成图文块的内容是 `document`（`note` / `doc`）；未拆解正文的独立原始文件（如 PDF、Office、表格）是 `media/file`。
 
 ### subtype：这是什么数据
 
-点号分层，如 `health.heart_rate`，支持前缀 `health.*`。
+点号分层，如 `transcript.ambient`，支持前缀 `transcript.*`。
 
-- **全局共用**：结构一致的要求只针对完整的 subtype。同一 `kind/subtype`（如 `event/health.heart_rate`）的 payload 结构要相同，否则无法统一清洗和聚合；前缀相同、完整名称不同的（如 `health.heart_rate` 和 `health.workout`）结构可以不同。
+- **全局共用**：结构一致的要求只针对完整的 subtype。同一 `kind/subtype` 的 payload 结构要相同，否则无法统一清洗和聚合；前缀相同、完整名称不同的结构可以不同。
 - **前缀的作用**：只用于 `read_scopes`、权限设置时一次选中一组数据，不要求结构一致。数值聚合按完整 subtype 进行。
-- **和 `source.origin` 的区别**：subtype 说明数据是什么，origin 说明来自哪里。不同手表的心率都是 `health.heart_rate`，origin 分别是 `apple_watch`、`garmin`。
-- **单层名与分层前缀**：没有子分类的基础类型直接使用单层名字（如 `document` 的 `note`、`doc`、`paper`，`media` 的 `image`、`audio`、`video`、`file`、`photo`）；有子分类的家族使用两级点号名字（如 `health.heart_rate`、`recording.meeting`、`web.clip`），其父级名字（如 `health`、`recording`、`web`）只用来写 `health.*` 这样的范围前缀，数据的 subtype 不能直接写成父级名字。
+- **和 `source.origin` 的区别**：subtype 说明数据是什么，origin 说明来自哪里。不同编程工具的会话都是 `agent.session`，origin 分别是 `claude_code`、`codex`、`cursor`。
+- **单层名与分层前缀**：没有子分类的基础类型直接使用单层名字（如 `document` 的 `note`、`doc`，`media` 的 `image`、`audio`、`video`、`file`）；有子分类的家族使用两级点号名字（如 `transcript.ambient`、`agent.session`），其父级名字（如 `transcript`、`agent`）只用来写 `transcript.*` 这样的范围前缀，数据的 subtype 不能直接写成父级名字。
 - **两类名字**：
-  - **标准 subtype**（不带 `x.` 前缀，如 `health.sleep`、`web.clip`、`video`）：由平台定义名字和 payload 结构，组内对齐好的通用与常用数据都用它。**写入不在平台清单里的标准名字会被拒绝（`422 schema_invalid`）**；名字在清单里时，payload 按平台定义的结构校验。
+  - **标准 subtype**（不带 `x.` 前缀，如 `transcript.ambient`、`agent.session`、`note`、`video`）：由平台定义名字和 payload 结构，公开标准目录仅暴露已完成协议与链路对齐的类型。**写入不在平台当前标准清单里的标准名字会被拒绝（`422 schema_invalid`）**；名字在清单里时，payload 按平台定义的结构校验。
   - **自定义 subtype**（`x.<app_id>.<名字>`）：调用方自己起名、自己定结构，免预注册即可写入，走 kind 的默认逻辑。`<app_id>` 必须是写入方自己，不能写别的 app 的自定义类型。被多个产品用到时，可以升级成标准 subtype。
 - **处理逻辑**：每份数据经过“判定密级 → 分段清洗 → 构建记忆”，清洗规则先找这个 subtype 的专属逻辑，再找前缀的，最后用 kind 的默认逻辑；专属逻辑内部还可以按 `source.origin` 细分。处理逻辑由平台在服务里实现，调用方通过 `context` 和类型注册影响处理效果。
-- **`event` 的聚合**：同一写入方、同一 subtype 的 event 默认归成一条素材线（§6.2），按用户时区的自然日切段，专属逻辑可以改窗口（如睡眠按一晚）。
-  - 聚合和 `external_id` 无关：一天 200 次心率测量就是 200 条 Item，各有各的 `external_id`；`external_id` 只管同一条数据重复写入时怎么处理（见上方 kind 表）。
-  - 一天的段里保留变化曲线（按时间降采样的序列）和统计值（静息、峰值、异常时段），记忆从它构建。event 接入观察层的时间见 §6.2。
+- **`event` 的聚合**：同一写入方、同一 subtype 的 event 默认归成一条素材线（§6.2），按用户时区的自然日切段，专属逻辑可以改窗口。
+  - 聚合和 `external_id` 无关：一天多次事件记录各有各的 `external_id`；`external_id` 只管同一条数据重复写入时怎么处理（见上方 kind 表）。
 
-推荐清单（由平台维护，可增加）：
+当前公开标准清单（第一期收敛为 8 种核心标准类型；更多细分场景在 [internals/pipeline.md](internals/pipeline.md#66-标准类型进度与待开放清单) 按需推进开放）：
 
-| kind | subtype |
-|---|---|
-| conversation | `agent.session`、`chat.im`、`support.ticket`、`transcript.meeting`、`transcript.call`、`transcript.ambient` |
-| document | `note`、`doc`、`web.article`、`web.clip`、`web.video_page`、`web.chat`、`paper` |
-| media | `image`、`audio`、`video`、`file`、`photo`、`recording.meeting`、`recording.call`、`recording.ambient`、`screen.screenshot`、`screen.video` |
-| event | `health.heart_rate`、`health.blood_pressure`、`health.workout`、`health.sleep`、`app.usage`、`location.visit` |
+| kind | 标准 subtype | 说明 |
+|---|---|---|
+| `conversation` | `transcript.ambient`、`agent.session` | 环境录音转写（纯文本流）、AI / Code Agent 主会话 |
+| `document` | `note`、`doc` | 个人随手记/灵感笔记、通用结构化图文文档 |
+| `media` | `image`、`audio`、`video`、`file` | 图片（单图/组图）、音频、视频、独立原始文件（PDF / Office / 表格等） |
+| `event` | —（第一期暂未开放预置标准子类型） | 业务自有事件可使用自定义 `x.<app_id>.<name>` |
 
 ### custom：业务自定义结构，用来构建记忆
 
@@ -490,35 +489,35 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 | 层 | 数仓类比 | 是什么 | 谁产生 | 对外消费方式 |
 |---|---|---|---|---|
 | Item | ODS | 原文与多模态文件引用，作为保真证据 | 调用方写入 | 按 ID 溯源读取，或按类型、来源、会话线与时间范围分页检索（`/v1/items:list`、`:get`） |
-| Segment / Observation | DWD | 清洗、统一后的成段明细：零散消息聚合、长流切分，带标题、摘要、标签与多模态原声/附件锚点。**通用的一层**：不同 kind、subtype 各有清洗规则，产出同一种结构 | 服务 | 独立按类型、人物、素材线与时间范围分页检索或按 ID 批量读取（`/v1/segments:list`、`:get`），也可随记忆 `include_segments` 附带返回 |
-| 记忆 | DWS | 基于 Segment **按类型横向切面建模**（知识提炼），内置类型与外部记忆框架继承同一套契约 | 服务 | 各记忆切面专属接口（如 `life_timeline`、`social_graph`），或跨切面统一召回 |
+| Segment / Observation | DWD | 清洗、统一后的自包含多模态切片：零散消息聚合、长文件/长流切分，带段序号 `seq`、多模态内容块 `entries`、完整纯文本表达 `text`、标题、摘要与标签。**通用的一层**：不同 kind、subtype 各有清洗规则，产出同一种结构 | 服务 | 独立按类型、人物、素材线与时间范围分页检索或按 ID 批量读取（`/v1/segments:list`、`:get`），也可随记忆 `include_segments` 附带返回 |
+| 记忆 | DWS | 基于 Segment 的**纯文本表达（`text` + `title`/`summary`）**按类型横向切面建模（知识提炼），内置类型与外部记忆框架继承同一套契约 | 服务 | 各记忆切面专属接口（如 `life_timeline`、`social_graph`），或跨切面统一召回 |
 | ContextPackage | ADS | 消费视图：按读取方 app 的组合规则跨记忆切面检索、精排、去重组装 | 读取时生成，不保存 | `POST /v1/context:query` |
 
-这构成了 Kristal 的**二维上下文切面**：**横向**看，每种记忆类型是一种知识提炼切面，可自由扩展组合（可通过 `GET /v1/memories/types` 查看当前部署启用的切面及消费范围）；**纵向**看，`Item`（原始保真）← `Segment`（成段规整）← `Memory`（知识提炼）三层职责分明，既支持自顶向下逐跳溯源（`Memory → Segment → Item → Blob`），也允许业务按所需颗粒度直接查询任一纵切面（权限统一走读取判定或配料表，支持 `withheld` 票据确认与审计）。
+这构成了 Kristal 的**二维上下文切面**：**横向**看，每种记忆类型是一种知识提炼切面，可自由扩展组合（可通过 `GET /v1/memories/types` 查看当前部署启用的切面及消费范围）；**纵向**看，`Item`（原始保真）← `Segment`（成段多模态切片）← `Memory`（纯文本知识提炼）三层职责分明，既支持自顶向下逐跳溯源（`Memory → Segment → Item → Blob`），也允许业务按所需颗粒度直接查询任一纵切面（权限统一走读取判定或配料表，支持 `withheld` 票据确认与审计）。
 
 当前支持范围：
 
 | 层 | 支持 | 其他 |
 |---|---|---|
-| 观察层 | 音频 `media`（`media_type: audio`），调用方自带带身份的转写（§6.2）；对话 `conversation`：转写 `transcript.*`、即时聊天 `chat.*`、助手会话 `agent.session` | 其他 kind / subtype 照常写入、溯源，暂不进入观察层，`processing.segmenting` 为 `skipped` |
-| 记忆层 | 人生叙事 `life_timeline`（§6.4）、社交图谱记忆 `social_graph`（§6.4.2） | 以后按需增加类型；亦可接入外部开源记忆框架（如 `mem0`） |
+| 观察层 | 对话 `conversation`：环境转写 `transcript.ambient`、助手主会话 `agent.session`；音频 `media/audio`（当前支持自带转写，自动理解与其余标准类型分批接入） | 其余已公开的标准 `kind/subtype`（`document/note`、`document/doc`、`media/image`、`media/video`、`media/file`）及自定义类型照常写入与溯源，接入切段前 `processing.segmenting` 为 `skipped` |
+| 记忆层 | 人生叙事 `life_timeline`（§6.4）、社交图谱记忆 `social_graph`（§6.4.2） | 以后按需增加类型；亦可接入外部开源记忆框架（如 `mem0`、`graphiti`、`hindsight`） |
 
 ### 6.2 观察层：Item → Segment → Observation
 
 | 概念 | 是什么 | 例子 |
 |---|---|---|
-| **Observation** | 一个**标的物**对应唯一一条，是这个标的物清洗后的完整内容，承载延续性（一条素材线） | 一段 2 小时录音（不管拆成几个文件）；一个 agent 会话；一个人多年的心率 |
-| **Segment** | Observation 按自然时间切开的一段：时间范围、清洗后的条目、多模态附件、通用的理解结果。段与段之间有延续性 | 录音的第 0–15 分钟；会话 11-06 续聊的一段；心率的某一天 |
+| **Observation** | 一个**标的物**对应唯一一条，是这个标的物清洗后的完整容器，承载延续性（一条素材线） | 一段 2 小时录音（不管拆成几个文件）；一个 agent 会话；一整本 120 页的 PDF |
+| **Segment** | Observation 切开的一个自包含多模态切片：带顺序号 `seq`、多模态条目 `entries`、完整纯文本表达 `text`、客观理解结果与粗粒度原文溯源 `sources` | 录音的第 0–15 分钟；会话续聊的一段；PDF 的某一节图文块 |
 
-**Segment 是通用结构**：不管来源是录音、对话、文档还是心率，清洗规则不同，产出的都是同一个结构（[data-model · Segment](data-model.md#segment)）：
+**Segment 是通用结构**：不管来源是音频、对话、文档还是原始文件，清洗规则不同，产出的都是同一个结构（[data-model · Segment](data-model.md#segment)）：
 
-| 部分 | 内容 | 和谁无关 |
+| 部分 | 内容 | 职责边界 |
 |---|---|---|
-| 条目 `entries` | 清洗后的内容，一条一条按时间排：音频是一句话，对话是一条消息，文档是一个段落，event 是一条读数；有说话人的带人物代号 | 和 kind 无关：没有“转写”“消息”这类某种数据专属的字段 |
-| 纯文本 `text` | 由条目渲染的文本，给模型和展示直接用 | 同上 |
-| 专属数据 `data` | 这类数据特有的结构化结果，如 event 一天的曲线和统计值 | 结构按 kind / subtype 定义，放在一个字段里，不污染通用字段 |
-| 理解结果 | 标题、摘要、标签，客观描述这一段 | 和记忆类型无关：不含“对人生叙事有多重要”这类判断，那是记忆层自己的事 |
-| 附件、来源、人物 | 多模态素材片段、来源原文、出现的人物 | — |
+| 段序号 `seq` | 该切片在所属 `Observation` 内的先后序号（`0, 1, 2...`） | 解决同一文件/同一时间戳拆多段时的局部保序问题 |
+| 多模态条目 `entries` | 由标准 `ContentBlock`（`text` / `image` / `audio` / `video` 及兜底 `file`）按顺序组成；多人交谈每轮发言一条（带 `speaker`/`role`），无说话人的文档/文件/视频分镜整段一条 | **面向外部富媒体渲染与还原**：自包含图文音视频内容与毫秒区间 `time_ms` |
+| 纯文本表达 `text` | 这一段 `Segment` 的完整文本模态说明（不局限于 `entries` 机械拼接：包含原话、文档 Markdown、以及图像/音视频的多模态文字详述） | **面向记忆层与纯文本 RAG 的唯一正文入口**：记忆层统一消费纯文本，不碰二进制 `Blob` |
+| 理解结果 | `title`、`summary`、`tags`，客观概括这一段 | 和特定记忆类型无关，用于目录预览、前情承接与切面准入过滤 |
+| 来源与人物 | `sources`（指向源 `Item` 及粗粒度 `Locator`，原始母文件在 `Item` 层获取）、`mentions`（出现的人物） | 完整保留 `Segment → Item → Blob` 血缘与权限配料表 |
 
 **标的物归组 `thread_id`**：
 - Item 的可选字段。同一写入方、同一 `thread_id` 的 Item 归入同一条 Observation；作用域是（账号域, 用户, 写入方），不同写入方同名互不干扰。
@@ -527,27 +526,12 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 
 | kind | 默认 `thread_id` |
 |---|---|
-| `conversation`、`document`、`custom`、音视频 `media` | `external_id`：一个标的物就是一条 Item |
-| `event`、图片 `media` | 服务按 subtype 归成一条线：心率一条线，相册一条线 |
+| `conversation`、`document`、`custom`、音视频与文件 `media`（`audio` / `video` / `file`） | `external_id`：一个标的物就是一条 Item（大文件拆成多段仍属于同一个 `observation_id`） |
+| `event`、图片 `media`（`image`） | 服务按 subtype 归成一条线 |
 
-- 长录音拆成多个文件时，每个文件一条 Item，带同一个 `thread_id`，各自的 `occurred_at` 是文件的开始时间。同一 thread 的 Item 按发生时间拼成一条时间轴，**和到达顺序无关**。
+- 长录音或超长会话拆成多条 Item 时，带同一个 `thread_id`，各自的 `occurred_at` 是该分片的开始时间。同一 thread 的 Item 按发生时间与单元顺序拼成一条线，**和到达顺序无关**。
 
-**切段**：只看时间、长度、语义，和文件边界无关，**不看密级**。小文件可以合成一段，大文件可以切成多段，一段可以跨文件。生成新段时参考同一 Observation 前面的进展。具体规则和初值见 [internals/pipeline.md](internals/pipeline.md)。
-
-**清洗后的内容和多模态附件**：每段同时提供清洗后的条目和多模态附件，上层可以只用文本构建记忆，也可以用附件构建多模态记忆。附件只引用原文里的文件和区间（如音频的起止毫秒），不复制。各 kind 的清洗规则：
-
-| kind | 一条条目是什么 | 支持 |
-|---|---|---|
-| 音频 `media` | 一句话：说话人代号 + 文字 | ✅ |
-| 转写 `conversation/transcript.*` | 一句话：说话人代号 + 文字，和音频相同（没有原声附件） | ✅ |
-| 即时聊天 `conversation/chat.*` | 一条消息：说话人代号 + 文字；消息里的图片、文件随段的附件保留（理解只看文字和占位）；聊天里的 AI 助手（`role: assistant`）是这个 app 的 agent 人物 | ✅ |
-| 助手会话 `conversation/agent.session` | 一条消息：用户和助手的正文（助手是这个 app 的 agent 人物），图片、文件同聊天；`system`、`tool` 消息和工具调用不展开，以后压成一句 | ✅ |
-| 其他 `conversation`（如 `support.ticket`） | 一条消息 | 以后 |
-| 视频 `media` | 一句话，或一个关键帧的描述 | 以后 |
-| 图片 `media` | 一张图：图片块 + 描述和 OCR | 以后 |
-| `document` | 一个段落；长文按章节切段 | 以后 |
-| `event` | 一条读数；一天的曲线和统计值放 `data` | 以后 |
-| `custom` | 一条 Item：`memory_fields` 白名单字段，结合注册的 `context` | 以后 |
+**切段与派生文件**：切段只看时间、长度、语义，**不看密级**。大音视频按逻辑时间片 `time_ms` 切段，不重复拷贝切割原音视频文件；文档/PDF 等原始文件解析提取出的内嵌图片存为派生 `Blob`（按内容 `sha256` 去重并自动绑定母 `Item` 的读取权限与删除生命周期）。各类型的详细进度见 [internals/pipeline.md](internals/pipeline.md#66-标准类型进度与待开放清单)。
 
 **音频的输入**：服务不做 ASR，也不自己识别说话人。调用方先做 ASR，并确认每句话是谁说的，写入时给出：用户本人写 `role: user`；其他人知道是社交图谱里的哪个人物时，在 `participants[].person_id` 或分段的 `sender.person_id` 里给出。没有转写的音频不进入观察层。只有转写、没有音频时写成 `conversation/transcript.*`：每句话一条消息，`role: user` 是用户本人，其他人写 `role: participant`，知道是谁就在 `sender.person_id` 里给出；可以同一个 `external_id` 持续续写（按消息 `id` 合并，已经成段的部分不重新生成），也可以像音频一样切成多条、用同一个 `thread_id` 串起来。
 
@@ -595,7 +579,7 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 
 | 层 | 谁来设 | 在哪设 | 不设时 |
 |---|---|---|---|
-| 部署级 | 部署方 | 配置 `[memory_types.<名字>]`：`enabled` 启用不启用，`sources` 消费哪些 `kind/subtype`（如 `["conversation/chat.*"]`） | 全部记忆类型都启用，各自按类型声明的默认范围（人生叙事：`conversation/transcript.*`、`media/recording.*`） |
+| 部署级 | 部署方 | 配置 `[memory_types.<名字>]`：`enabled` 启用不启用，`sources` 消费哪些 `kind/subtype`（如 `["conversation/agent.session"]`） | 全部内置记忆类型都启用，各自按类型声明的默认范围（人生叙事：`conversation/transcript.ambient`、`media/audio`） |
 | app 级 | 写入方 app 自己 | [App Profile](data-model.md#appprofile) 的 `memory_types`：本 app 的数据交给哪些记忆类型，`[]` 表示都不交 | 交给全部启用的记忆类型 |
 
 - 一段素材交给记忆类型 M，要同时满足：M 已启用、素材类型在 M 的消费范围里、写入方 app 允许 M。
@@ -650,7 +634,7 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 | 规则 | 说明 |
 |---|---|
 | 图结构 | 顶点是用户本人 `me` 和身边的人物 `p_xxx`；边既包含 `me ↔ 他人` 的关系，也包含 `他人 ↔ 他人` 的网状关系（如朋友之间的恋爱、上下级关系） |
-| 读哪些素材 | 默认消费全部对话与录音类 Segment（`conversation/*`、`media/recording.*`），部署方可在 `[memory_types.social_graph]` 覆盖 |
+| 读哪些素材 | 默认消费全部对话与音频类 Segment（`conversation/*`、`media/audio`），部署方可在 `[memory_types.social_graph]` 覆盖 |
 | 三要素准入 | 只有从素材中同时明确了**是谁（明确身份或定位）+ 叫什么（明确姓名或稳定专属称谓）+ 和用户什么关系**，才自动注册新人物节点；路人、泛称群体、单次指代不明的一律不注册 |
 | 实体消歧与防重 | 对齐已有角色时综合**读音**（同音错别字如“张三 / 张散 / 张伞”记入 `spoken_names`）、**简称与外号**（记入 `aliases`）、**关系槽位与上下文语义**（如角色表里唯一的直属老板是张三，后文“傻逼老板”归入 `p_张三`，不误建新角色） |
 | 用户设置优先 | 自动维护的人物和关系标记 `source: memory`；凡是 `source: user` 的人物字段、用户手动修改过的属性或手动删除过的关系，记忆生产永不覆盖、永不自动拆合 |

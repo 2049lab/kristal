@@ -160,12 +160,13 @@ def env_value(name: str) -> str | None:
 
 
 def openai_defaults(s: Settings) -> dict[str, Any]:
-    """只设置了 OPENAI_API_KEY 时的模型配置：所有阶段一个模型，向量用 OpenAI 的 embedding，不精排。
+    """只设置了 OPENAI_API_KEY 时的模型配置：所有阶段一个模型，向量用 OpenAI 的 embedding，不精排，快速决策回退 mock。
     OPENAI_BASE_URL 可以换成任何 OpenAI 兼容的地址。"""
     base = env_value("OPENAI_BASE_URL") or "https://api.openai.com/v1"
     conn = {"base_url": base, "api_key_env": "OPENAI_API_KEY"}
     return {"models": {"openai": {**conn, "model": s.openai_model}}, "stages": {"default": {"model": "openai"}},
-            "embedding": {**conn, "model": s.openai_embedding_model, "dimensions": s.openai_embedding_dimensions}}
+            "embedding": {**conn, "model": s.openai_embedding_model, "dimensions": s.openai_embedding_dimensions},
+            "jev": {"provider": "mock"}}
 
 
 def model_config(s: Settings) -> tuple[dict[str, Any], str]:
@@ -205,6 +206,20 @@ def build_generator(s: Settings, stages: Iterable[str] | None = None):
         raise ConfigError(f"模型配置（{source}）：{e}") from e
     logger.info("模型配置已加载 source={} stages={}", source, router.describe())
     return router
+
+
+def build_decision(s: Settings):
+    """快速结构化决策模型（[jev]）：作为必需配置项校验并装配；mock 模式走进程内确定性实现。"""
+    from kristal.infrastructure.llm.jev import JevConfigError, MockDecisionModel, build_decision_model
+    if s.llm_provider == "mock":
+        return MockDecisionModel()
+    raw, source = model_config(s)
+    try:
+        model = build_decision_model(raw, env_value)
+    except JevConfigError as e:
+        raise ConfigError(f"模型配置（{source}）的 jev：{e}") from e
+    logger.info("快速决策模型已组装 source={} impl={}", source, type(model).__name__)
+    return model
 
 
 def resolve_plan(s: Settings, infra: Infra, *, has_external_queue: bool = False) -> Plan:
@@ -483,6 +498,7 @@ def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any
         # 生成器 web 和 worker 都建：worker 生产，web 读取时规划；配置有错（代码声明的阶段没配模型、密钥为空）启动即失败
         generator = build_generator(s, declared_stages(s.recognition_enabled, s.interpretation_enabled,
                                                        memory_type_overrides(s), extra_models(s)))
+        ctx.decision = build_decision(s)
         ctx.retrieval = build_retrieval(plan, s, infra, generator, db)
         _recognition(plan, s, infra, ctx, generator)
         rt, queue = (None, None)

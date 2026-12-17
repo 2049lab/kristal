@@ -32,7 +32,7 @@ def svc():
 
 def recording(external_id: str, **extra):
     """调用方自带带身份的转写：s1 是张三（person_id 已比对），s2 是本人，s3 没认出来。"""
-    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
             "external_id": external_id, "occurred_at": "2026-11-10T10:00:00+08:00", "payload": {
                 "media_type": "audio", "ref": {"blob_id": "blob_101"},
                 "participants": [{"id": "s1", "person_id": "p_3"}, {"id": "s2", "role": "user"}, {"id": "s3"}],
@@ -47,7 +47,7 @@ def test_read_judgement_on_seed(svc):
     meeting = svc.items.get(AS, "itm_101", Access())  # perm_1 放行
     assert meeting["complete"] and {a["person_id"] for a in meeting["item"]["attributions"]} == {"p_1", "p_3", "p_5"}
     call = svc.items.get(AS, "itm_103", Access())  # 密级 once
-    assert call["item"] is None and call["withheld"][0]["subtype"] == "recording.call"
+    assert call["item"] is None and call["withheld"][0]["subtype"] == "transcript.ambient"
     assert svc.items.get(REC, "itm_103", Access())["item"] is None  # once：写入方也要确认
     with pytest.raises(DomainError) as e:
         svc.items.get(REC, "itm_201", Access())  # recorder 没有读对话的资格
@@ -79,13 +79,13 @@ def test_ticket_once_then_used(svc):
 def test_third_party_cannot_approve_others(svc):
     from kristal.api.objects import AppIn
     svc.admin.register_app(AppIn(app_id="partner", name="合作方", owner="o", account_domain="demo",
-                                 read_scopes=["media/recording.*"]))
+                                 read_scopes=["media/*"]))
     P = caller("partner")
     tk = svc.items.get(P, "itm_101", Access())["withheld"][0]["ticket"]
     res = svc.authorization.approve(P, ApproveRequest(level="app", grants=[TicketGrant(ticket=tk, all=True)]))
     assert res["results"][0]["error"]["error"] == "forbidden"
     svc.authorization.put_permission(REC, PermissionPutRequest(
-        owner_app_id="recorder", target=PermissionTarget(scope="media/recording.meeting"),
+        owner_app_id="recorder", target=PermissionTarget(scope="media/audio"),
         grantee_app_id="partner", level="app"))
     assert svc.items.get(P, "itm_101", Access())["item"] is not None
 
@@ -105,7 +105,7 @@ def test_write_dedup_overwrite_rejections(svc):
 
 
 def test_zero_shot_attribution_on_write(svc):
-    conv = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "chat.im",
+    conv = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "agent.session",
             "external_id": "c-new", "visibility": "app", "occurred_at": "2026-11-10T09:00:00+08:00", "payload": {"messages": [
                 {"id": "a", "role": "user", "at": "2026-11-10T09:00:00+08:00", "content": [{"type": "text", "text": "明天和三哥开会"}]},
                 {"id": "b", "role": "assistant", "at": "2026-11-10T09:00:05+08:00", "content": []}]}}
@@ -193,19 +193,20 @@ def test_thread_defaults_and_consistency(svc):
     assert svc.items.get(REC, a["item_id"], Access())["item"]["thread_id"] == "meeting-1"
     default = svc.items.write_batch(REC, ItemsBatchRequest(items=[recording("rec-t3")]))["results"][0]
     assert svc.items.get(REC, default["item_id"], Access())["item"]["thread_id"] == "rec-t3"
-    other = {**recording("rec-t4", thread_id="meeting-1"), "subtype": "recording.call"}
+    other = {**recording("rec-t4", thread_id="meeting-1"), "subtype": "file",
+             "payload": {"media_type": "file", "ref": {"blob_id": "blob_101"}}}
     moved = recording("rec-t1", thread_id="meeting-2")
     too_long = recording("rec-t5", thread_id="x" * 129)
     res = svc.items.write_batch(REC, ItemsBatchRequest(items=[other, moved, too_long]))["results"]
     assert [r["error"]["error"] for r in res] == ["conflict", "conflict", "schema_invalid"]
     assert res[1]["error"]["details"]["path"] == "$.thread_id"
     from kristal.domain.capture.threads import default_thread_id
-    assert default_thread_id("event", "health.heart_rate", "hr-1", {}) == "auto:health.heart_rate"
-    assert default_thread_id("media", "photo", "p1", {"media_type": "image"}) == "auto:photo"
+    assert default_thread_id("event", "x.assistant.steps", "hr-1", {}) == "auto:x.assistant.steps"
+    assert default_thread_id("media", "image", "p1", {"media_type": "image"}) == "auto:image"
 
 
 def test_message_at_required(svc):
-    conv = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "chat.im",
+    conv = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "agent.session",
             "external_id": "c-noat", "occurred_at": "2026-11-10T10:00:00+08:00", "payload": {"messages": [{"id": "a", "role": "user", "content": []}]}}
     r = svc.items.write_batch(AS, ItemsBatchRequest(items=[conv]))["results"][0]
     assert r["status"] == "rejected" and r["error"]["details"]["path"] == "$.payload.messages[0].at"
@@ -218,13 +219,13 @@ def _one_of_each_kind():
     """每种 kind 一条合格的写入，发生时间都写成用户当地（洛杉矶）的偏移。"""
     msg = {"id": "a", "role": "user", "at": T_OK, "content": [{"type": "text", "text": "x"}]}
     return {
-        "conversation": {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "chat.im",
+        "conversation": {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "agent.session",
                          "external_id": "tz-c", "occurred_at": T_OK, "payload": {"messages": [msg]}},
         "document": {"schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
                      "external_id": "tz-d", "occurred_at": T_OK,
                      "payload": {"content": [{"type": "text", "text": "x"}], "published_at": T_OK}},
         "media": recording("tz-m", occurred_at=T_OK),
-        "event": {"schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.heart_rate",
+        "event": {"schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "x.assistant.metric",
                   "external_id": "tz-e", "occurred_at": T_OK, "payload": {"value": 72, "unit": "bpm"}},
         "custom": {"schema_version": "1.0", "kind": "custom", "kind_version": "1", "subtype": "x.assistant.memo",
                    "external_id": "tz-x", "occurred_at": T_OK, "payload": {"text": "x"}},

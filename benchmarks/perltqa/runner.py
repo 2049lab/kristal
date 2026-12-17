@@ -504,7 +504,7 @@ class PerLTQAHarness(BenchmarkHarness):
             for t_idx, (time_label, raw_lines) in enumerate((dlg.get("contents") or {}).items()):
                 when = parse_zh_time(time_label, fallback_idx=100 + slot)
                 has_ai = any(str(ln).startswith(("AI", "助手", "AI助手")) for ln in raw_lines)
-                subtype = "agent.session" if has_ai else "chat.im"
+                subtype = "agent.session" if has_ai else "transcript.ambient"
                 msgs: list[dict[str, Any]] = []
                 for m_idx, ln in enumerate(raw_lines):
                     s = str(ln)
