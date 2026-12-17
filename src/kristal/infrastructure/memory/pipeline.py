@@ -123,7 +123,8 @@ class MemorySegmentRepo:
     def of_observation(self, domain: str, user: str, observation_id: str, lo: datetime, hi: datetime) -> list[Segment]:
         with self.lock:
             return sorted((copy.deepcopy(s) for s in self._mine(domain, user) if s.observation_id == observation_id
-                           and not s.superseded and s.start_at <= hi and s.end_at >= lo), key=lambda s: s.start_at)
+                           and not s.superseded and s.start_at <= hi and s.end_at >= lo),
+                          key=lambda s: (s.start_at, s.seq, s.segment_id))
 
     def using_items(self, domain: str, user: str, item_ids: Sequence[str]) -> list[Segment]:
         ids = set(item_ids)
@@ -133,7 +134,8 @@ class MemorySegmentRepo:
     def between(self, domain: str, user: str, lo: datetime, hi: datetime) -> list[Segment]:
         with self.lock:
             return sorted((copy.deepcopy(s) for s in self._mine(domain, user)
-                           if not s.superseded and lo <= s.start_at < hi), key=lambda s: s.start_at)
+                           if not s.superseded and lo <= s.start_at < hi),
+                          key=lambda s: (s.start_at, s.seq, s.segment_id))
 
     def query_user(self, domain: str, user: str, *, label_ids: Sequence[str] = (), kinds: Sequence[str] = (),
                    owner_app_ids: Sequence[str] = (), observation_ids: Sequence[str] = (),
@@ -169,18 +171,18 @@ class MemorySegmentRepo:
     def on_day(self, domain: str, user: str, day: date) -> list[Segment]:
         with self.lock:
             return sorted((copy.deepcopy(s) for s in self._mine(domain, user) if not s.superseded and s.local_day == day),
-                          key=lambda s: (s.start_at, s.segment_id))
+                          key=lambda s: (s.start_at, s.seq, s.segment_id))
 
     def before(self, domain: str, user: str, before: datetime, limit: int) -> list[Segment]:
         with self.lock:
             segs = sorted((s for s in self._mine(domain, user) if not s.superseded and s.start_at < before),
-                          key=lambda s: s.start_at)
+                          key=lambda s: (s.start_at, s.seq, s.segment_id))
             return [copy.deepcopy(s) for s in segs[-limit:]]
 
     def latest_offset(self, domain: str, user: str, before: datetime) -> str | None:
         with self.lock:
             segs = [s for s in self._mine(domain, user) if not s.superseded and s.start_at < before]
-            return max(segs, key=lambda s: (s.start_at, s.segment_id)).utc_offset if segs else None
+            return max(segs, key=lambda s: (s.start_at, s.seq, s.segment_id)).utc_offset if segs else None
 
     def log_after(self, domain: str, user: str, revision: int, limit: int) -> list[SegmentChange]:
         with self.lock:

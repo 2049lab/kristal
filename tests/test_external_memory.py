@@ -35,7 +35,7 @@ class FakeExternalModel(ExternalMemoryModel):
     """假外部框架：命名空间是字典；写入每个单元记一条；检索按关键词。"""
 
     memory_type = "fake_ext"
-    sources = ("conversation/chat.*",)
+    sources = ("conversation/*",)
     config_model = FakeOptions
 
     def __init__(self) -> None:
@@ -132,13 +132,13 @@ def test_external_types_are_off_by_default_and_options_are_validated():
 def test_sync_appends_new_units_and_ignores_recuts():
     svc, clock, queue, fake = _env()
     msgs = [_msg("a", "user", 0, "周五发布新版本"), _msg("b", "participant", 1, "好", sender={"id": "s1", "person_id": "p_3"})]
-    _write(svc, ASSIST, _item("chat.im", "c1", msgs, thread="dm"))
+    _write(svc, ASSIST, _item("agent.session", "c1", msgs, thread="dm"))
     _run(clock, queue)
     assert [k for _, k, _ in fake.writes] == [ADDED, ADDED]
     [ns] = fake.store
     assert all("p_3" not in t and "{{" not in t for t in _texts(fake))     # 说话人换成名字交给外部框架
     # 同一个聊天窗口晚到的后半段：旧段作废、重切成一段；旧的两条只是重切，不再写
-    _write(svc, ASSIST, _item("chat.im", "c2", [_msg("c", "user", 3, "我来写发布说明")], thread="dm"))
+    _write(svc, ASSIST, _item("agent.session", "c2", [_msg("c", "user", 3, "我来写发布说明")], thread="dm"))
     _run(clock, queue)
     assert [k for _, k, _ in fake.writes] == [ADDED, ADDED, ADDED] and len(fake.store[ns]) == 3
     [seg] = [x for x in svc.ctx.pipeline.segments.on_day("demo", "u_alice", START.date()) if not x.superseded]
@@ -151,9 +151,9 @@ def test_sync_appends_new_units_and_ignores_recuts():
 
 def test_overwrite_is_a_rewrite_with_the_old_text():
     svc, clock, queue, fake = _env()
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我喜欢吃香菜")]))
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "我喜欢吃香菜")]))
     _run(clock, queue)
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我不喜欢吃香菜")]))   # 同一个 external_id：覆盖
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "我不喜欢吃香菜")]))   # 同一个 external_id：覆盖
     _run(clock, queue)
     assert [k for _, k, _ in fake.writes] == [ADDED, REWRITTEN]
     assert any(t.startswith("更正：原来记的“我喜欢吃香菜”") and "我不喜欢吃香菜" in t for t in _texts(fake))
@@ -162,8 +162,8 @@ def test_overwrite_is_a_rewrite_with_the_old_text():
 @pytest.mark.parametrize("supports_delete", [True, False])
 def test_tightened_visibility_really_removes_from_the_old_namespace(supports_delete):
     svc, clock, queue, fake = _env(supports_delete=supports_delete)
-    [r] = _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "密码是 1234")]))
-    _write(svc, ASSIST, _item("chat.im", "c2", [_msg("a", "user", 0, "明天开会")], thread="other"))
+    [r] = _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "密码是 1234")]))
+    _write(svc, ASSIST, _item("agent.session", "c2", [_msg("a", "user", 0, "明天开会")], thread="other"))
     _run(clock, queue)
     before = {ns: dict(v) for ns, v in fake.store.items()}
     assert len(before) == 1 and len(next(iter(before.values()))) == 2
@@ -185,7 +185,7 @@ def _query(svc, caller, q):
 
 def test_reading_only_searches_readable_namespaces_and_traces_to_segments():
     svc, clock, queue, fake = _env()
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "周五 发布 新版本")]))
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "周五 发布 新版本")]))
     _run(clock, queue)
     pkg = _query(svc, ASSIST, "发布")
     [sec] = [s for s in pkg["sections"] if s["memory_type"] == "fake_ext"]
@@ -201,7 +201,7 @@ def test_reading_only_searches_readable_namespaces_and_traces_to_segments():
 def test_user_deletion_drops_the_namespaces():
     from kristal.api.platform.admin import UserDeleteRequest
     svc, clock, queue, fake = _env()
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "周五发布")]))
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "周五发布")]))
     _run(clock, queue)
     assert fake.store
     svc.admin.delete_user(UserDeleteRequest(account_domain="demo", user_id="u_alice"))
@@ -211,7 +211,7 @@ def test_user_deletion_drops_the_namespaces():
 def test_app_level_routing_keeps_data_out_of_the_external_type():
     svc, clock, queue, fake = _env()
     svc.config.put_profile(ASSIST, AppProfile(memory_types=["life_timeline"]))
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "周五发布")]))
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "周五发布")]))
     _run(clock, queue)
     assert fake.writes == []
 
@@ -253,11 +253,11 @@ def test_batched_writes_are_rewritten_together_after_a_delete():
     """按段批量写、改写时先删旧版：同一批里没变的单元跟着被删，基类把它们和新版一起补写回来。"""
     svc, clock, queue, fake = _env(ReplacingFake, batch=True)
     msgs = [_msg("a", "user", 0, "我喜欢吃香菜"), _msg("b", "user", 1, "我住在杭州")]
-    _write(svc, ASSIST, _item("chat.im", "c1", msgs))
+    _write(svc, ASSIST, _item("agent.session", "c1", msgs))
     _run(clock, queue)
     [ns] = fake.store
     assert len(fake.store[ns]) == 1                                       # 一批一条
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我不喜欢吃香菜"), msgs[1]]))
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "我不喜欢吃香菜"), msgs[1]]))
     _run(clock, queue)
     texts = _texts(fake)
     assert len(texts) == 1 and "我不喜欢吃香菜" in texts[0] and "我住在杭州" in texts[0]   # 旧版删了，同批的补写了
@@ -301,13 +301,13 @@ def test_hit_level_reranking_across_multiple_frameworks_and_segment_convergence(
                   "types": {"fake_ext": {"limit": 2}, "fake_ext_2": {"limit": 1}}}}}))
 
     # 两条不同会话产生两个独立的段：s_trip（含答案）和 s_noise（含干扰词“出差”）
-    _write(svc, ASSIST, _item("chat.im", "trip", [
+    _write(svc, ASSIST, _item("agent.session", "trip", [
         _msg("m1", "user", 0, "出差 顺便 逛逛"),
         _msg("m2", "user", 1, "出差 住 西湖 旁边"),
         _msg("m3", "user", 2, "出差 坐 高铁 过去"),
         _msg("m4", "user", 1, "出差 住 西湖 旁边"),  # 同一事实重复抽取：精排后应按文本去重
     ], thread="t_trip"))
-    _write(svc, ASSIST, _item("chat.im", "noise", [
+    _write(svc, ASSIST, _item("agent.session", "noise", [
         _msg("n1", "user", 5, "出差 出差 报销 流程 很慢"),  # 词频高（原始检索分更高），但精排分低
     ], thread="t_noise"))
     _run(clock, queue)
@@ -335,11 +335,11 @@ def test_limit_truncates_hits_across_namespaces_without_reranker():
     svc.ctx.retrieval.reranker = None
     svc.config.put_profile(ASSIST, AppProfile.model_validate({"context_recipes": {
         "top2": {"memory_types": ["fake_ext"], "types": {"fake_ext": {"limit": 2}}}}}))
-    [r] = _write(svc, ASSIST, _item("chat.im", "c1", [
+    [r] = _write(svc, ASSIST, _item("agent.session", "c1", [
         _msg("a", "user", 0, "项目 进度 正常"),
         _msg("b", "user", 1, "项目 风险 已解除"),
     ], thread="t1"))
-    _write(svc, ASSIST, _item("chat.im", "c2", [
+    _write(svc, ASSIST, _item("agent.session", "c2", [
         _msg("c", "user", 2, "项目 项目 里程碑 提前完成"),
     ], thread="t2"))
     _run(clock, queue)
@@ -373,7 +373,7 @@ def test_multi_speaker_transcript_never_leaks_codes_or_bare_colons():
         _msg("u3", "participant", 2, "压测报告今晚发", sender={"id": "s_shell", "person_id": p_shell}),
         _msg("u4", "participant", 3, "收到", sender={"id": "s_anon"}),
     ]
-    _write(svc, ASSIST, _item("transcript.meeting", "mtg1", msgs, thread="room1"))
+    _write(svc, ASSIST, _item("transcript.ambient", "mtg1", msgs, thread="room1"))
     _run(clock, queue)
     texts = _texts(fake)
     assert len(texts) == 4
@@ -498,7 +498,7 @@ def test_cross_channel_global_competition_bilingual_dedup_and_guardrail():
     svc.config.put_profile(ASSIST, AppProfile.model_validate({"context_recipes": {
         "global_top": {"memory_types": ["fake_ext", "fake_ext_2"], "dedup": True, "max_hits": 2,
                        "types": {"fake_ext": {"limit": 10}, "fake_ext_2": {"limit": 10}}}}}))
-    _write(svc, ASSIST, _item("chat.im", "g1", [
+    _write(svc, ASSIST, _item("agent.session", "g1", [
         _msg("1", "user", 0, "周三 预算 4500 确定"),
         _msg("2", "user", 1, "周三 地点 东京 确定"),
         _msg("3", "user", 2, "周三 嘉宾 名单 确定"),

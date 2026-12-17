@@ -60,6 +60,10 @@ class ItemRepo(Protocol):
                    external_ids: Sequence[str] = ()) -> list[ItemRecord]:
         """按用户和可下推条件读取轻量原文元信息（不含大体积 payload），供条件检索、跨时区时间排序和分页使用。"""
     def referencing_blob(self, account_domain: str, user_id: str, blob_id: str) -> list[ItemRecord]: ...
+    def link_blobs(self, account_domain: str, user_id: str, item_id: str, blob_ids: Sequence[str]) -> None:
+        """把观察层从该原文派生出的子文件（如 PDF 提取插图、视频关键帧）关联回母 Item，自动继承读取权限与删除回收。"""
+    def blobs_of_item(self, account_domain: str, user_id: str, item_id: str) -> list[str]:
+        """返回该原文关联的全部 blob_id（含 payload 直接引用与观察层派生的子文件）。"""
     def catalog(self, account_domain: str, user_id: str) -> list[CatalogRow]: ...
     def delete_user(self, account_domain: str, user_id: str) -> list[str]: ...
 

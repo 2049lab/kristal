@@ -112,7 +112,7 @@ def test_tickets_approve_read_and_permissions(c):
     assert c.get(f"/v1/tickets/{tk}/items", headers=REC).status_code in (403, 404, 410)        # 别的 app 看不到这张票据
 
     c.post("/admin/v1/apps", headers=ADMIN, json={"app_id": "partner", "name": "P", "owner": "o",
-                                                   "account_domain": "demo", "read_scopes": ["media/recording.*"]})
+                                                   "account_domain": "demo", "read_scopes": ["media/*"]})
     keys = c.get("/admin/v1/apps/partner", headers=ADMIN).json()["keys"]
     P = {"X-App-Key": keys[0]["ak"], "X-User-Id": "u_alice"}
     w = c.get("/v1/items/itm_101", headers=P).json()
@@ -120,7 +120,7 @@ def test_tickets_approve_read_and_permissions(c):
     res = c.post("/v1/tickets:approve", headers=P, json={"level": "app", "grants": [{"ticket": tk2, "all": True}]})
     assert res.json()["results"][0]["error"]["error"] == "forbidden"                          # 第三方不能批准别人的
     perm = c.put("/v1/permissions", headers=REC, json={"owner_app_id": "recorder", "grantee_app_id": "partner",
-                                                       "target": {"scope": "media/recording.meeting"},
+                                                       "target": {"scope": "media/audio"},
                                                        "level": "app"}).json()
     assert perm["permission_id"]
     assert perm["permission_id"] in {p["permission_id"] for p in c.get("/v1/permissions", headers=REC).json()["permissions"]}

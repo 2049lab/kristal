@@ -31,11 +31,14 @@ from .common import (GapDurationSegmentation, ItemThread, LlmUnderstander, Messa
 
 
 def _blocks(content: list[dict]) -> tuple[dict, ...]:
-    """消息里保留的内容块：非空的文字，加上图片、音频、视频、文件块（原样，随段的附件交给下游）；json 块不进入观察层。"""
+    """消息里保留的内容块：非空的文字（保留 format），加上图片、音频、视频、文件块（含 description / time_ms）；json 块不进入观察层。"""
     out = []
     for b in content:
         if b.get("type") == "text" and (b.get("text") or "").strip():
-            out.append({"type": "text", "text": b["text"].strip()})
+            tb = {"type": "text", "text": b["text"].strip()}
+            if b.get("format"):
+                tb["format"] = b["format"]
+            out.append(tb)
         elif b.get("type") in FILE_BLOCKS:
             out.append(dict(b))
     return tuple(out)
@@ -58,7 +61,7 @@ class MessageUnits(UnitExtractor):
         arrived = timeutil.parse(item.updated_at)
         out: list[Unit] = []
         table = {str(pt["id"]): pt for pt in item.payload.get("participants") or [] if isinstance(pt, dict) and pt.get("id")}
-        for m in item.payload.get("messages") or []:
+        for i, m in enumerate(item.payload.get("messages") or []):
             blocks = _blocks(m.get("content") or [])
             if not blocks or not m.get("at"):
                 continue
@@ -78,14 +81,14 @@ class MessageUnits(UnitExtractor):
                             blocks, PermissionGroup.of(item, m.get("visibility")), own, arrived, speaker=speaker,
                             speaker_name=None if user else name,
                             role="user" if user else "assistant" if assistant else "participant",
-                            content_rev=rev))
+                            content_rev=rev, seq=i))
         return out
 
 
 def transcript_profile(generator: Generator, segmentation: GapDurationSegmentation | None = None) -> ObservationProfile:
-    """转写线的清洗规则包：除了展开方式，其余和语音线相同（同一套切段初值）。"""
+    """环境转写线的清洗规则包：除了展开方式，其余和语音线相同（同一套切段初值）。"""
     return ObservationProfile(
-        name="transcript", selector="conversation/transcript.*", threads=ItemThread(), units=MessageUnits(),
+        name="transcript", selector="conversation/transcript.ambient", threads=ItemThread(), units=MessageUnits(),
         segmentation=segmentation or GapDurationSegmentation(), renderer=TimelineRenderer(merge_speaker=True),
         understander=LlmUnderstander(generator, "observation.understand.transcript"),
         builder=TieredSummaryBuilder())

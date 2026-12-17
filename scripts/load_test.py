@@ -271,7 +271,7 @@ def pipeline(args) -> int:
     base = datetime(2026, 11, 11, 13, 0, tzinfo=timezone.utc)
 
     def hot_file(i: int) -> None:
-        spec = {"external_id": f"hot-{i}", "thread_id": "hot-thread", "subtype": "recording.meeting",
+        spec = {"external_id": f"hot-{i}", "thread_id": "hot-thread", "subtype": "audio",
                 "occurred_at": (base + timedelta(seconds=40 * i)).astimezone(BEIJING).isoformat(),
                 "lines": [["p_3", 0, f"第 {i} 段，接着上一段继续说。"], ["me", 20000, "嗯，我在听。"]]}
         timed(write_lat, lambda: svc.items.write_batch(rec(hot_user), ItemsBatchRequest(
@@ -578,7 +578,7 @@ def persons(args) -> int:
             st = state[u]
             at = datetime(2026, 11, 9 + day, 2, 0, tzinfo=timezone.utc).astimezone(BEIJING).isoformat()
             who = ["s1", "s2", "s3", "me"]
-            return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+            return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
                     "external_id": ext, "thread_id": f"t-{ext}", "occurred_at": at, "payload": {
                         "media_type": "audio", "ref": {"blob_id": st["blob"]},
                         "participants": [{"id": "s1", "person_id": st["ids"]["张三"], "name": "张三"},

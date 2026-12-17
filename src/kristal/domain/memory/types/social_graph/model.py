@@ -140,7 +140,7 @@ class SocialSemanticRoute(RecallRoute):
 class SocialGraphModel(MemoryModel):
     narration = "third"
     memory_type = MemoryType.SOCIAL_GRAPH
-    sources = ("conversation/*", "media/recording.*")
+    sources = ("conversation/*", "media/audio")
     params_model = SocialGraphParams
     default_limit = 15
     debounce_seconds = 1800
@@ -193,7 +193,7 @@ class SocialGraphModel(MemoryModel):
             if budget <= 0:
                 break
         ordered_segs = sorted((segs_all[sid] for sid in dict.fromkeys(c.segment_id for c in valid_clues)),
-                              key=lambda s: (s.start_at, s.segment_id))
+                              key=lambda s: (s.start_at, s.seq, s.segment_id))
         primary = [InputSegment.of(f"s{i}", s, reader.material(s), s.text if s.segment_id in raw_keep else "")
                    for i, s in enumerate(ordered_segs, 1)]
         peers = reader.peer_relations(key, pid)

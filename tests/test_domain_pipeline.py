@@ -27,17 +27,18 @@ from kristal.infrastructure.llm.mock import MockGenerator
 
 UTC = timezone.utc
 T0 = datetime(2026, 11, 10, 2, 0, tzinfo=UTC)  # 北京时间 10:00
-G = PermissionGroup("glasses", "media", "recording.meeting", "app")
+G = PermissionGroup("glasses", "media", "audio", "app")
 REC = App("glasses", "眼镜", "o", "d", [], "first_party")
 AGENT = App("agent", "助理", "o", "d", ["media/*"], "first_party")
-THIRD = App("partner", "合作方", "o", "d", ["media/recording.*"], "third_party")
+THIRD = App("partner", "合作方", "o", "d", ["media/audio"], "third_party")
 
 
 def unit(sec: float, dur: float = 4, speaker="p_3", item="itm_1", text="说话", arrived=T0, group=G):
     at = T0 + timedelta(seconds=sec)
-    return Unit(item, 1, {"time_ms": [int(sec * 1000), int((sec + dur) * 1000)]}, at, at + timedelta(seconds=dur),
-                ({"type": "text", "text": text},), group, "+08:00", arrived, speaker=speaker, role="participant",
-                file={"type": "audio", "ref": {"blob_id": "b1"}})
+    span = [int(sec * 1000), int((sec + dur) * 1000)]
+    return Unit(item, 1, {"time_ms": span}, at, at + timedelta(seconds=dur),
+                ({"type": "audio", "ref": {"blob_id": "b1"}, "time_ms": list(span), "description": text},),
+                group, "+08:00", arrived, speaker=speaker, role="participant")
 
 
 def audio_item(**payload):
@@ -50,7 +51,7 @@ def audio_item(**payload):
                 {"time_ms": [10000, 12000], "sender": {"id": "s3"}, "text": "  "},
                 {"time_ms": [13000, 15000], "sender": {"id": "s3"}, "text": "数据我来准备。"}]}}
     base.update(payload)
-    return ItemRecord("itm_1", "d", "u1", "glasses", "media", "recording.meeting", "rec-1", "1.0", "1", base, "app",
+    return ItemRecord("itm_1", "d", "u1", "glasses", "media", "audio", "rec-1", "1.0", "1", base, "app",
                       "declared", "2026-11-10T02:00:00Z", "2026-11-10T02:30:00Z", "2026-11-10T02:00:00Z")
 
 
@@ -149,28 +150,29 @@ def test_audio_units_identity_and_time():
     assert units[0].speaker_name == "张总" and units[1].speaker_name is None and units[2].speaker_name is None
     assert units[0].at == T0 and units[0].end == T0 + timedelta(seconds=4)
     assert units[0].group == G and units[0].utc_offset == "+00:00"
-    assert units[0].file == {"type": "audio", "ref": {"blob_id": "b1"}}
+    assert units[0].content[0] == {"type": "audio", "ref": {"blob_id": "b1"}, "time_ms": [0, 4000],
+                                   "description": "这周把检索方案定下来。"}
     assert AudioUnits().extract(audio_item(transcript=None)) == []  # 没有转写 → 不进入观察层
     whole = AudioUnits().extract(audio_item(transcript={"segments": [{"text": "一整段", "sender": {"id": "s1"}}]}))
-    assert len(whole) == 1 and whole[0].locator == {"segment": 0} and whole[0].end_at is None
+    assert len(whole) == 1 and whole[0].locator == {} and whole[0].end_at is None and whole[0].ref.seq == 0
 
 
 def test_profile_selection_by_selector_and_payload():
     gen = MockGenerator()
-    reg = ProfileRegistry([audio_profile(gen)])
-    assert reg.select(audio_item()).name == "audio"
+    broad = ProfileRegistry([audio_profile(gen)])
+    assert broad.select(audio_item()).name == "audio"
     photo = audio_item(media_type="image")
-    assert reg.select(photo) is None  # 图片还没有清洗规则 → skipped
-    conv = ItemRecord("i", "d", "u", "a", "conversation", "chat.im", "c", "1.0", "1", {"messages": []}, "app",
+    assert broad.select(photo) is None  # 图片还没有清洗规则 → skipped
+    conv = ItemRecord("i", "d", "u", "a", "conversation", "agent.session", "c", "1.0", "1", {"messages": []}, "app",
                       "declared", "t", "t", "t")
-    assert reg.select(conv) is None
+    assert broad.select(conv) is None
     from dataclasses import replace
-    meeting = replace(audio_profile(gen), name="audio-meeting", selector="media/recording.meeting",
-                      segmentation=GapDurationSegmentation(gap=60))
-    reg.register(meeting)
-    assert reg.select(audio_item()).name == "audio-meeting"  # 更具体的选择器优先
+    wildcard_media = replace(audio_profile(gen), name="media-any", selector="media/*",
+                             segmentation=GapDurationSegmentation(gap=60))
+    broad.register(wildcard_media)
+    assert broad.select(audio_item()).name == "audio"  # 精确选择器 media/audio 比前缀 media/* 更优先
     with pytest.raises(ValueError):
-        reg.register(meeting)
+        broad.register(wildcard_media)
 
 
 # ---------------- 切段 ----------------
@@ -213,9 +215,9 @@ def test_segmentation_affected_neighbours():
 
 def segment(sid, start, end, superseded=False, title="周会", summary="定方案", vis="app", text="t", persons=(),
             offset="+08:00"):
-    g = PermissionGroup("glasses", "media", "recording.meeting", vis)
-    return Segment(sid, sid, "d", "u1", "obs", "glasses", "media", "recording.meeting", start, end, offset, [],
-                   text, {}, title, summary, [], [], [{"item_id": "itm_1", "item_version": 1}], list(persons),
+    g = PermissionGroup("glasses", "media", "audio", vis)
+    return Segment(sid, sid, "d", "u1", "obs", "glasses", "media", "audio", start, end, offset, [],
+                   text, title, summary, [], [{"item_id": "itm_1", "item_version": 1}], list(persons),
                    "lbl", Label.of([g]), [], superseded=superseded)
 
 
@@ -226,9 +228,11 @@ def test_timeline_renderer_merges_and_references():
              unit(20, item="itm_2", speaker="说话人3", text="我来。")]
     r = TimelineRenderer().render(SegmentDraft(tuple(units)))
     assert len(r.entries) == 3 and r.entries[0]["source"]["locator"] == {"time_ms": [0, 8000]}
+    assert r.entries[0]["content"] == [{"type": "audio", "ref": {"blob_id": "b1"}, "time_ms": [0, 8000],
+                                        "description": "这周定方案。"}]
     assert r.text.splitlines() == ["[10:00:00] {{p_3}}：这周定方案。", "[10:00:10] {{me}}：好。", "[10:00:20] 说话人3：我来。"]
     assert r.persons == ["p_3", "me"]
-    assert [a["range_ms"] for a in r.attachments] == [[0, 14000], [20000, 24000]]
+    assert [s["locator"]["time_ms"] for s in r.sources] == [[0, 14000], [20000, 24000]]
     assert [s["item_id"] for s in r.sources] == ["itm_1", "itm_2"]
     assert r.label.keys == [G.key] and r.utc_offset == "+08:00"
     flat = TimelineRenderer(merge_speaker=False).render(SegmentDraft(tuple(units[:2])))
@@ -280,7 +284,7 @@ def test_person_codec_long_short_round_trip():
 
 # ---------------- 配料表 ----------------
 
-def perm(level, grantee="agent", scope="media/recording.meeting", item_ids=None, session_id=None, pid="p"):
+def perm(level, grantee="agent", scope="media/audio", item_ids=None, session_id=None, pid="p"):
     return PermissionRecord(pid, "d", "u1", "glasses", grantee, level, "settings", "t", scope, item_ids, session_id)
 
 
@@ -386,7 +390,7 @@ def test_life_timeline_ready_waits_only_for_threads_on_that_day():
             return sum(1 for o in self.obs if o.is_open_on(day) and (consumes is None or consumes(o.kind, o.subtype)))
 
     from kristal.domain.observation.model import Observation, UnitRef
-    rec = Observation("o", "d", "u", "glasses", "media", "recording.meeting", "t", "audio",
+    rec = Observation("o", "d", "u", "glasses", "media", "audio", "t", "audio",
                       pending=[UnitRef("i", 1, "{}")], tail_days=["2026-11-11"])
     m, key = LifeTimelineModel(), UserKey("d", "u1")
     r = Reader([rec])
@@ -471,14 +475,14 @@ def test_life_timeline_day_lays_out_parallel_lines():
 
     phone = [on("a1", "obs_phone", T0, 15), on("a2", "obs_phone", T0 + timedelta(minutes=15), 15)]
     laptop = [on("b1", "obs_laptop", T0 + timedelta(minutes=20), 15)]
-    run = [on("r1", "obs_watch", T0 - timedelta(hours=2), 40, "event", "health.workout")]
+    run = [on("r1", "obs_watch", T0 - timedelta(hours=2), 40, "document", "note")]
     m, key = LifeTimelineModel(), UserKey("d", "u1")
     m.sources = ("*/*",)   # 这里测的是多条素材线的排布；线上人生叙事目前只读录音场景
     inp = m.gather(key, "day:2026-11-10", FakeReader([*phone, *laptop, *run]))
     assert set(inp.lines) == {"obs_phone", "obs_laptop", "obs_watch"}
     m.generate(inp, Gen())
     text = seen[STYLE_DAY.stage]
-    assert "L1 运动记录（event/health.workout）" in text and "L2 环境录音" in text and "L3 环境录音" in text
+    assert "L1 笔记（document/note）" in text and "L2 环境录音转写" in text and "L3 环境录音转写" in text
     assert "怎么读：记下的不一定是对他说的" in text
     assert "[c1 · L1]" in text and "[c2 · L2] 10:00–10:15\n" in text      # a1 和电脑那条不重叠
     assert "[c3 · L2] 10:15–10:30（同时：c4）" in text and "[c4 · L3] 10:20–10:35（同时：c3）" in text
@@ -560,7 +564,7 @@ def test_understander_decodes_topics_and_stores_extra():
                                "topics": [{"what": "{{P1}}要换工作", "mode": "谈到", "whose": "others", "span": "几句",
                                            "domains": ["工作变动"], "quote": "{{P1}}说的"}]}, payload)
 
-    seg = RenderedSegment([], "[09:00:00] {{p_9}}：我要换工作", {}, [], [], ["p_9"], {}, T0, T0, "+08:00", Label.of([]))
+    seg = RenderedSegment([], "[09:00:00] {{p_9}}：我要换工作", [], ["p_9"], {}, T0, T0, "+08:00", Label.of([]))
     und = LlmUnderstander(Gen(), "observation.understand.audio").understand(seg, UnderstandContext("m", "", {}, "-"))
     assert und.title == "{{p_9}}来了" and und.scene == "和{{p_9}}吃饭"
     assert und.topics[0]["what"] == "{{p_9}}要换工作" and und.topics[0]["domains"] == ["job"] and und.topics[0]["quote"] == "{{p_9}}说的"

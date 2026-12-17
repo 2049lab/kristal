@@ -59,18 +59,18 @@ def env(request):
 
 
 def observation(d, u, tid="t1", **kw):
-    return Observation(Observation.id_of(d, u, "glasses", tid), d, u, "glasses", "media", "recording.meeting", tid,
+    return Observation(Observation.id_of(d, u, "glasses", tid), d, u, "glasses", "media", "audio", tid,
                        "audio", **kw)
 
 
-def segment(o: Observation, local: str, minutes: int = 10) -> Segment:
+def segment(o: Observation, local: str, minutes: int = 10, seq: int = 0) -> Segment:
     """local：用户当地的开始时间（带当地偏移）。"""
     start = timeutil.parse(local)
     key = secrets.token_hex(20)
     return Segment(Segment.segment_id_of(key), key, o.account_domain, o.user_id, o.observation_id, o.owner_app_id,
-                   o.kind, o.subtype, start, start + timedelta(minutes=minutes), timeutil.offset_of(local), [], "t", {},
-                   local, "", [], [], [{"item_id": "itm_x", "item_version": 1}], [], "lbl", Label.of([G]), [],
-                   created_at=timeutil.iso(start))
+                   o.kind, o.subtype, start, start + timedelta(minutes=minutes), timeutil.offset_of(local), [], "t",
+                   local, "", [], [{"item_id": "itm_x", "item_version": 1}], [], "lbl", Label.of([G]), [],
+                   created_at=timeutil.iso(start), seq=seq)
 
 
 def commit(obs_repo, seg_repo, o, segs):

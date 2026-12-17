@@ -23,6 +23,7 @@ from kristal.domain.models import BlobRecord, ItemRecord, Stage, StageStatus
 class MemoryItemRepo:
     def __init__(self) -> None:
         self._items: dict[str, ItemRecord] = {}
+        self._derived_blobs: dict[str, set[str]] = defaultdict(set)
         self._lock = threading.RLock()
 
     def _mine(self, domain: str, user: str):
@@ -79,6 +80,7 @@ class MemoryItemRepo:
             i = self._items.get(item_id)
             if i and (i.account_domain, i.user_id) == (domain, user):
                 del self._items[item_id]
+                self._derived_blobs.pop(item_id, None)
 
     def of_user(self, domain: str, user: str, owner_app_id: str | None = None) -> list[ItemRecord]:
         with self._lock:
@@ -103,7 +105,21 @@ class MemoryItemRepo:
 
     def referencing_blob(self, domain: str, user: str, blob_id: str) -> list[ItemRecord]:
         with self._lock:
-            return [copy.deepcopy(i) for i in self._mine(domain, user) if blob_id in blob_refs(i.payload)]
+            return [copy.deepcopy(i) for i in self._mine(domain, user)
+                    if blob_id in blob_refs(i.payload) or blob_id in self._derived_blobs.get(i.item_id, ())]
+
+    def link_blobs(self, domain: str, user: str, item_id: str, blob_ids: Sequence[str]) -> None:
+        with self._lock:
+            i = self._items.get(item_id)
+            if i is not None and (i.account_domain, i.user_id) == (domain, user):
+                self._derived_blobs[item_id].update(b for b in blob_ids if b)
+
+    def blobs_of_item(self, domain: str, user: str, item_id: str) -> list[str]:
+        with self._lock:
+            i = self._items.get(item_id)
+            if i is None or (i.account_domain, i.user_id) != (domain, user):
+                return []
+            return list(dict.fromkeys([*blob_refs(i.payload), *sorted(self._derived_blobs.get(item_id, ()))]))
 
     def catalog(self, domain: str, user: str) -> list[CatalogRow]:
         with self._lock:
@@ -119,6 +135,7 @@ class MemoryItemRepo:
             ids = [i.item_id for i in self._mine(domain, user)]
             for iid in ids:
                 del self._items[iid]
+                self._derived_blobs.pop(iid, None)
             return ids
 
     def set_segmenting(self, rec: ItemRecord, status: StageStatus, observation_id: str | None = None) -> bool:

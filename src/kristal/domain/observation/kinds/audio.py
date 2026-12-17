@@ -35,7 +35,8 @@ class AudioUnits(UnitExtractor):
         group = PermissionGroup.of(item)
         offset = timeutil.offset_of(item.occurred_at)
         arrived = timeutil.parse(item.updated_at)
-        file = {"type": "audio", "ref": p["ref"]} if isinstance(p.get("ref"), dict) else None
+        ref = dict(p["ref"]) if isinstance(p.get("ref"), dict) else None
+        mime = p.get("mime_type") if isinstance(p.get("mime_type"), str) and p.get("mime_type") else None
         out: list[Unit] = []
         whole = not any(s.get("time_ms") for s in segments)
         for i, seg in enumerate(segments):
@@ -50,21 +51,31 @@ class AudioUnits(UnitExtractor):
             speaker = ME if role == "user" else (pid or OTHERS)
             tm = seg.get("time_ms")
             if whole or not tm:
-                at, end, locator = base, None, {"segment": i}
+                at, end, locator, span = base, None, {}, None
             else:
-                at, end = base + timedelta(milliseconds=tm[0]), base + timedelta(milliseconds=tm[1])
-                locator = {"time_ms": [int(tm[0]), int(tm[1])]}
-            out.append(Unit(item.item_id, item.version, locator, at, end, ({"type": "text", "text": text},), group,
+                span = [int(tm[0]), int(tm[1])]
+                at, end = base + timedelta(milliseconds=span[0]), base + timedelta(milliseconds=span[1])
+                locator = {"time_ms": span}
+            if ref is not None:
+                block: dict = {"type": "audio", "ref": ref}
+                if mime:
+                    block["mime_type"] = mime
+                if span is not None:
+                    block["time_ms"] = list(span)
+                block["description"] = text
+            else:
+                block = {"type": "text", "text": text}
+            out.append(Unit(item.item_id, item.version, locator, at, end, (block,), group,
                             offset, arrived, speaker=speaker, speaker_name=name if speaker != ME else None,
-                            role="user" if role == "user" else "participant", file=file))
+                            role="user" if role == "user" else "participant", seq=i))
         return out
 
 
 def audio_profile(generator: Generator, segmentation: GapDurationSegmentation | None = None) -> ObservationProfile:
     """语音线的清洗规则包。segmentation 可按部署配置调整 GAP / MAX / SILENCE（【初值】）。
-    只消费 media/recording.* 录音线（通用 media/audio 仅保存在 Item 层）；不配段内认人（identities）。"""
+    消费标准 media/audio（当前阶段支持自带 transcript 的音频产出带 time_ms 的自包含音频块；不配段内认人）。"""
     return ObservationProfile(
-        name="audio", selector="media/recording.*", threads=ItemThread(), units=AudioUnits(),
+        name="audio", selector="media/audio", threads=ItemThread(), units=AudioUnits(),
         segmentation=segmentation or GapDurationSegmentation(), renderer=TimelineRenderer(merge_speaker=True),
         understander=LlmUnderstander(generator, "observation.understand.audio"), builder=TieredSummaryBuilder(),
         accepts=is_audio)

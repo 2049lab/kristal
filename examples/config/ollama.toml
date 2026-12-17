@@ -18,3 +18,6 @@ base_url = "http://localhost:11434/v1"
 api_key_env = "OLLAMA_API_KEY"
 model = "nomic-embed-text"
 dimensions = 768
+
+[jev]
+provider = "mock"

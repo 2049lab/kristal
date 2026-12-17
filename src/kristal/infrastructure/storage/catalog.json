@@ -1,113 +1,6 @@
 {
   "types": [
     {
-      "kind": "event",
-      "subtype": "health.heart_rate",
-      "version": "1",
-      "schema": {
-        "type": "object",
-        "required": [
-          "value",
-          "unit"
-        ],
-        "properties": {
-          "value": {
-            "type": "number"
-          },
-          "unit": {
-            "enum": [
-              "bpm"
-            ]
-          }
-        }
-      },
-      "context": {
-        "description": "一次心率测量"
-      }
-    },
-    {
-      "kind": "event",
-      "subtype": "health.blood_pressure",
-      "version": "1",
-      "schema": {
-        "type": "object",
-        "required": [
-          "attributes"
-        ],
-        "properties": {
-          "attributes": {
-            "type": "object"
-          }
-        }
-      },
-      "context": {
-        "description": "一次血压测量"
-      }
-    },
-    {
-      "kind": "event",
-      "subtype": "health.workout",
-      "version": "1",
-      "context": {
-        "description": "一次运动"
-      }
-    },
-    {
-      "kind": "event",
-      "subtype": "health.sleep",
-      "version": "1",
-      "context": {
-        "description": "一晚睡眠"
-      }
-    },
-    {
-      "kind": "event",
-      "subtype": "app.usage",
-      "version": "1",
-      "context": {
-        "description": "打开一个 app"
-      }
-    },
-    {
-      "kind": "event",
-      "subtype": "location.visit",
-      "version": "1"
-    },
-    {
-      "kind": "conversation",
-      "subtype": "agent.session",
-      "version": "1",
-      "context": {
-        "description": "和 agent 的一段会话"
-      }
-    },
-    {
-      "kind": "conversation",
-      "subtype": "chat.im",
-      "version": "1"
-    },
-    {
-      "kind": "conversation",
-      "subtype": "support.ticket",
-      "version": "1"
-    },
-    {
-      "kind": "conversation",
-      "subtype": "transcript.meeting",
-      "version": "1",
-      "context": {
-        "description": "会议的转写文本（没有录音）：每句话一条消息，带说话人和时间"
-      }
-    },
-    {
-      "kind": "conversation",
-      "subtype": "transcript.call",
-      "version": "1",
-      "context": {
-        "description": "通话的转写文本（没有录音）：每句话一条消息，带说话人和时间"
-      }
-    },
-    {
       "kind": "conversation",
       "subtype": "transcript.ambient",
       "version": "1",
@@ -116,24 +9,12 @@
       }
     },
     {
-      "kind": "document",
-      "subtype": "web.article",
-      "version": "1"
-    },
-    {
-      "kind": "document",
-      "subtype": "web.video_page",
-      "version": "1"
-    },
-    {
-      "kind": "document",
-      "subtype": "web.chat",
-      "version": "1"
-    },
-    {
-      "kind": "document",
-      "subtype": "paper",
-      "version": "1"
+      "kind": "conversation",
+      "subtype": "agent.session",
+      "version": "1",
+      "context": {
+        "description": "用户与 AI / Code Agent 的主会话问答与执行记录"
+      }
     },
     {
       "kind": "document",
@@ -148,15 +29,7 @@
       "subtype": "doc",
       "version": "1",
       "context": {
-        "description": "从本地或知识库文档（Markdown、PDF、Office 等）提取出的图文正文与附件"
-      }
-    },
-    {
-      "kind": "document",
-      "subtype": "web.clip",
-      "version": "1",
-      "context": {
-        "description": "网页剪藏片段或划线摘录"
+        "description": "从本地或知识库文档（Markdown、富文本等）提取出的图文正文与附件"
       }
     },
     {
@@ -164,7 +37,7 @@
       "subtype": "image",
       "version": "1",
       "context": {
-        "description": "通用图片（设计图、图表、扫描件、AI 生成图等）"
+        "description": "通用图片（照片、截图、设计图、图表、扫描件等）"
       }
     },
     {
@@ -172,7 +45,7 @@
       "subtype": "audio",
       "version": "1",
       "context": {
-        "description": "通用音频（语音备忘录、播客、音频片段等）"
+        "description": "通用音频（语音备忘录、会议/环境录音、播客、音频片段等）"
       }
     },
     {
@@ -180,7 +53,7 @@
       "subtype": "video",
       "version": "1",
       "context": {
-        "description": "通用视频（实拍视频、短视频、录像片段等）"
+        "description": "通用视频（实拍视频、录屏、短视频、录像片段等）"
       }
     },
     {
@@ -188,41 +61,8 @@
       "subtype": "file",
       "version": "1",
       "context": {
-        "description": "未拆解正文的独立原始文件（PDF、表格、压缩包、二进制附件等）"
+        "description": "未拆解正文的独立原始文件（PDF、表格、Office、二进制附件等）"
       }
-    },
-    {
-      "kind": "media",
-      "subtype": "recording.meeting",
-      "version": "1"
-    },
-    {
-      "kind": "media",
-      "subtype": "recording.call",
-      "version": "1"
-    },
-    {
-      "kind": "media",
-      "subtype": "recording.ambient",
-      "version": "1",
-      "context": {
-        "description": "随身设备全天候采集的环境录音：交谈、独白、通话片段、背景声，按时间切成多个文件上传，同一段连续录音用同一个 thread_id"
-      }
-    },
-    {
-      "kind": "media",
-      "subtype": "screen.screenshot",
-      "version": "1"
-    },
-    {
-      "kind": "media",
-      "subtype": "screen.video",
-      "version": "1"
-    },
-    {
-      "kind": "media",
-      "subtype": "photo",
-      "version": "1"
     }
   ],
   "origins": [

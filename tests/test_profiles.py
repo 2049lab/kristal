@@ -68,7 +68,7 @@ def recording(ext, day_offset=0, minute=0, speakers=(("s1", {"person_id": "p_3",
     ids = [s for s, _ in speakers] + ["me"]
     segs = [{"time_ms": [i * 5000, i * 5000 + 4000], "sender": {"id": ids[i % len(ids)]}, "text": t}
             for i, t in enumerate(texts)]
-    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
             "external_id": ext, "thread_id": f"t-{ext}", "occurred_at": at, "payload": {
                 "media_type": "audio", "ref": {"blob_id": "blob_101" if user == "u_alice" else "blob_201"},
                 "participants": [{"id": s, **p} for s, p in speakers] + [{"id": "me", "role": "user"}],

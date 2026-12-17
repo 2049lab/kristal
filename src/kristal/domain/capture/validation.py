@@ -22,6 +22,9 @@ def _size(obj: Any) -> int:
     return len(json.dumps(obj, ensure_ascii=False).encode())
 
 
+TEXT_FORMATS = {"plain", "markdown"}
+
+
 def _blocks(blocks: Any, path: str) -> None:
     if not isinstance(blocks, list):
         raise schema_invalid("内容块必须是数组", path)
@@ -29,10 +32,26 @@ def _blocks(blocks: Any, path: str) -> None:
         p = f"{path}[{i}]"
         if not isinstance(b, dict) or b.get("type") not in BLOCK_TYPES:
             raise schema_invalid("内容块的 type 不对", f"{p}.type")
-        if b["type"] == "text" and not isinstance(b.get("text"), str):
-            raise schema_invalid("文字块必须有 text", f"{p}.text")
-        if b["type"] == "json" and "data" not in b:
-            raise schema_invalid("结构化数据块必须有 data", f"{p}.data")
+        btype = b["type"]
+        if btype == "text":
+            if not isinstance(b.get("text"), str):
+                raise schema_invalid("文字块必须有 text", f"{p}.text")
+            if b.get("format") is not None and b["format"] not in TEXT_FORMATS:
+                raise schema_invalid("文字块的 format 取值不对", f"{p}.format")
+        elif btype == "json":
+            if "data" not in b:
+                raise schema_invalid("结构化数据块必须有 data", f"{p}.data")
+        else:
+            if b.get("description") is not None and not isinstance(b["description"], str):
+                raise schema_invalid("媒体块的 description 必须是字符串", f"{p}.description")
+            if b.get("time_ms") is not None:
+                if btype not in ("audio", "video"):
+                    raise schema_invalid("time_ms 仅支持 audio 与 video 内容块", f"{p}.time_ms")
+                tms = b["time_ms"]
+                if not (isinstance(tms, list) and len(tms) == 2
+                        and all(isinstance(x, int) and not isinstance(x, bool) for x in tms)
+                        and 0 <= tms[0] <= tms[1]):
+                    raise schema_invalid("time_ms 必须是 [start_ms, end_ms] 非负整数区间", f"{p}.time_ms")
 
 
 def _local_time(value: Any, path: str, required: bool = False) -> None:

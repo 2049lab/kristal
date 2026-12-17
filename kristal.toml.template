@@ -109,26 +109,26 @@ llm_provider = "config"
 
 [memory_types.life_timeline]
 enabled = true
-sources = ["conversation/transcript.*", "media/recording.*"]
+sources = ["conversation/transcript.ambient", "media/audio"]
 
 [memory_types.social_graph]
 enabled = true
-sources = ["conversation/*", "media/recording.*"]
+sources = ["conversation/*", "media/audio"]
 
 # 外部记忆框架插件（默认关闭；按需开启，分为本地库模式与远端 HTTP 服务模式）：
 # [memory_types.mem0]
 # enabled = true
-# sources = ["conversation/chat.*", "conversation/agent.session"]
+# sources = ["conversation/agent.session"]
 # options = { mode = "local", top_k = 20, use_kristal_models = true }
 #
 # [memory_types.hindsight]
 # enabled = true
-# sources = ["conversation/*", "media/recording.*"]
+# sources = ["conversation/*", "media/audio"]
 # options = { base_url = "http://127.0.0.1:8888", budget = "mid" }
 #
 # [memory_types.graphiti]
 # enabled = true
-# sources = ["conversation/*", "media/recording.*"]
+# sources = ["conversation/*", "media/audio"]
 # options = { provider = "falkordb", host = "127.0.0.1", port = 6379, use_kristal_models = true }
 
 
@@ -167,7 +167,6 @@ default = { model = "fast" }
 # —— 观察层：多源素材理解（T2）——
 "observation.understand.audio" = { model = "fast", max_tokens = 16000 }
 "observation.understand.transcript" = { model = "fast", max_tokens = 16000 }
-"observation.understand.chat" = { model = "fast", max_tokens = 16000 }
 "observation.understand.agent_session" = { model = "fast", max_tokens = 16000 }
 
 # —— 记忆类型一：人生叙事与人生事件（life_timeline）——
@@ -199,12 +198,21 @@ default = { model = "fast" }
 # "person.interpret.letter" = { model = "writer", max_tokens = 16000 }
 
 
-# ==================== 10. 向量化与精排 ====================
+# ==================== 10. 向量化、精排与快速结构化决策 ====================
 [embedding]
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
 model = "text-embedding-3-small"
 dimensions = 1536
+
+# 快速结构化决策模型（必需配置段：支持 OpenAI 兼容 /chat/completions 的 questions 格式；未部署独立决策服务时设 provider = "mock"）
+[jev]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "jev"
+timeout_seconds = 10
+max_retries = 2
+concurrency = 32
 
 # 可选：配置精排模型后，context:query 带问题召回的多记忆类型候选会统一按相关度精排打分
 # [rerank]

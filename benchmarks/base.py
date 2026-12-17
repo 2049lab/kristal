@@ -119,7 +119,7 @@ PRESETS = build_presets()
 def memory_types_config(preset: Preset, *, mock: bool = False) -> dict[str, dict[str, Any]]:
     """根据预设生成 Kristal 的 [memory_types] 配置；外部服务连接信息从公开环境变量读取并带本地默认值。"""
     active = set(preset.memory_types)
-    sources = ["conversation/*", "media/recording.*"]
+    sources = ["conversation/*", "media/audio"]
     cfg: dict[str, dict[str, Any]] = {
         "life_timeline": {"enabled": "life_timeline" in active, "sources": sources},
         "social_graph": {"enabled": "social_graph" in active, "sources": sources},

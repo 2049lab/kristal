@@ -9,7 +9,7 @@ import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from .models import Lane, Pool
 
@@ -143,6 +143,30 @@ class Generator(ABC):
 
     @abstractmethod
     def run(self, spec: PromptSpec, payload: dict[str, Any], *, trace: str = "-") -> dict[str, Any]: ...
+
+
+@dataclass(frozen=True)
+class QuestionSpec:
+    """快速决策模型的单个结构化判别问题（`noul` 二元是否 / `choice` 枚举归类 / `score` 分档打分）。"""
+
+    type: str
+    instructions: str
+    criteria: Mapping[str, str] | Sequence[str] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"type": self.type, "instructions": self.instructions}
+        if self.criteria is not None:
+            out["criteria"] = dict(self.criteria) if isinstance(self.criteria, Mapping) else list(self.criteria)
+        return out
+
+
+class DecisionModel(ABC):
+    """快速结构化决策模型端口（JEV）：输入待判别文本/内容块与结构化问题定义，输出各问题键对应的判别结果。"""
+
+    @abstractmethod
+    def ask(self, content: str | list[dict[str, Any]],
+            questions: Mapping[str, QuestionSpec | Mapping[str, Any]], *,
+            system: str = "", trace: str = "-") -> dict[str, Any]: ...
 
 
 # ---------------- 检索（internals/pipeline.md §8） ----------------

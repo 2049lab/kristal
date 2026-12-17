@@ -29,12 +29,16 @@ api_key_env = "OPENAI_API_KEY"
 model = "text-embedding-3-small"
 dimensions = 1536
 
+# 快速结构化决策模型（接入支持 questions 响应格式的网关时改为 base_url + api_key_env + model = "jev"）
+[jev]
+provider = "mock"
+
 # 记忆类型的路由（docs/concepts.md §6.3）：不写时内置的 life_timeline 与 social_graph 默认均启用。
 # 完整的全量基建 + 全阶段配置模板见仓库根目录 kristal.toml.template。
 # [memory_types.life_timeline]
 # enabled = true
-# sources = ["conversation/transcript.*", "media/recording.*"]
+# sources = ["conversation/transcript.ambient", "media/audio"]
 #
 # [memory_types.social_graph]
 # enabled = true
-# sources = ["conversation/*", "media/recording.*"]
+# sources = ["conversation/*", "media/audio"]

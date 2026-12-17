@@ -84,7 +84,7 @@ class KristalSide:
             msgs = [{"id": t.get("dia_id") or f"{key}-{i}", "role": "user" if t["speaker"] == a else "participant",
                      "content": text_of(t), "at": (when + timedelta(seconds=10 * i)).isoformat(),
                      **({} if t["speaker"] == a else {"name": b, "person_id": pid})} for i, t in enumerate(turns)]
-            self.k.add(msgs, user_id=user, subtype="chat.im", external_id=f"{idx}-{key}", thread_id=f"{idx}-{key}")
+            self.k.add(msgs, user_id=user, subtype="transcript.ambient", external_id=f"{idx}-{key}", thread_id=f"{idx}-{key}")
         assert self.k.flush(3600), "Kristal 后台在一小时内没做完"
 
     def search(self, idx: int, question: str) -> list[dict[str, Any]]:

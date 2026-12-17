@@ -10,7 +10,7 @@
         "language": "zh-CN"
       },
       "types": {
-        "media/recording.meeting": {
+        "media/audio": {
           "default_visibility": "app"
         }
       }
@@ -35,22 +35,10 @@
         "language": "zh-CN"
       },
       "types": {
-        "media/recording.ambient": {
-          "default_visibility": "app"
-        },
-        "media/recording.meeting": {
-          "default_visibility": "app"
-        },
-        "media/recording.call": {
+        "media/audio": {
           "default_visibility": "app"
         },
         "conversation/transcript.ambient": {
-          "default_visibility": "app"
-        },
-        "conversation/transcript.meeting": {
-          "default_visibility": "app"
-        },
-        "conversation/transcript.call": {
           "default_visibility": "app"
         }
       }

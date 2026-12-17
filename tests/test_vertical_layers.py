@@ -54,11 +54,20 @@ def test_public_discovery_endpoints_ignore_missing_or_invalid_auth(tmp_path):
         log_dir=tmp_path / "logs",
     ))
     with TestClient(app) as c:
-        # 1. 完全不带任何认证头
-        r_types = c.get("/v1/types", params={"kind": "event", "subtype": "health.*"})
+        # 1. 完全不带任何认证头：公开标准类型目录严格收敛为第一期 8 种类型
+        r_types = c.get("/v1/types")
         assert r_types.status_code == 200
-        subtypes = {t["subtype"] for t in r_types.json()["data"]["types"]}
-        assert {"health.heart_rate", "health.workout"} <= subtypes
+        type_keys = {f"{t['kind']}/{t['subtype']}" for t in r_types.json()["data"]["types"]}
+        assert type_keys == {
+            "conversation/transcript.ambient",
+            "conversation/agent.session",
+            "document/note",
+            "document/doc",
+            "media/image",
+            "media/audio",
+            "media/video",
+            "media/file",
+        }
         # 确保没有泄露内部切段状态字段
         for entry in r_types.json()["data"]["types"]:
             assert "segmentable" not in entry
@@ -71,7 +80,8 @@ def test_public_discovery_endpoints_ignore_missing_or_invalid_auth(tmp_path):
         assert r_mtypes.status_code == 200
         mt_map = {m["memory_type"]: m for m in r_mtypes.json()["data"]["memory_types"]}
         assert mt_map["life_timeline"]["mode"] == "builtin"
-        assert "conversation/transcript.*" in mt_map["life_timeline"]["sources"]
+        assert "conversation/transcript.ambient" in mt_map["life_timeline"]["sources"]
+        assert "media/audio" in mt_map["life_timeline"]["sources"]
         assert mt_map["social_graph"]["mode"] == "builtin"
 
         # 2. 带错误的 AK/SK 或伪造的 Bearer Token，依然 200 放行不校验签名
@@ -91,21 +101,21 @@ def test_items_list_cross_timezone_filters_pagination_light_and_tickets(tmp_path
         # item C: 纽约前一日 21:30-05:00 -> UTC 02:30
         k.add(items=[
             {
-                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.heart_rate",
+                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "x.health-app.heart_rate",
                 "external_id": "hr-tokyo", "occurred_at": "2026-12-10T10:30:00+09:00",
                 "source": {"origin": "apple_watch", "device_id": "watch-jp"},
                 "visibility": "domain",
                 "payload": {"value": 72, "unit": "bpm"},
             },
             {
-                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.heart_rate",
+                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "x.health-app.heart_rate",
                 "external_id": "hr-sg", "occurred_at": "2026-12-10T10:00:00+08:00",
                 "source": {"origin": "apple_watch", "device_id": "watch-sg"},
                 "visibility": "domain",
                 "payload": {"value": 85, "unit": "bpm"},
             },
             {
-                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.workout",
+                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "x.health-app.workout",
                 "external_id": "wo-nyc", "occurred_at": "2026-12-09T21:30:00-05:00",
                 "source": {"origin": "garmin", "device_id": "garmin-1"},
                 "visibility": "once",
@@ -124,16 +134,16 @@ def test_items_list_cross_timezone_filters_pagination_light_and_tickets(tmp_path
         assert [x["external_id"] for x in asc_res["items"]] == ["hr-tokyo", "hr-sg", "note-1"]
         assert asc_res["total"] == 3 and asc_res["has_more"] is False
         assert asc_res["complete"] is False
-        assert len(asc_res["withheld"]) == 1 and asc_res["withheld"][0]["subtype"] == "health.workout"
+        assert len(asc_res["withheld"]) == 1 and asc_res["withheld"][0]["subtype"] == "x.health-app.workout"
 
         # 2. 分页与 include_payload=False 轻模式
-        p1 = k.items("u_tz", kinds=["event"], subtypes=["health.*"], include_payload=False, order="asc",
+        p1 = k.items("u_tz", kinds=["event"], subtypes=["x.health-app.*"], include_payload=False, order="asc",
                      page=1, page_size=1)
         assert p1["total"] == 2 and p1["has_more"] is True
         assert p1["items"][0]["external_id"] == "hr-tokyo"
         assert "payload" not in p1["items"][0] and "attributions" not in p1["items"][0]
 
-        p2 = k.items("u_tz", kinds=["event"], subtypes=["health.*"], include_payload=True, order="asc",
+        p2 = k.items("u_tz", kinds=["event"], subtypes=["x.health-app.*"], include_payload=True, order="asc",
                      page=2, page_size=1)
         assert p2["total"] == 2 and p2["has_more"] is False
         assert p2["items"][0]["external_id"] == "hr-sg"
@@ -156,8 +166,8 @@ def test_items_list_cross_timezone_filters_pagination_light_and_tickets(tmp_path
         # 5. catalog 能反映用户实际有哪些 kind/subtype
         cat = k.catalog("u_tz")
         assert {(e["kind"], e["subtype"]) for e in cat["entries"]} == {
-            ("event", "health.heart_rate"),
-            ("event", "health.workout"),
+            ("event", "x.health-app.heart_rate"),
+            ("event", "x.health-app.workout"),
             ("document", "note"),
         }
 
@@ -193,11 +203,11 @@ def test_segments_list_get_filters_person_merge_light_and_ticket_release(tmp_pat
         p_keep = raw.post("/v1/person", headers=rec_h, json={"name": "张三", "relation_to_user": "同事"}).json()["data"]["person"]["person_id"]
         p_old = raw.post("/v1/person", headers=rec_h, json={"name": "老张"}).json()["data"]["person"]["person_id"]
 
-        # 写入两条转写会话（一条 domain 密级含 p_old，一条 once 密级需确认）
+        # 写入两条会话（一条 domain 密级含 p_old，一条 once 密级需确认）
         raw.post("/v1/items:batch", headers=rec_h, json={"items": [
             {
                 "schema_version": "1.0", "kind": "conversation", "kind_version": "1",
-                "subtype": "transcript.meeting", "external_id": "mtg-1", "thread_id": "th-mtg-1",
+                "subtype": "transcript.ambient", "external_id": "mtg-1", "thread_id": "th-mtg-1",
                 "occurred_at": "2026-12-12T14:00:00+08:00", "visibility": "domain",
                 "payload": {"messages": [
                     {"id": "m1", "role": "participant", "at": "2026-12-12T14:00:05+08:00",
@@ -209,11 +219,11 @@ def test_segments_list_get_filters_person_merge_light_and_ticket_release(tmp_pat
             },
             {
                 "schema_version": "1.0", "kind": "conversation", "kind_version": "1",
-                "subtype": "transcript.call", "external_id": "call-secret", "thread_id": "th-call-1",
+                "subtype": "agent.session", "external_id": "call-secret", "thread_id": "th-call-1",
                 "occurred_at": "2026-12-12T16:00:00+08:00", "visibility": "once",
                 "payload": {"messages": [
                     {"id": "c1", "role": "user", "at": "2026-12-12T16:00:05+08:00",
-                     "content": [{"type": "text", "text": "私密通话内容。"}]},
+                     "content": [{"type": "text", "text": "私密会话内容。"}]},
                 ]},
             },
         ]})
@@ -239,7 +249,7 @@ def test_segments_list_get_filters_person_merge_light_and_ticket_release(tmp_pat
 
         # 2. 轻模式 segments:list（include_entries=False）：返回 mtg-1 段，once 段进入 withheld；人物名字渲染为合并后的“张三”
         res_light = raw.post("/v1/segments:list", headers=seg_auth, json={
-            "subtypes": ["transcript.*"],
+            "kinds": ["conversation"],
             "include_entries": False,
             "page": 1,
             "page_size": 10,
@@ -248,6 +258,7 @@ def test_segments_list_get_filters_person_merge_light_and_ticket_release(tmp_pat
         assert res_light["complete"] is False and len(res_light["withheld"]) == 1
         seg0 = res_light["segments"][0]
         assert "entries" not in seg0 and "text" not in seg0
+        assert seg0["seq"] == 0 and "attachments" not in seg0 and "data" not in seg0
         assert any(m.get("name") == "张三" for m in seg0["mentions"])
 
         # 3. 按合并后的人物 p_keep、按本人 me、按 thread_ids 均可命中该段
@@ -272,7 +283,7 @@ def test_segments_list_get_filters_person_merge_light_and_ticket_release(tmp_pat
         assert ap["results"][0]["status"] == "approved"
         released = raw.post(f"/v1/tickets/{tk}:read", headers=seg_auth, json={}).json()["data"]
         assert len(released["segments"]) == 1
-        assert released["segments"][0]["subtype"] == "transcript.call"
+        assert released["segments"][0]["subtype"] == "agent.session"
 
 
 def test_local_library_and_http_client_multimodal_large_blob_and_vertical_flow(tmp_path):
@@ -292,7 +303,7 @@ def test_local_library_and_http_client_multimodal_large_blob_and_vertical_flow(t
     local_dir = tmp_path / "local_kristal"
     with Kristal(data_dir=local_dir, storage="sqlite", pipeline="local", app="viz-app", llm_provider="mock",
                  pipeline_silence_seconds=1, pipeline_debounce_seconds=1) as k:
-        assert "health.heart_rate" in {t["subtype"] for t in k.types(kind="event")["types"]}
+        assert {"audio", "video", "image", "file"} == {t["subtype"] for t in k.types(kind="media")["types"]}
         assert "glasses" in {o["origin"] for o in k.origins()["origins"]}
         assert "life_timeline" in {m["memory_type"] for m in k.memory_types()["memory_types"]}
 
@@ -309,11 +320,11 @@ def test_local_library_and_http_client_multimodal_large_blob_and_vertical_flow(t
         b2 = k.put_blob(large_audio, user_id="u_local", mime_type="audio/mp4")
         assert b2["blob_id"] == b1["blob_id"]
 
-        # 写入引用该录音文件的 media/recording.meeting 原文 + 一条运动记录
+        # 写入引用该录音文件的 media/audio 原文 + 一条随手记
         k.add(items=[
             {
                 "schema_version": "1.0", "kind": "media", "kind_version": "1",
-                "subtype": "recording.meeting", "external_id": "rec-01",
+                "subtype": "audio", "external_id": "rec-01",
                 "occurred_at": "2026-12-15T09:00:00+08:00", "visibility": "app",
                 "source": {"origin": "glasses"},
                 "payload": {
@@ -326,11 +337,11 @@ def test_local_library_and_http_client_multimodal_large_blob_and_vertical_flow(t
                 },
             },
             {
-                "schema_version": "1.0", "kind": "event", "kind_version": "1",
-                "subtype": "health.workout", "external_id": "wk-01",
+                "schema_version": "1.0", "kind": "document", "kind_version": "1",
+                "subtype": "note", "external_id": "note-01",
                 "occurred_at": "2026-12-15T07:30:00+08:00", "visibility": "app",
-                "source": {"origin": "apple_watch"},
-                "payload": {"attributes": {"type": "swim", "meters": 1000}},
+                "source": {"origin": "obsidian"},
+                "payload": {"content": [{"type": "text", "text": "晨泳 1000 米记录"}]},
             },
         ], user_id="u_local")
         assert k.flush(timeout=30)
@@ -343,8 +354,12 @@ def test_local_library_and_http_client_multimodal_large_blob_and_vertical_flow(t
 
         segs = k.segments("u_local", kinds=["media"])
         assert segs["total"] == 1
-        att = segs["segments"][0]["attachments"][0]
-        assert att["ref"]["blob_id"] == b1["blob_id"] and att["range_ms"] == [1000, 8000]
+        seg0 = segs["segments"][0]
+        assert "attachments" not in seg0 and "data" not in seg0 and seg0["seq"] == 0
+        audio_block = seg0["entries"][0]["content"][0]
+        assert audio_block["type"] == "audio"
+        assert audio_block["ref"]["blob_id"] == b1["blob_id"] and audio_block["time_ms"] == [1000, 8000]
+        assert audio_block["description"] == "我们把本地记忆工作台的多模态播放跑通。"
 
         # 本地可视化 App 通过 blob() 直接拿到磁盘路径播放，或 open_blob() 流式读取
         meta = k.blob("u_local", b1["blob_id"])
@@ -399,7 +414,7 @@ def test_local_library_and_http_client_multimodal_large_blob_and_vertical_flow(t
 
         kc.add(items=[{
             "schema_version": "1.0", "kind": "media", "kind_version": "1",
-            "subtype": "recording.ambient", "external_id": "http-rec-1",
+            "subtype": "audio", "external_id": "http-rec-1",
             "occurred_at": "2026-12-15T15:00:00+08:00",
             "payload": {
                 "media_type": "audio",
@@ -503,16 +518,17 @@ def test_exact_roundtrip_fidelity_for_items_and_segments_with_multimodal(tmp_pat
             "at": "2026-12-16T09:30:00+08:00",
             "content": [
                 {"type": "text", "text": "看这张架构白板"},
-                {"type": "image", "ref": {"blob_id": b_img["blob_id"]}, "mime_type": "image/png", "name": "menu.png"},
+                {"type": "image", "ref": {"blob_id": b_img["blob_id"]}, "mime_type": "image/png", "name": "menu.png",
+                 "description": "白板上画着三层网关拓扑"},
             ],
-        }], user_id="u_rt", external_id="short-mm", subtype="chat.im")
+        }], user_id="u_rt", external_id="short-mm", subtype="agent.session")
 
         raw_items = [
             {
-                "schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "chat.im",
+                "schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "agent.session",
                 "external_id": "conv-full", "occurred_at": "2026-12-16T10:00:00+08:00",
                 "source": {"origin": "macos", "device_id": "mac-pro"},
-                "context": {"description": "点餐群聊", "focus": ["偏好"]},
+                "context": {"description": "点餐讨论", "focus": ["偏好"]},
                 "metadata": {"room": "r1", "flags": {"starred": True}},
                 "payload": {
                     "title": "午餐讨论",
@@ -521,24 +537,25 @@ def test_exact_roundtrip_fidelity_for_items_and_segments_with_multimodal(tmp_pat
                         "content": [
                             {"type": "text", "text": "菜单在这里"},
                             {"type": "image", "ref": {"blob_id": b_img["blob_id"]}, "mime_type": "image/png",
-                             "name": "menu.png", "caption": "今日菜单"},
+                             "name": "menu.png", "description": "今日粤菜双人套餐菜单"},
                             {"type": "json", "data": {"custom_card_id": 99}},
                         ],
                     }],
                 },
             },
             {
-                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
                 "external_id": "media-rec", "occurred_at": "2026-12-16T11:00:00+08:00",
                 "payload": {
                     "media_type": "audio", "duration_ms": 15000, "ref": {"blob_id": b_aud["blob_id"]},
+                    "mime_type": "audio/mp4",
                     "transcript": {"segments": [{"time_ms": [1000, 6000], "role": "user", "text": "确认上线窗口。"}]},
                 },
             },
             {
-                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "photo",
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "image",
                 "external_id": "media-photo", "occurred_at": "2026-12-16T12:00:00+08:00",
-                "payload": {"media_type": "image", "ref": {"blob_id": b_img["blob_id"]}, "caption": "现场照片"},
+                "payload": {"media_type": "image", "ref": {"blob_id": b_img["blob_id"]}, "description": "现场照片"},
             },
             {
                 "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
@@ -549,7 +566,7 @@ def test_exact_roundtrip_fidelity_for_items_and_segments_with_multimodal(tmp_pat
                 },
             },
             {
-                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.heart_rate",
+                "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "x.rt-app.heart_rate",
                 "external_id": "evt-hr", "occurred_at": "2026-12-16T14:00:00+09:00",
                 "payload": {"value": 70, "unit": "bpm", "attributes": {"resting": True}},
             },
@@ -574,16 +591,23 @@ def test_exact_roundtrip_fidelity_for_items_and_segments_with_multimodal(tmp_pat
         assert k.read_blob("u_rt", b_img["blob_id"]) == img_bytes
         assert k.read_blob("u_rt", b_aud["blob_id"]) == aud_bytes
 
-        # 2. Segment 层：多模态 inline 图片附件与音频 clip 附件齐全，且与 context(include_segments=True) 返回的段逐字段一致
-        segs = {s["subtype"]: s for s in k.segments("u_rt", page=1, page_size=20)["segments"]}
-        chat_seg = segs["chat.im"]
-        assert chat_seg["attachments"][0]["role"] == "inline"
-        assert chat_seg["attachments"][0]["ref"]["blob_id"] == b_img["blob_id"]
-        assert any(m.get("name") == "我" for m in chat_seg["mentions"])
+        # 2. Segment 层：自包含多模态 entries（无顶层 attachments / data，带 seq），且与 context(include_segments=True) 逐字段一致
+        all_segs = k.segments("u_rt", page=1, page_size=20)["segments"]
+        assert all("attachments" not in s and "data" not in s and isinstance(s["seq"], int) for s in all_segs)
+        sess_segs = [s for s in all_segs if s["subtype"] == "agent.session"]
+        conv_seg = next(s for s in sess_segs if "菜单在这里" in s["text"])
+        assert "[图片：今日粤菜双人套餐菜单]" in conv_seg["text"]
+        assert conv_seg["entries"][0]["content"][1]["ref"]["blob_id"] == b_img["blob_id"]
+        assert any(m.get("name") == "我" for m in conv_seg["mentions"])
 
-        rec_seg = segs["recording.meeting"]
-        assert rec_seg["attachments"][0]["role"] == "clip"
-        assert rec_seg["attachments"][0]["range_ms"] == [1000, 6000]
+        rec_seg = next(s for s in all_segs if s["subtype"] == "audio")
+        assert rec_seg["entries"][0]["content"][0] == {
+            "type": "audio",
+            "ref": {"blob_id": b_aud["blob_id"]},
+            "mime_type": "audio/mp4",
+            "time_ms": [1000, 6000],
+            "description": "确认上线窗口。",
+        }
         ctx_segs = k.context("u_rt", memory_types=["life_timeline"], include_segments=True)["segments"]
         assert ctx_segs == [rec_seg]
 
@@ -639,13 +663,12 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
                 },
             },
             {
-                # 通用 media/audio：即使带了 transcript，也不应进入 media/recording.* 切段规则包
+                # 无转写的 media/audio：在批次 4 自动理解前暂不进入观察层，保持 skipped
                 "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
                 "external_id": "voice-memo-01", "occurred_at": "2026-12-18T10:15:00+08:00",
                 "payload": {
                     "media_type": "audio", "ref": {"blob_id": b_aud["blob_id"]}, "duration_ms": 8000,
                     "title": "灵感备忘",
-                    "transcript": {"text": "回头把接口压测补一下", "segments": [{"time_ms": [0, 8000], "role": "user", "text": "回头把接口压测补一下"}]},
                 },
             },
             {
@@ -665,12 +688,12 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
                 },
             },
             {
-                "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "web.clip",
-                "external_id": "clip-sqlite-wal", "occurred_at": "2026-12-18T11:00:00+08:00",
-                "source": {"origin": "safari"},
+                "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+                "external_id": "note-sqlite-wal", "occurred_at": "2026-12-18T11:00:00+08:00",
+                "source": {"origin": "obsidian"},
                 "metadata": {"css_selector": "main > article"},
                 "payload": {
-                    "title": "SQLite WAL 调优摘录", "url": "https://example.com/wal",
+                    "title": "SQLite WAL 调优笔记", "url": "https://example.com/wal",
                     "content": [
                         {"type": "text", "format": "markdown", "text": "> `synchronous=NORMAL` 在 WAL 下兼顾安全与吞吐。"},
                         {"type": "image", "ref": {"blob_id": b_img1["blob_id"]}, "mime_type": "image/png"},
@@ -728,8 +751,8 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
 
         assert k.flush(timeout=30)
 
-        # 4. 校验所有新增类型均保持 segmenting == "skipped"，仅 agent.session 进入了 Segment
-        for ext in ("album-whiteboard", "voice-memo-01", "vid-walkthrough", "raw-spec-pdf", "clip-sqlite-wal",
+        # 4. 校验尚未接入观察层的类型保持 segmenting == "skipped"，agent.session 进入了 Segment
+        for ext in ("album-whiteboard", "voice-memo-01", "vid-walkthrough", "raw-spec-pdf", "note-sqlite-wal",
                     "doc-handbook", "card-ddia"):
             got_item = k.item("u_uni", id_by_ext[ext])["item"]
             assert got_item["processing"]["segmenting"] == "skipped", ext
@@ -796,18 +819,50 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
         ], user_id="u_uni")
         assert [r["error"]["code"] for r in rejects] == [42201, 42201, 42201, 42201, 40301, 41301]
 
-        # 7. Segment 层查询未配置切段规则的 kind/subtype 或未切段原文的 thread_id → 42203 segmenting_not_supported
+        # 7. 校验全部 21 种暂缓开放的标准 subtype 写入时一律返回 42201 schema_invalid
+        deferred_21 = [
+            ("conversation", "transcript.meeting", {"messages": []}),
+            ("conversation", "transcript.call", {"messages": []}),
+            ("conversation", "chat.im", {"messages": []}),
+            ("conversation", "support.ticket", {"messages": []}),
+            ("media", "recording.ambient", {"media_type": "audio", "ref": {"blob_id": b_aud["blob_id"]}}),
+            ("media", "recording.meeting", {"media_type": "audio", "ref": {"blob_id": b_aud["blob_id"]}}),
+            ("media", "recording.call", {"media_type": "audio", "ref": {"blob_id": b_aud["blob_id"]}}),
+            ("media", "photo", {"media_type": "image", "ref": {"blob_id": b_img1["blob_id"]}}),
+            ("media", "screen.screenshot", {"media_type": "image", "ref": {"blob_id": b_img1["blob_id"]}}),
+            ("media", "screen.video", {"media_type": "video", "ref": {"blob_id": b_vid1["blob_id"]}}),
+            ("document", "web.clip", {"content": []}),
+            ("document", "web.article", {"content": []}),
+            ("document", "paper", {"content": []}),
+            ("document", "web.video_page", {"content": []}),
+            ("document", "web.chat", {"content": []}),
+            ("event", "health.heart_rate", {"value": 72, "unit": "bpm"}),
+            ("event", "health.blood_pressure", {"attributes": {"sys": 120}}),
+            ("event", "health.workout", {"value": 5, "unit": "km"}),
+            ("event", "health.sleep", {"attributes": {"hours": 7}}),
+            ("event", "app.usage", {"attributes": {"app_name": "Safari"}}),
+            ("event", "location.visit", {"attributes": {"place": "office"}}),
+        ]
+        assert len(deferred_21) == 21
+        def_res = k.add(
+            defaults={"schema_version": "1.0", "kind_version": "1", "occurred_at": "2026-12-18T14:00:00+08:00"},
+            items=[{"kind": kd, "subtype": sb, "external_id": f"def-{i}", "payload": pl}
+                   for i, (kd, sb, pl) in enumerate(deferred_21)],
+            user_id="u_uni",
+        )
+        assert all(r["status"] == "rejected" and r["error"]["code"] == 42201 for r in def_res)
+
+        # 8. Segment 层查询未配置切段规则的 kind/subtype 或未切段原文的 thread_id → 42203 segmenting_not_supported
         for bad_kw, expected_unsup in (
             ({"kinds": ["document"]}, ["document/*"]),
             ({"kinds": ["event"]}, ["event/*"]),
             ({"kinds": ["custom"]}, ["custom/*"]),
             ({"subtypes": ["video"]}, ["video"]),
             ({"subtypes": ["file"]}, ["file"]),
-            ({"subtypes": ["audio"]}, ["audio"]),
-            ({"subtypes": ["web.clip"]}, ["web.clip"]),
+            ({"subtypes": ["note"]}, ["note"]),
             ({"subtypes": ["doc"]}, ["doc"]),
             ({"subtypes": ["support.ticket"]}, ["support.ticket"]),
-            ({"kinds": ["media"], "subtypes": ["recording.meeting", "video"]}, ["media/video"]),
+            ({"kinds": ["media"], "subtypes": ["audio", "video"]}, ["media/video"]),
             ({"thread_ids": ["vid-walkthrough"]}, ["media/video"]),
         ):
             with pytest.raises(KristalError) as exc_seg:
@@ -816,12 +871,12 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
             assert exc_seg.value.code == "segmenting_not_supported"
             assert exc_seg.value.numeric == 42203
             assert exc_seg.value.details["unsupported"] == expected_unsup
-            assert "media/recording.*" in exc_seg.value.details["supported_scopes"]
+            assert "media/audio" in exc_seg.value.details["supported_scopes"]
 
 
 def test_http_server_strict_blobs_batch_foundational_types_and_segment_guard(tmp_path):
     """HTTP Server（strict 签名鉴权 + KristalClient）端到端验证：
-    POST /v1/blobs:batch、多文件 media、web.clip / doc、未预置 origin 不写库、以及 POST /v1/segments:list 返回 42203。
+    POST /v1/blobs:batch、8 种公开标准类型收敛、多文件 media、未预置 origin 不写库、以及 POST /v1/segments:list 返回 42203。
     """
     from kristal import KristalError
 
@@ -846,10 +901,11 @@ def test_http_server_strict_blobs_batch_foundational_types_and_segment_guard(tmp
         kc = KristalClient("http://testserver", reg["ak"], reg["sk"], client=tc)
 
         type_keys = {f"{t['kind']}/{t['subtype']}" for t in kc.types()["types"]}
-        assert {"media/image", "media/audio", "media/video", "media/file",
-                "document/web.clip", "document/doc", "document/note"} <= type_keys
-        assert not ({"media/general", "document/general", "conversation/general",
-                     "event/general", "custom/general"} & type_keys)
+        assert type_keys == {
+            "conversation/transcript.ambient", "conversation/agent.session",
+            "document/note", "document/doc",
+            "media/image", "media/audio", "media/video", "media/file",
+        }
 
         origins_before = [o["origin"] for o in kc.origins()["origins"]]
         assert "arc_browser" not in origins_before
@@ -865,8 +921,8 @@ def test_http_server_strict_blobs_batch_foundational_types_and_segment_guard(tmp
 
         res = kc.add(items=[
             {
-                "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "web.clip",
-                "external_id": "clip-01", "occurred_at": "2026-12-19T09:00:00+08:00",
+                "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "doc",
+                "external_id": "doc-01", "occurred_at": "2026-12-19T09:00:00+08:00",
                 "source": {"origin": "arc_browser"},
                 "payload": {
                     "title": "Context Engineering 实践",
@@ -909,10 +965,68 @@ def test_http_server_strict_blobs_batch_foundational_types_and_segment_guard(tmp
 
         tok = kc._call("POST", "/v1/tokens", "u_web", {"scopes": ["segments:read"]})["token"]
         raw_resp = tc.post("/v1/segments:list", headers={"Authorization": f"Bearer {tok}"},
-                           json={"subtypes": ["web.clip"]})
+                           json={"subtypes": ["doc"]})
         assert raw_resp.status_code == 422
         body = raw_resp.json()
         assert body["code"] == 42203
         assert body["data"]["error"] == "segmenting_not_supported"
-        assert body["data"]["details"]["unsupported"] == ["web.clip"]
+        assert body["data"]["details"]["unsupported"] == ["doc"]
+
+
+@pytest.mark.parametrize("storage_mode", ["memory", "sqlite"])
+def test_derived_blob_dedup_permission_inheritance_and_same_timestamp_seq_ordering(tmp_path, storage_mode):
+    """验证观察层新增底座：
+    1) 服务端抠图派生子文件 put_derived 按 sha256 去重不撞号，通过 kristal_item_blobs 自动继承母 Item 权限与改密级/删除生命周期；
+    2) 同一时间戳拆出的多个 Segment（如长文档/同一秒多批切分）严格按 seq 保序返回。
+    """
+    from kristal.api.capture.items import SetVisibilityRequest
+
+    with Kristal(data_dir=tmp_path / f"db_{storage_mode}", storage=storage_mode, pipeline="local",
+                 app="doc-app", llm_provider="mock", pipeline_silence_seconds=0, pipeline_debounce_seconds=1) as k:
+        pdf_blob = k.put_blob(b"%PDF-1.7-source", user_id="u_seq", mime_type="application/pdf", name="arch.pdf")
+        [w_item] = k.add(items=[{
+            "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "file",
+            "external_id": "pdf-01", "occurred_at": "2026-12-20T10:00:00+08:00", "visibility": "app",
+            "payload": {"media_type": "file", "ref": {"blob_id": pdf_blob["blob_id"]}, "mime_type": "application/pdf"},
+        }], user_id="u_seq")
+        iid = w_item["item_id"]
+
+        # 1. 服务端派生两张图，其中第 3 次与第 1 次字节相同：复用同一 blob_id，不同内容分配新 blob_id
+        fig_a = k.services.blobs.put_derived("default", "u_seq", "doc-app", iid, b"\x89PNG-fig-a",
+                                             mime_type="image/png", name="fig-a.png")
+        fig_b = k.services.blobs.put_derived("default", "u_seq", "doc-app", iid, b"\x89PNG-fig-b",
+                                             mime_type="image/png", name="fig-b.png")
+        fig_a_dup = k.services.blobs.put_derived("default", "u_seq", "doc-app", iid, b"\x89PNG-fig-a",
+                                                 mime_type="image/png", name="fig-a-2.png")
+        assert fig_a.blob_id == fig_a_dup.blob_id
+        assert fig_a.blob_id != fig_b.blob_id
+
+        # 写入方可读派生图；其他 app 在母 Item 为 app 密级时读不到（404）
+        assert k.read_blob("u_seq", fig_a.blob_id) == b"\x89PNG-fig-a"
+        with pytest.raises(KristalError) as exc_unauth:
+            k.app("reader-app").read_blob("u_seq", fig_a.blob_id)
+        assert exc_unauth.value.http_status == 404
+
+        # 母 Item 放宽密级为 domain（触发 ItemRepo.update）后，派生绑定不丢失，reader-app 立即有权读取派生图
+        k.services.items.set_visibility(k._caller("u_seq"), iid, SetVisibilityRequest(visibility="domain"))
+        assert k.app("reader-app").read_blob("u_seq", fig_a.blob_id) == b"\x89PNG-fig-a"
+
+        # 删除尚未进入观察层的母 Item：母文件与派生子图一并自动回收
+        k.services.items.delete(k._caller("u_seq"), iid)
+        assert k.services.ctx.blobs.get(fig_a.blob_id) is None
+        assert k.services.ctx.blobs.get(fig_b.blob_id) is None
+
+        # 2. 同一时刻（完全相同的 start_ms）切出多段时，segments() 按 seq 严格保序
+        ts = "2026-12-20T15:00:00+08:00"
+        msgs = [{"id": f"m{i}", "role": "user" if i % 2 == 0 else "assistant", "at": ts,
+                 "content": [{"type": "text", "text": f"同秒第 {i:03d} 句"}]} for i in range(95)]
+        [s_res] = k.add(messages=msgs, user_id="u_seq", subtype="agent.session", external_id="same-sec-sess")
+        assert s_res["status"] == "accepted" and k.flush(timeout=30)
+
+        asc_segs = k.segments("u_seq", thread_ids=["same-sec-sess"], order="asc")["segments"]
+        desc_segs = k.segments("u_seq", thread_ids=["same-sec-sess"], order="desc")["segments"]
+        assert len(asc_segs) == 2
+        assert [s["seq"] for s in asc_segs] == [0, 1]
+        assert [s["seq"] for s in desc_segs] == [1, 0]
+        assert "同秒第 000 句" in asc_segs[0]["text"] and "同秒第 094 句" in asc_segs[1]["text"]
 

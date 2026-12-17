@@ -162,7 +162,7 @@ def test_hindsight_http_full_lifecycle_and_min_score_on_demand():
         extra_models=[model])
 
     # 1. 写入与溯源（含无 metadata 的 observation 凭账本 document_id 溯源到段）
-    [r] = _write(svc, ASSIST, _item("chat.im", "c1", [
+    [r] = _write(svc, ASSIST, _item("agent.session", "c1", [
         _msg("a", "user", 0, "周五下午去新加坡参加架构评审"),
         _msg("b", "user", 1, "顺便订滨海湾酒店"),
     ]))
@@ -190,7 +190,7 @@ def test_hindsight_http_full_lifecycle_and_min_score_on_demand():
     assert filtered["sections"][0]["memories"] == [] and filtered["segments"] == []
 
     # 3. 覆盖改写：旧内容从存储库中彻底删除并写入新版
-    _write(svc, ASSIST, _item("chat.im", "c1", [
+    _write(svc, ASSIST, _item("agent.session", "c1", [
         _msg("a", "user", 0, "周六上午改去吉隆坡参加架构评审"),
         _msg("b", "user", 1, "顺便订双子塔酒店"),
     ]))
@@ -287,7 +287,7 @@ def test_graphiti_adapter_bitemporal_search_provenance_and_erasure():
         memory_types={"graphiti": {"enabled": True, "options": {"include_invalidated": True}}},
         extra_models=[model])
 
-    [r] = _write(svc, ASSIST, _item("transcript.meeting", "m1", [
+    [r] = _write(svc, ASSIST, _item("transcript.ambient", "m1", [
         _msg("a", "user", 0, "项目旧预算定在 50 万"),
         _msg("b", "participant", 1, "项目新预算调整为 80 万", sender={"id": "s1", "person_id": "p_3"}),
     ], thread="mtg"))
@@ -406,7 +406,7 @@ def test_mem0_http_mode_works_without_local_qdrant_and_supports_cluster(tmp_path
             "mode": "http", "base_url": "http://mem0.local:8080", "api_key_env": "M0_KEY"}}},
         extra_models=[model])
     assert model.stages == ()                                               # HTTP 模式不强制声明本地 mem0.extract 阶段
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "明天飞东京开会")]))
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "明天飞东京开会")]))
     _run(clock, queue)
     pkg = svc.context.query(ASSIST, ContextQueryRequest.model_validate({"query": "东京", "memory_types": ["mem0"]}))
     [m] = pkg["sections"][0]["memories"]

@@ -48,8 +48,8 @@ def _record(subtype: str, messages: list[dict], **payload) -> ItemRecord:
 
 # ---------------- 选包 ----------------
 
-@pytest.mark.parametrize("subtype, profile", [("chat.im", "chat"), ("agent.session", "agent_session"),
-                                              ("transcript.meeting", "transcript")])
+@pytest.mark.parametrize("subtype, profile", [("agent.session", "agent_session"),
+                                              ("transcript.ambient", "transcript")])
 def test_each_conversation_type_has_its_own_profile(subtype, profile):
     profiles, _ = default_registries(MockGenerator())
     assert profiles.select(_record(subtype, [_msg("a", "user", 0, "早")])).name == profile
@@ -57,11 +57,11 @@ def test_each_conversation_type_has_its_own_profile(subtype, profile):
 
 def test_each_profile_declares_its_understanding_stage_and_scene():
     profiles, _ = default_registries(MockGenerator())
-    chat = profiles.select(_record("chat.im", [_msg("a", "user", 0, "早")]))
+    trans = profiles.select(_record("transcript.ambient", [_msg("a", "user", 0, "早")]))
     agent = profiles.select(_record("agent.session", [_msg("a", "user", 0, "早")]))
-    assert chat.understander.stages == ("observation.understand.chat",)
+    assert trans.understander.stages == ("observation.understand.transcript",)
     assert agent.understander.stages == ("observation.understand.agent_session",)
-    assert chat.understander.scene.startswith("即时聊天") and "AI 助手" in agent.understander.scene
+    assert "AI 助手" in agent.understander.scene
 
 
 # ---------------- 拆单元 ----------------
@@ -116,9 +116,9 @@ def test_agent_session_is_one_segment_however_long_the_pauses():
 
 def test_chat_renders_one_line_per_message():
     profiles, _ = default_registries(MockGenerator())
-    chat = profiles.select(_record("chat.im", [_msg("a", "user", 0, "早")]))
+    agent = profiles.select(_record("agent.session", [_msg("a", "user", 0, "早")]))
     units = _units(3, speakers=(ME,))
-    rendered = chat.renderer.render(SegmentDraft(tuple(units)))
+    rendered = agent.renderer.render(SegmentDraft(tuple(units)))
     assert rendered.text.count("第 ") == 3 and len([x for x in rendered.text.splitlines() if x.strip()]) == 3
 
 
@@ -154,28 +154,28 @@ def _segments(svc):
     return [s for s in svc.ctx.pipeline.segments.on_day("demo", "u_alice", date(2026, 11, 10)) if not s.superseded]
 
 
-def test_chat_end_to_end_cuts_on_long_gaps(env):
+def test_transcript_end_to_end_cuts_on_long_gaps(env):
     svc, clock, queue, gen = env
     msgs = [_msg("a", "user", 0, "周五一起吃饭？"), _msg("b", "participant", 1, "好啊", sender={"id": "s1", "person_id": "p_3"}),
             _msg("c", "user", 120, "定在七点"), _msg("d", "participant", 121, "行", sender={"id": "s1", "person_id": "p_3"})]
-    [r] = _write(svc, _item("chat.im", "chat-1", msgs, participants=[{"id": "s1", "person_id": "p_3"}]))
+    [r] = _write(svc, _item("transcript.ambient", "amb-1", msgs, participants=[{"id": "s1", "person_id": "p_3"}]))
     assert r["status"] == "accepted"
     clock.advance(timedelta(hours=3).total_seconds())
     _settle(clock, queue)
     segs = _segments(svc)
-    assert len(segs) == 2                                              # 两次聊天隔了两小时：两段
+    assert len(segs) == 2 and [s.seq for s in segs] == [0, 1]          # 两次交谈隔了两小时：两段，seq 递增
     assert svc.items.get(ASSIST, r["item_id"], Access())["item"]["processing"]["segmenting"] == "done"
 
 
-def test_chat_late_messages_merge_into_the_same_segment(env):
+def test_transcript_late_messages_merge_into_the_same_segment(env):
     svc, clock, queue, gen = env
     first = [_msg("a", "user", 0, "明天开会吗"), _msg("b", "participant", 1, "开", sender={"id": "s1"})]
-    _write(svc, _item("chat.im", "chat-2", first, thread="dm-1"))
+    _write(svc, _item("transcript.ambient", "amb-2", first, thread="dm-1"))
     clock.advance(timedelta(hours=1).total_seconds())
     _settle(clock, queue)
     assert len(_segments(svc)) == 1
-    late = [_msg("c", "user", 5, "几点"), _msg("d", "participant", 6, "十点", sender={"id": "s1"})]
-    _write(svc, _item("chat.im", "chat-3", late, thread="dm-1"))           # 同一个聊天窗口，晚到的后半段
+    late = [_msg("c", "user", 3, "几点"), _msg("d", "participant", 4, "十点", sender={"id": "s1"})]
+    _write(svc, _item("transcript.ambient", "amb-3", late, thread="dm-1"))  # 同一个窗口，晚到的后半段
     clock.advance(timedelta(hours=1).total_seconds())
     _settle(clock, queue)
     [seg] = _segments(svc)                                              # 重切成一段，旧段作废
@@ -196,13 +196,13 @@ def test_agent_session_end_to_end_one_segment_with_the_assistant(env):
     assert svc.persons.resolve(ASSIST, ResolveRequest(person_ids=[code]))["persons"][code]["person_type"] == "agent"
 
 
-def test_chat_feeds_a_memory_type_that_consumes_it(env):
-    """人生叙事默认只读录音场景；记忆类型声明消费聊天后，聊天照样写成叙事（消费范围由第 2 步做成可配置）。"""
+def test_agent_session_feeds_a_memory_type_that_consumes_it(env):
+    """人生叙事默认只读环境转写与音频；记忆类型声明消费助手会话后，同样可写成叙事。"""
     svc, clock, queue, gen = env
     model = svc.ctx.pipeline.models.get("life_timeline")
-    model.sources = (*model.sources, "conversation/chat.*")
-    msgs = [_msg("a", "user", 0, "这周把发布说明写完"), _msg("b", "participant", 1, "好", sender={"id": "s1", "person_id": "p_3"})]
-    _write(svc, _item("chat.im", "chat-9", msgs))
+    model.sources = (*model.sources, "conversation/agent.session")
+    msgs = [_msg("a", "user", 0, "这周把发布说明写完"), _msg("b", "assistant", 1, "好")]
+    _write(svc, _item("agent.session", "sess-9", msgs))
     clock.advance(timedelta(hours=1).total_seconds())
     _settle(clock, queue, minutes=30)
     assert svc.ctx.pipeline.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-10")
@@ -220,40 +220,43 @@ def test_understanding_prompt_gets_the_scene_before_the_material(env):
         return run(spec, payload, trace=trace)
 
     gen.run = spy
-    _write(svc, _item("chat.im", "chat-s", [_msg("a", "user", 0, "早")]),
+    _write(svc, _item("transcript.ambient", "amb-s", [_msg("a", "user", 0, "早")]),
            _item("agent.session", "sess-s", [_msg("a", "user", 0, "帮我查天气"), _msg("b", "assistant", 0.1, "晴")]))
     clock.advance(timedelta(hours=1).total_seconds())
     _settle(clock, queue)
     got = dict(seen)
-    assert got["observation.understand.chat"].startswith("即时聊天") and "conversation/chat.im" in got["observation.understand.chat"]
+    assert "conversation/transcript.ambient" in got["observation.understand.transcript"]
     assert "AI 助手" in got["observation.understand.agent_session"]
 
 
-# ---------------- 多模态：消息里夹带的文件随段的附件交给下游 ----------------
+# ---------------- 多模态：消息里的文件块自包含保存在 entries[].content 并投影至 text ----------------
 
 IMG = {"type": "image", "ref": {"url": "https://example.com/menu.png"}, "mime_type": "image/png", "name": "菜单"}
+IMG_DESC = {"type": "image", "ref": {"url": "https://example.com/arch.png"}, "mime_type": "image/png",
+            "description": "WAL 双写恢复流程图"}
 
 
-def test_units_keep_file_blocks_and_text_shows_a_placeholder():
+def test_units_keep_file_blocks_and_text_renders_description_or_placeholder():
     msgs = [{**_msg("a", "user", 0, "看看这家"), "content": [{"type": "text", "text": "看看这家"}, IMG,
                                                           {"type": "json", "data": {"x": 1}}]},
-            {**_msg("b", "user", 1, ""), "content": [{"type": "image", "ref": {"url": "https://example.com/2.png"}}]}]
-    a, b = MessageUnits(with_assistant=True).extract(_record("chat.im", msgs))
+            {**_msg("b", "user", 1, ""), "content": [IMG_DESC]},
+            {**_msg("c", "user", 2, ""), "content": [{"type": "image", "ref": {"url": "https://example.com/2.png"}}]}]
+    a, b, c = MessageUnits(with_assistant=True).extract(_record("agent.session", msgs))
     assert [x["type"] for x in a.content] == ["text", "image"]           # json 块不进入观察层
-    assert a.text == "看看这家 [图片：菜单]" and b.text == "[图片]"        # 只有图片的消息也是一个单元
+    assert a.text == "看看这家 [图片：菜单]"
+    assert b.text == "[图片：WAL 双写恢复流程图]"
+    assert c.text == "[图片]"
 
 
-def test_chat_segment_carries_inline_attachments(env):
+def test_agent_session_segment_carries_self_contained_content_blocks(env):
     svc, clock, queue, gen = env
-    msgs = [{**_msg("a", "user", 0, "这家怎么样"), "content": [{"type": "text", "text": "这家怎么样"}, IMG]},
-            _msg("b", "participant", 1, "看着不错", sender={"id": "s1", "person_id": "p_3"})]
-    _write(svc, _item("chat.im", "chat-img", msgs))
+    msgs = [{**_msg("a", "user", 0, "这张图对吗"), "content": [{"type": "text", "text": "这张图对吗"}, IMG_DESC]},
+            _msg("b", "assistant", 1, "流程没问题")]
+    _write(svc, _item("agent.session", "sess-img", msgs))
     clock.advance(timedelta(hours=1).total_seconds())
     _settle(clock, queue)
     [seg] = _segments(svc)
-    assert "[图片：菜单]" in seg.text                                      # 理解、标题只看文字和占位
-    [att] = [x for x in seg.attachments if x["role"] == "inline"]
-    assert att == {"type": "image", "ref": IMG["ref"], "item_id": att["item_id"], "item_version": 1, "role": "inline",
-                   "anchor_at": att["anchor_at"], "locator": {"message_id": "a"}, "mime_type": "image/png",
-                   "name": "菜单"}
-    assert [b["type"] for b in seg.entries[0]["content"]] == ["text", "image"]   # entries 里也在原位置
+    assert "[图片：WAL 双写恢复流程图]" in seg.text
+    assert [b["type"] for b in seg.entries[0]["content"]] == ["text", "image"]
+    assert seg.entries[0]["content"][1]["description"] == "WAL 双写恢复流程图"
+    assert seg.sources[0]["locator"] == {"message_ids": ["a", "b"]}

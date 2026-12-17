@@ -366,9 +366,9 @@ class Reranker(ABC):
 | `VisibleLabels` | 一个请求的权限结果：可读的配料表 ID、需要确认的配料表 ID、被指定条目 `deny` / `once` 排除的记忆 ID |
 | 通用召回路 | `VectorRoute`（所有记忆都有正文）、`RecentRoute`（按时间）由 application 实现，经 `VectorIndex`、`MemoryRepo` 端口查询，所有模型可复用 |
 
-## 6. 观察层：语音线的实现
+## 6. 观察层：通用切片与各类型策略
 
-语音线就是一个 `ObservationProfile`（`media/recording.*`，以及 `media_type: audio` 的默认），各策略如下。其他 kind 的方法见 §6.6。
+语音线是一个 `ObservationProfile`（`media/audio`），各策略如下；第一期全部 8 种标准类型的支持进度与暂缓的 21 种类型清单见 §6.6。
 
 ### 6.1 T1 `item.process`（编排，通用）
 
@@ -399,12 +399,12 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 
 | Unit 字段 | 音频的取值 |
 |---|---|
-| `item_id`、`item_version` | 来源 |
-| `locator` | `{ "time_ms": [...] }`：本文件内的毫秒区间（转写分段的 `time_ms`） |
+| `item_id`、`item_version`、`seq` | 来源及本文件内递增单元序号（`0, 1, 2...`） |
+| `locator` | `{ "time_ms": [...] }`：本文件内的毫秒区间（无 `time_ms` 时为空 `{}`，内部靠 `seq` 区分） |
 | `at`、`end_at` | 绝对时间 = `occurred_at` + `time_ms` |
 | `speaker` | 人物代号：先查归属表（用户订正过的以它为准），没有再按分段 `sender.person_id` → `participants[].person_id`；都没有、或给的代号不存在（T2 里按人物表核对一次）就是“其他人”（`domain/graph/directory.OTHERS`，不是代号、不进段的人物表）。`sender.name`、`sender.id` 不用来渲染。不做零样本识别 |
 | `role` | `user` / `participant` |
-| `content` | `[{ "type": "text", "text": 分段文字 }]` |
+| `content` | `[{ "type": "audio", "ref": 原音频引用, "time_ms": [...], "description": 分段文字 }]`（无 `ref` 时退回 `text` 块） |
 | `visibility` | Item 的密级 |
 
 没有 `transcript` 的音频返回空，T1 据此标 `skipped`；转写分段没有 `time_ms` 时整条 Item 当作一个 Unit。
@@ -448,7 +448,7 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 |---|---|---|
 | `ThreadResolver` | `ItemThread` | 直接用写入时补好的 `thread_id`：默认值在写入时按 kind 算好（`domain/capture/threads.py`，conversation / document / custom / 音视频 = `external_id`，event、图片 = `auto:<subtype>`），写入方能看到实际归入的 thread |
 | `SegmentationPolicy` | `GapDurationSegmentation` | 硬切：相邻间隔 > GAP（5 分钟）；软切：累计 ≥ MAX（15 分钟）后在下一个“间隔 ≥ 2 秒或换说话人”处切；强切：≥ 1.5 × MAX；尾部闭合：`now − max(尾部最后 end_at, 尾部最后到达时间) ≥ SILENCE`（10 分钟）。都是 `【初值】`。密级不参与；很短的段照样成段；存量导入中间立即硬切 |
-| `SegmentRenderer` | `TimelineRenderer(merge_speaker=True)`（通用，对话用 `merge_speaker=False`） | 条目：同一说话人连续的 Unit 合并成一条；纯文本：每条一行 `[HH:MM:SS] {{p_3}}：文本`（`utc_offset` 换算的本地时间；没有说话人时省略“名字：”，这一行写法是通用渲染器的默认，各 kind 都能直接用）；`data` 为空；每个来源文件一个 `audio` 附件（`range_ms`、`anchor_at`）。去口水词、纠错以后用组合的 `Cleaner`，先透传 |
+| `SegmentRenderer` | `TimelineRenderer(merge_speaker=True)`（通用，对话用 `merge_speaker=False`） | 条目：同一说话人连续的 Unit 合并成一条（连续同源 `audio` 块同步合并 `time_ms` 与 `description`）；纯文本 `text`：有说话人时每条一行 `[HH:MM:SS] {{p_3}}：文本`，无说话人时按顺序输出正文块与媒体块的 `[类型：description]`；不维护冗余的顶层 `attachments` 或 `data`；底层数据库用 `kristal_segments.data` 持久化段序号 `{"seq": n}`（零 DDL）。T2 从原始文件/视频派生的子图片 `Blob` 按 `(domain, user, owner_app_id, sha256)` 去重，并通过 `kristal_item_blobs` 绑定母 `item_id` 继承权限与删除生命周期 |
 | `SegmentUnderstander` | `LlmUnderstander`（各 kind 共用） | 经 `Generator` 端口调模型（提示词 `domain/observation/understanding.py`，对所有素材通用）：输入纯文本（上限 12000 字）、素材说明（各层 `context` 合并）、`context_for` 给的进展、人物表；输出标题、摘要（≤300 字）、标签，以及附加产出 `understanding`：场景、话题清单（最多 12 条，每条：一句话、方式、谁的事、篇幅、高影响领域、原话；用户自己的事和高影响的事一条不漏，[life-events.md](life-events.md)）、情绪。话题清单是归事件的原料，存在 `mem_segments.understanding`；存量用 `scripts/backfill_understanding.py` 只补这一列（不改段的身份和其他字段，不写 revision 日志）。`MockGenerator` 下：标题“kind/subtype HH:MM–HH:MM”、摘要取前两行、每行一个话题（最多 3 个） |
 | `IdentityResolver`（可选）| `LlmIdentityResolver`（**现在语音线、转写线都不配**：服务不自己认人；实现保留，下面是配上时的做法；阶段 `observation.identify.<规则包>`）| **先认人、再理解**。只在这一段里有要认的人（服务自己建的、没确认过的；或确认过但还没有名字的，后者只补名字）时调一次模型（提示词 `domain/observation/identities.py`）：输入这一段的纯文本、这一段里的人、用户已经认识但这一段里还没出现的人（最近出现的前 30 个 `【初值】`，带名字、读音、其他叫法、关系、描述）；输出每个未知的人“是已认识的谁（`same_as`）、素材里怎么称呼他（`name`）、依据的原话”。模型的判断照办，代码只挡物理上不成立的（`guard`）：一人一个结论；不能判给已经在这一段里的人；两个人判成同一个人或同一个名字（读音相同也算）都不认。人物服务落地（`PersonService.apply_identities`）：`same_as` → 并进那个人；只有称呼 → 按字、按读音对上唯一一个已认识的人也并进去，否则起名并当成确定的（置信度 0.85 `【初值】`，来源仍是 `inferred`）。这种合并不是用户订正：归属不改成 `user`（靠重定向读到保留的人），听到的写法不进别名，读音对不上的才追加到 `spoken_names`，保留的人的名字、别名不动|
 | `ObservationBuilder` | `TieredSummaryBuilder` | 密级从严到宽编号 0–3，段的密级取段内最严；v 档只吸收不比 v 严的段；`absorb` 更新所有 v ≤ s 的档；`context_for(s)` 给 s 档的进展：进度线 = 最近 8 段标题，最近进展 = 最后一段摘要（不调模型） |
@@ -466,19 +466,31 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 | 合并人物 | 源的归属改给目标；只重写“当时写错了”的段：两人同时出现过的段（被写成了两个人）；合并进用户本人时是源出现过的全部段。各自单独出现的段不重写，读取时渲染成同一个名字 |
 | 人物改名、改描述、改关系 | 不重新生成，读取时渲染 |
 
-### 6.6 其他 kind（只定策略，不实现）
+### 6.6 标准类型进度与待开放清单
 
-| kind | `UnitExtractor` | `SegmentationPolicy` | `SegmentRenderer` | 依赖 / 难点 |
-|---|---|---|---|---|
-| `conversation/transcript.*`（✅ `transcript_profile`，`kinds/conversation.py`） | 一条消息（一句话） | 复用 `GapDurationSegmentation`（同语音线） | `TimelineRenderer(merge_speaker=True)`，没有原声附件 | 消息没有结束时间，按 `at` 切段；续写见 §6.3 |
-| `conversation/chat.*`（✅ `chat_profile`） | 一条消息；`role: assistant` 标成 assistant，切段时按写入时的归属换成 app 的 agent 人物；`system`、`tool` 不展开 | `MessageCountSegmentation`：间隔 > 30 分钟硬切，攒满 60 条后在“间隔 ≥ 60 秒或换人”处切，满 90 条强切【初值】；尾部闭合同语音线 | `TimelineRenderer(merge_speaker=False)`：一条消息一条 | 场景说明“即时聊天”拼在素材说明前交给理解（`observation.understand.chat`） |
-| `conversation/agent.session`（✅ `agent_session_profile`） | 同 chat | 同 chat，但不按间隔硬切（一次会话一段，间隔上限 7 天【初值】） | 同 chat | 场景说明“用户和 AI 助手的会话”（`observation.understand.agent_session`）；工具调用以后压成一句 |
-| 其他 `conversation` | 一条消息 | 同 chat；以后加话题闭合 | 正文保留，工具调用压成一句，去掉 `thinking`、`system` | `session` 密级的组带会话 |
-| 视频 `media` | 同音频 + 关键帧 | 复用 `GapDurationSegmentation` | 转写 + 关键帧描述 | 抽帧、`Captioner`；帧和转写对齐 |
-| 图片 `media` | 一张图 | 相邻间隔 > 2 小时 | 描述 + OCR | 截图量大，先去重、降频 |
-| `document` | 章节 / 标题块 | 短文一段，长文按章节 | 清洗后的正文 | 章节识别、PDF 解析 |
-| `event` | 一条读数 | 用户时区自然日（可按 subtype 改窗口） | 降采样序列 + 统计文字 | 同一天多设备、不同密级 |
-| `custom` | 一条 Item | 同 `document` | `memory_fields` 白名单 + 注册的 `context` | 字段说明合并 |
+#### （1）第一期公开的 8 种标准 `kind/subtype` 全链路进度表
+
+| 批次 | `kind/subtype` | Item 写入校验 | T2 `Segment` 切段与多模态转译 | 记忆切面消费接入 | 当前状态与说明 |
+|---|---|---|---|---|---|
+| **批次 1** | `conversation/transcript.ambient` | ✅ 已就绪 | ✅ 已接入（`transcript_profile`，按间隔+时长切段） | ✅ `life_timeline`、`social_graph`、`ExternalMemoryModel` | 待批次 1 复核内嵌媒体描述与信噪比策略 |
+| **批次 1** | `conversation/agent.session` | ✅ 已就绪（支持主会话 QA 及工具轮保真） | ✅ 已接入（`agent_session_profile`，按会话/条数切段） | ✅ `social_graph`（默认）、可选外部记忆 | 待批次 1 补齐内嵌图片文本化与切面信噪比准入（JEV Gate） |
+| **批次 2** | `document/note` | ✅ 已就绪 | ⏳ 待开发（按段落/标题切段 + 内嵌图文本化） | ⏳ 待接入 | 当前 `segmenting = skipped`，批次 2 实现 |
+| **批次 2** | `document/doc` | ✅ 已就绪 | ⏳ 待开发（复用文档切段策略） | ⏳ 待评估信噪比后按需接入 | 当前 `segmenting = skipped`，批次 2 实现 |
+| **批次 3** | `media/file` | ✅ 已就绪 | ⏳ 待开发（成熟开源库解析 PDF/Office/表格 → Markdown + 抠图存派生 `Blob`） | ⏳ 待评估信噪比后按需接入 | 当前 `segmenting = skipped`，批次 3 实现 |
+| **批次 4** | `media/image` | ✅ 已就绪（支持单图 `ref` 与组图 `files`） | ⏳ 待开发（多模态工具底座生成详述+OCR `description`） | ⏳ 待接入 | 当前 `segmenting = skipped`，批次 4 实现 |
+| **批次 4** | `media/audio` | ✅ 已就绪 | 🟡 自带 `transcript` 已打通（产出 `audio` 块 + `time_ms`）；无转写自动理解待批次 4 补齐 | ✅ `life_timeline`、`social_graph` | 无转写音频当前 `segmenting = skipped`，批次 4 补齐 |
+| **批次 4** | `media/video` | ✅ 已就绪 | ⏳ 待开发（多模态剧本理解 → 按分镜 `time_ms` 逻辑切段） | ⏳ 待接入 | 当前 `segmenting = skipped`，批次 4 实现 |
+
+#### （2）暂缓开放的 21 种细分 `kind/subtype`（内部演进 TODO）
+
+以下类型暂不出现在 `catalog.json` 与 `GET /v1/types` 中（未开放前提交返回 `422 schema_invalid`），待第一期 8 种基础类型跑通并有明确业务需求后再按批开放：
+
+| `kind` | 暂缓的 `subtype` 清单（共 21 种） | 演进定位 |
+|---|---|---|
+| `conversation`（4 种） | `transcript.meeting`、`transcript.call`、`chat.im`、`support.ticket` | 会议/通话专用转写、人与人 IM 聊天、客服工单 |
+| `media`（6 种） | `recording.ambient`、`recording.meeting`、`recording.call`、`photo`、`screen.screenshot`、`screen.video` | 细分录音场景、生活相册与高频截屏/录屏去重降频 |
+| `document`（5 种） | `web.clip`、`web.article`、`paper`、`web.video_page`、`web.chat` | 浏览器剪藏、网页阅读、学术论文与网页对话 |
+| `event`（6 种） | `health.heart_rate`、`health.blood_pressure`、`health.workout`、`health.sleep`、`app.usage`、`location.visit` | 穿戴设备体征、运动睡眠、屏幕使用与位置驻留聚合 |
 
 ## 7. 记忆层：人生叙事 `LifeTimelineModel`
 

@@ -40,7 +40,7 @@ def recording(ext, offset_min, thread="meeting-1", texts=("这周把检索方案
     at = (START + timedelta(minutes=offset_min)).astimezone(BEIJING).isoformat()
     segs = [{"time_ms": [i * 5000, i * 5000 + 4000], "sender": {"id": "s1" if i % 2 == 0 else "s2"}, "text": t}
             for i, t in enumerate(texts)]
-    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
             "external_id": ext, "thread_id": thread, "occurred_at": at, "payload": {
                 "media_type": "audio", "ref": {"blob_id": "blob_101"},
                 "participants": [{"id": "s1", "person_id": "p_3", "name": "张总"}, {"id": "s2", "role": "user"}],
@@ -148,9 +148,9 @@ def test_transcript_without_audio_goes_through_the_same_pipeline(env):
     queue.run_until_idle()
     p = rt(svc)
     [seg] = p.segments.between("demo", "u_alice", START - timedelta(days=1), START + timedelta(days=1))
-    assert (seg.kind, seg.subtype) == ("conversation", "transcript.ambient") and seg.attachments == []
+    assert (seg.kind, seg.subtype) == ("conversation", "transcript.ambient") and seg.seq == 0
     assert "{{p_3}}：这周把检索方案定下来。" in seg.text and "{{me}}：我倾向混合检索。" in seg.text
-    assert seg.sources[0]["locator"] == {"message_id": "m0"}
+    assert seg.sources[0]["locator"] == {"message_ids": ["m0", "m1"]}
     assert svc.ctx.items.get("demo", "u_alice", r["item_id"]).processing["segmenting"] == "done"
     assert p.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-10")  # 和音频一样进人生叙事
 
@@ -213,7 +213,7 @@ def test_context_withheld_ticket_flow(env):
     pkg = ctx_query(svc, AS, time_range=WEEK, access={"session_id": "s1"})
     assert not pkg["complete"] and pkg["sections"][0]["memories"] == [] and not pkg["sections"][0]["complete"]
     [w] = pkg["withheld"]
-    assert (w["owner_app_id"], w["kind"], w["subtype"], w["count"]) == ("recorder", "media", "recording.meeting", 1)
+    assert (w["owner_app_id"], w["kind"], w["subtype"], w["count"]) == ("recorder", "media", "audio", 1)
     from kristal.api.access.authorization import ApproveRequest, TicketReadRequest
     svc.authorization.approve(AS, ApproveRequest.model_validate({"level": "once",
                                                                  "grants": [{"ticket": w["ticket"], "all": True}]}))
@@ -556,7 +556,7 @@ def test_mock_story_end_to_end(env):
                               datetime(2026, 11, 13, tzinfo=timezone.utc))
     assert len(segs) == 5  # 周会 3 个文件合成 1 段、电话乱序 2 个文件合成 1 段、午饭、评审（覆盖后）、散步
     meeting = next(s for s in segs if len(s.sources) == 3)
-    call = next(s for s in segs if s.subtype == "recording.call")
+    call = next(s for s in segs if "降温" in s.text)
     assert len(call.sources) == 2 and call.text.index("降温") < call.text.index("粤菜馆")  # 按发生时间，不按到达顺序
     review = next(s for s in segs if "二十毫秒" in s.text)
     assert review.segment_id != old_review.segment_id  # 覆盖后的新段替代了旧段
@@ -583,7 +583,7 @@ def local_rec(ext, at: datetime, texts, thread=None):
     """一段录音：at 是用户当地的时间（带用户所在地的偏移），句子每隔 20 秒一句。"""
     segs = [{"time_ms": [i * 20000, i * 20000 + 15000], "sender": {"id": "s1" if i % 2 == 0 else "s2"}, "text": t}
             for i, t in enumerate(texts)]
-    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
             "external_id": ext, "thread_id": thread or ext, "occurred_at": at.isoformat(), "payload": {
                 "media_type": "audio", "ref": {"blob_id": "blob_101"},
                 "participants": [{"id": "s1", "person_id": "p_3", "name": "张总"}, {"id": "s2", "role": "user"}],
@@ -628,8 +628,8 @@ EXPECTED_LOCAL_STORY = {
     # 还在录的那一天：还没有段（尾部没闭合），但标着在等素材；前一天不受影响
     "while_recording": {"2026-11-10": ("ready", False), "2026-11-11": ("none", True)},
     # mock 标题里是这一段的当地时间：各时区都是用户自己的 08:00、23:40、07:30
-    "days": {9: [], 10: ["media/recording.meeting 08:00–08:00", "media/recording.meeting 23:40–23:41"],
-             11: ["media/recording.meeting 07:30–07:30"], 12: []},
+    "days": {9: [], 10: ["media/audio 08:00–08:00", "media/audio 23:40–23:41"],
+             11: ["media/audio 07:30–07:30"], 12: []},
     "day_versions": {9: None, 10: 2, 11: 1, 12: None},
     "late_call_day": "2026-11-10",
     "profile_snapshots": ["2026-11-10", "2026-11-11"],
@@ -717,7 +717,7 @@ def test_extension_without_touching_orchestration(env):
 
     p = rt(svc)
     p.models.get("life_timeline").sources = ("*/*",)   # 这里测的是扩展点；线上人生叙事目前只读录音场景
-    p.profiles.register(replace(audio_profile(gen), name="ticket", selector="conversation/support.ticket",
+    p.profiles.register(replace(audio_profile(gen), name="ticket", selector="conversation/x.assistant.ticket",
                                 units=MessageUnits(), renderer=TimelineRenderer(merge_speaker=False),
                                 accepts=lambda item: item.kind is Kind.CONVERSATION))
 
@@ -754,7 +754,7 @@ def test_extension_without_touching_orchestration(env):
             return dict(record.data)
 
     p.models.register(DailyTopics())
-    conv = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "support.ticket",
+    conv = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "x.assistant.ticket",
             "external_id": "ext-chat", "occurred_at": "2026-11-10T11:00:00+08:00", "payload": {"messages": [
                 {"id": "m1", "role": "user", "at": "2026-11-10T11:00:00+08:00", "content": [{"type": "text", "text": "在吗"}]},
                 {"id": "m2", "role": "assistant", "at": "2026-11-10T11:00:05+08:00",
@@ -945,8 +945,8 @@ def test_life_timeline_withheld_per_page_and_ticket(env):
     _days(svc, queue, 2, ext="a")  # 11-10、11-11：录音机的会议录音，mock 数据里共享给了助理
     # 11-12、11-13：通话录音，密级 once，助理需要确认（叙事的配料表带上了它）
     for i in (2, 3):
-        it = recording(f"b-{i}", i * 24 * 60, thread=f"b-t{i}")
-        it["subtype"], it["visibility"] = "recording.call", "once"
+        it = transcript(f"b-{i}", [(i * 24 * 60, True, "私密通话。")], thread=f"b-t{i}")
+        it["visibility"] = "once"
         write(svc, it)
     queue.run_until_idle()
     page1 = lt_list(svc, AS, limit=1, order="asc")
@@ -966,7 +966,7 @@ def test_life_timeline_withheld_per_page_and_ticket(env):
     assert counts == [2, 0]
     from kristal.api.access.authorization import ApproveRequest, TicketReadRequest
     w = page2["withheld"][0]
-    assert (w["subtype"], w["by_visibility"]) == ("recording.call", {"once": 2})
+    assert (w["subtype"], w["by_visibility"]) == ("transcript.ambient", {"once": 2})
     svc.authorization.approve(AS, ApproveRequest.model_validate({"level": "once",
                                                                  "grants": [{"ticket": w["ticket"], "all": True}]}))
     got = svc.authorization.ticket_read(AS, w["ticket"], TicketReadRequest())
@@ -1207,7 +1207,7 @@ def test_memory_type_only_marks_units_for_the_materials_it_reads(env):
     changes = p.segments.log_after("demo", "u_alice", 0, 10)
     assert changes and all(c.kind == "media" and c.subtype for c in changes)  # 变化记录带着素材类型
     del model.sources
-    assert model.consumes("media", "recording.ambient") and model.consumes("", "")
+    assert model.consumes("media", "audio") and model.consumes("", "")
 
 
 def test_lane_follows_the_newest_content_not_the_start(env):

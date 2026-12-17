@@ -175,7 +175,7 @@ def test_every_person_api_rejects_other_users_codes(svc):
 def recording(ext: str, at: datetime = START, segs=None, participants=None):
     segs = segs or [(0, 4500, "s1", "这周先把检索方案定下来。"), (5000, 9500, "s2", "我倾向混合检索。"),
                     (10000, 14500, "s3", "对比数据我来准备。")]
-    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
             "external_id": ext, "occurred_at": at.astimezone(BEIJING).isoformat(), "payload": {
                 "media_type": "audio", "ref": {"blob_id": "blob_101"},
                 "participants": participants or [{"id": "s1", "person_id": "p_3"}, {"id": "s2", "role": "user"},
@@ -934,7 +934,7 @@ def test_correction_updates_the_scene(svc):
     from kristal.api.capture.items import ItemsBatchRequest
     svc.ctx.recognition.identifier = FixedIdentifier(lambda s, c: ("p_3", 0.93))
     svc.identity.identify(REC, scene_req([spk("spk1", 0, 4500)], thread="meet-7"))
-    item = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+    item = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
             "external_id": "meet-7-1", "thread_id": "meet-7", "occurred_at": "2026-11-10T10:00:00+08:00", "payload": {
                 "media_type": "audio", "ref": {"blob_id": "blob_101"},
                 "participants": [{"id": "spk1", "person_id": "p_3"}],
@@ -968,7 +968,7 @@ def test_write_time_attribution_and_search_by_sound(svc):
     people = {p.person_id for p in svc.ctx.people.repo.list("demo", "u_alice")}
 
     def write(name, ext):
-        item = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+        item = {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
                 "external_id": ext, "occurred_at": "2026-11-10T10:00:00+08:00", "payload": {
                     "media_type": "audio", "ref": {"blob_id": "blob_101"}, "participants": [{"id": "s1", "name": name}],
                     "transcript": {"segments": [{"time_ms": [0, 4000], "sender": {"id": "s1"}, "text": "好的"}]}}}

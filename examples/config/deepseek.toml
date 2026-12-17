@@ -22,3 +22,6 @@ dimensions = 1024
 base_url = "https://api.jina.ai/v1"
 api_key_env = "JINA_API_KEY"
 model = "jina-reranker-v2-base-multilingual"
+
+[jev]
+provider = "mock"

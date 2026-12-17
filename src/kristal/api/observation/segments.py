@@ -13,6 +13,7 @@ from ..memory.context import Mention
 class SegmentOut(Out):
     segment_id: str
     observation_id: str
+    seq: int
     owner_app_id: str
     owner_app_name: str | None = None
     kind: Kind
@@ -21,12 +22,10 @@ class SegmentOut(Out):
     utc_offset: str
     entries: list[dict[str, Any]] | None = None
     text: str | None = None
-    data: dict[str, Any]
     title: str
     summary: str
     tags: list[str]
     mentions: list[Mention]
-    attachments: list[dict[str, Any]]
     sources: list[dict[str, Any]]
     visibility: Visibility
     created_at: str

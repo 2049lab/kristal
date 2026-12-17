@@ -333,8 +333,8 @@ def _decode_cast(codec: PersonCodec, cast: list[dict[str, Any]]) -> list[dict[st
 class LifeTimelineModel(MemoryModel):
     narration = "third"  # 旁观者的第三人称小说体
     memory_type = MemoryType.LIFE_TIMELINE
-    # 读哪些素材：先只读录音场景（转写、带转写的录音），新的采集源接入、验证过再逐步放开
-    sources = ("conversation/transcript.*", "media/recording.*")
+    # 读哪些素材：先消费第一期已接入观察层的环境转写与音频，后续标准类型验证信噪比后再逐步放开
+    sources = ("conversation/transcript.ambient", "media/audio")
     params_model = LifeTimelineParams
     default_limit = 20
     debounce_seconds = 1800
@@ -735,7 +735,7 @@ class LifeTimelineModel(MemoryModel):
     def _gather_day(self, key: UserKey, unit: str, day: date, reader: MemoryReader) -> BuildInput:
         # 段落库时已按自己的时区算好挂在哪一天（Segment.local_day），直接按这一天取
         segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype, s.owner_app_id)]
-        segs.sort(key=lambda s: (s.start_at, s.segment_id))
+        segs.sort(key=lambda s: (s.start_at, s.seq, s.segment_id))
         primary, budget = [], PRIMARY_TEXT_BUDGET
         share = budget // max(1, len(segs))
         for i, s in enumerate(segs, 1):

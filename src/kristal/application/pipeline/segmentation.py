@@ -83,13 +83,13 @@ class SegmentObservation(TaskHandler):
         work: dict[UnitRef, Unit] = {x.ref: x for x in new_units}
         # 按（原文, 位置）找回：这些原文没有新版本，展开的就是它当前的内容；对话续写后保留下来的段，
         # 引用里记的还是续写前的版本号（消息没变，段的身份按内容算，见 Unit.content_rev）
-        wanted = {(r.item_id, r.locator) for r in keep_refs}
+        wanted = {(r.item_id, r.locator, r.seq) for r in keep_refs}
         for iid in {r.item_id for r in keep_refs}:
             it = items.get(iid)
             if it is None:
                 continue  # 原文被删了（没进入观察层的才能删），它的单元自然消失
             for x in profile.units.extract(it):
-                if (x.item_id, x.ref.locator) in wanted:
+                if (x.item_id, x.ref.locator, x.ref.seq) in wanted:
                     work[x.ref] = x
         # 说话人以归属表为准（唯一事实来源）；用户订正过的单元身份带上新说话人，所在的段才会重写（一次批量查询）。
         # 调用方给的人物代号不存在（不是这个用户的、写错了）时按没有身份处理：写成“其他人”，不让不存在的代号进段
@@ -132,7 +132,7 @@ class SegmentObservation(TaskHandler):
                 superseded.pop(old_by_key[key].segment_id, None)
             else:
                 drafts.append(dr)
-        drafts.sort(key=lambda x: x.start)
+        drafts.sort(key=lambda x: (x.start, min(u.seq for u in x.units)))
         deferred = drafts[MAX_DRAFTS_PER_RUN:]  # 这次不生成的段：单元放回尾部，下一次 T2 接着切
         drafts = drafts[:MAX_DRAFTS_PER_RUN]
         step("5 切段", f"切出 {len(plan.closed)} 段闭合的：{len(plan.closed) - len(drafts) - len(deferred)} 段和旧段完全一样（不重新生成），"
@@ -141,10 +141,12 @@ class SegmentObservation(TaskHandler):
              still_superseded=sorted(superseded))
 
         # 6. 逐段渲染、理解（调模型，事务外）
-        state = obs.state if not superseded else profile.builder.rebuild(
-            [s for s in rt.segments.of_observation(d, u, oid, now - timedelta(days=36500), now + timedelta(days=36500))
-             if s.segment_id not in superseded])
+        kept_segs = [s for s in rt.segments.of_observation(d, u, oid, now - timedelta(days=36500), now + timedelta(days=36500))
+                     if s.segment_id not in superseded]
+        state = obs.state if not superseded else profile.builder.rebuild(kept_segs)
         material = rt.material_of(items.get(next(iter(items))) if items else None, obs)
+        sup_seqs = sorted(s.seq for s in superseded.values())
+        base_seq = (max(s.seq for s in kept_segs) + 1) if kept_segs else 0
         new_segments: list[Segment] = []
         for n, dr in enumerate(drafts, 1):
             r = profile.renderer.render(dr)
@@ -154,11 +156,12 @@ class SegmentObservation(TaskHandler):
             und = profile.understander.understand(r, UnderstandContext(
                 material, progress, rt.persons(d, u, r.persons), task.trace))
             key = dr.key(oid)
+            seq = sup_seqs[n - 1] if sup_seqs and len(sup_seqs) == len(drafts) else base_seq + n - 1
             seg = Segment(Segment.segment_id_of(key), key, d, u, oid, obs.owner_app_id, obs.kind, obs.subtype, r.start,
-                          r.end, r.utc_offset, r.entries, r.text, r.data, und.title, und.summary, list(und.tags),
-                          r.attachments, r.sources, r.persons, r.label.label_id(d, u), r.label, dr.refs,
+                          r.end, r.utc_offset, r.entries, r.text, und.title, und.summary, list(und.tags),
+                          r.sources, r.persons, r.label.label_id(d, u), r.label, dr.refs,
                           r.person_hints, supersedes=sorted(superseded), created_at=timeutil.iso(now),
-                          understanding=und.extra())
+                          understanding=und.extra(), seq=seq)
             new_segments.append(seg)
             state = profile.builder.absorb(state, seg)
             step("6 理解", f"第 {n}/{len(drafts)} 段理解完成：{seg.segment_id}「{und.title}」", understanding=und, segment=seg)

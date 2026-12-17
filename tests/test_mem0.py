@@ -71,7 +71,7 @@ def _query(svc, caller, q):
 def test_full_chain_with_raw_messages(tmp_path):
     svc, clock, queue, m, gen = _env(tmp_path, infer=False)
     msgs = [_msg("a", "user", 0, "我喜欢吃香菜"), _msg("b", "user", 1, "我住在杭州")]
-    [r] = _write(svc, ASSIST, _item("chat.im", "c1", msgs))
+    [r] = _write(svc, ASSIST, _item("agent.session", "c1", msgs))
     _run(clock, queue)
     [(ns, texts)] = _all(m).items()
     assert len(texts) == 2 and all(t.startswith("[2026-11-10 ") for t in texts)    # 时间写进文本
@@ -84,7 +84,7 @@ def test_full_chain_with_raw_messages(tmp_path):
     assert _query(svc, REC, "杭州") == []
 
     # 覆盖：先删旧版，同批没变的单元补写回来
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我不喜欢吃香菜"), msgs[1]]))
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "我不喜欢吃香菜"), msgs[1]]))
     _run(clock, queue)
     texts = _all(m)[ns]
     assert len(texts) == 2 and any("我不喜欢吃香菜" in t for t in texts) and any("杭州" in t for t in texts)
@@ -109,7 +109,7 @@ def test_full_chain_with_raw_messages(tmp_path):
 
 def test_extraction_goes_through_the_kristal_model_stage(tmp_path):
     svc, clock, queue, m, gen = _env(tmp_path, infer=True)
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我下周三去杭州出差")]))
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "我下周三去杭州出差")]))
     _run(clock, queue)
     assert "mem0.extract" in gen.calls                                # 抽取走 Kristal 的模型阶段
     [(ns, texts)] = _all(m).items()
@@ -139,7 +139,7 @@ def test_library_with_mem0_enabled_in_configuration(tmp_path):
                  memory_types=cfg) as k:
         assert "mem0" in k.runtime.pipeline.models.types()
         k.add([{"role": "user", "content": "我下周三去杭州出差", "at": "2026-11-20T09:00:00+08:00"}], user_id="alice",
-              subtype="chat.im")
+              subtype="agent.session")
         assert k.flush(120)                                                # 默认 flush 也等 mem0 同步完
         sections = {s["memory_type"]: s for s in k.context("alice", "杭州")["sections"]}
         assert sections["mem0"]["memories"] and "杭州" in sections["mem0"]["memories"][0]["content"]
@@ -185,7 +185,7 @@ def test_each_add_tells_mem0_the_message_date_and_language(tmp_path):
         return run(spec, payload, trace=trace)
 
     gen.run = spy
-    _write(svc, ASSIST, _item("chat.im", "c1", [_msg("a", "user", 0, "我下周三去杭州")]))
+    _write(svc, ASSIST, _item("agent.session", "c1", [_msg("a", "user", 0, "我下周三去杭州")]))
     _run(clock, queue)
     [prompt] = seen
     assert "These messages were sent on 2026-11-10 (Tuesday)" in prompt

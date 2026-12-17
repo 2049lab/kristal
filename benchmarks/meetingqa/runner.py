@@ -372,7 +372,7 @@ class MeetingQAHarness(BenchmarkHarness):
                      "name": t["speaker"], "person_id": person_ids[t["speaker"]]}
                     for i, t in enumerate(turns)]
             msg_total += len(msgs)
-            items.append(k._conversation(msgs, mtg["meeting_id"], mtg["meeting_id"], "transcript.meeting", None))
+            items.append(k._conversation(msgs, mtg["meeting_id"], mtg["meeting_id"], "transcript.ambient", None))
         for start in range(0, len(items), INGEST_BATCH_SIZE):
             res = k.add(items=items[start:start + INGEST_BATCH_SIZE], user_id=case.user_id)
             bad = [r for r in res if r.get("status") not in ("accepted", "updated", "duplicate")]

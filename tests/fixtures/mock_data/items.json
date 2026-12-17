@@ -6,7 +6,7 @@
       "user_id": "u_alice",
       "owner_app_id": "recorder",
       "kind": "media",
-      "subtype": "recording.meeting",
+      "subtype": "audio",
       "external_id": "rec-20261103-weekly",
       "schema_version": "1.0",
       "kind_version": "1",
@@ -89,7 +89,7 @@
       "user_id": "u_alice",
       "owner_app_id": "recorder",
       "kind": "media",
-      "subtype": "recording.meeting",
+      "subtype": "audio",
       "external_id": "rec-20261105-review",
       "schema_version": "1.0",
       "kind_version": "1",
@@ -156,8 +156,8 @@
       "account_domain": "demo",
       "user_id": "u_alice",
       "owner_app_id": "recorder",
-      "kind": "media",
-      "subtype": "recording.call",
+      "kind": "conversation",
+      "subtype": "transcript.ambient",
       "external_id": "call-20261106-bank",
       "schema_version": "1.0",
       "kind_version": "1",
@@ -165,12 +165,6 @@
       "visibility": "once",
       "visibility_source": "declared",
       "payload": {
-        "media_type": "audio",
-        "ref": {
-          "blob_id": "blob_103"
-        },
-        "mime_type": "audio/mp4",
-        "duration_ms": 10000,
         "participants": [
           {
             "id": "s1",
@@ -182,33 +176,36 @@
             "role": "user"
           }
         ],
-        "transcript": {
-          "text": "请报一下卡号后四位。1234。",
-          "language": "zh",
-          "source": "asr",
-          "segments": [
-            {
-              "time_ms": [
-                0,
-                4500
-              ],
-              "sender": {
-                "id": "s1"
-              },
-              "text": "请报一下卡号后四位。"
+        "messages": [
+          {
+            "id": "m1",
+            "role": "participant",
+            "sender": {
+              "id": "s1"
             },
-            {
-              "time_ms": [
-                5000,
-                9500
-              ],
-              "sender": {
-                "id": "s2"
-              },
-              "text": "1234。"
-            }
-          ]
-        }
+            "at": "2026-11-06T17:00:00+08:00",
+            "content": [
+              {
+                "type": "text",
+                "text": "请报一下卡号后四位。"
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "role": "user",
+            "sender": {
+              "id": "s2"
+            },
+            "at": "2026-11-06T17:00:05+08:00",
+            "content": [
+              {
+                "type": "text",
+                "text": "1234。"
+              }
+            ]
+          }
+        ]
       },
       "source": {
         "origin": "glasses"
@@ -276,7 +273,7 @@
       "user_id": "u_alice",
       "owner_app_id": "assistant",
       "kind": "conversation",
-      "subtype": "chat.im",
+      "subtype": "agent.session",
       "external_id": "chat-20261107-dinner",
       "schema_version": "1.0",
       "kind_version": "1",
@@ -316,7 +313,7 @@
       "user_id": "u_bob",
       "owner_app_id": "assistant",
       "kind": "conversation",
-      "subtype": "chat.im",
+      "subtype": "agent.session",
       "external_id": "chat-20261106-guitar",
       "schema_version": "1.0",
       "kind_version": "1",

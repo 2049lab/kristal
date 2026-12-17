@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .. import timeutil
 from ..graph.directory import ME, PersonCard
-from ..observation.model import FILE_BLOCKS, Segment, SegmentChange
+from ..observation.model import FILE_BLOCKS, Segment, SegmentChange, render_content_text
 from ..ports import Generator
 from .base import MemoryModel, MemoryReader, RecallQuery, RecallScope, MemoryQuery
 from .model import BuildInput, Candidate, MemoryDraft, MemoryRecord, UserKey
@@ -114,9 +114,12 @@ class Ledger:
         return {"namespace": self.namespace, "revision": self.revision, "units": self.units}
 
 
-def unit_ref(entry: Mapping[str, Any]) -> str:
+def unit_ref(entry: Mapping[str, Any], idx: int = 0) -> str:
     src = entry.get("source") or {}
-    return f"{src.get('item_id')}#{json.dumps(src.get('locator') or {}, ensure_ascii=False, sort_keys=True)}"
+    loc = src.get("locator")
+    if loc:
+        return f"{src.get('item_id')}#{json.dumps(loc, ensure_ascii=False, sort_keys=True)}"
+    return f"{src.get('item_id')}#{idx}"
 
 
 def _rev(entry: Mapping[str, Any]) -> str:
@@ -124,15 +127,8 @@ def _rev(entry: Mapping[str, Any]) -> str:
     return hashlib.sha1(json.dumps(body, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def _text(content: Sequence[Mapping[str, Any]]) -> str:
-    parts = []
-    for b in content:
-        if b.get("type") == "text":
-            parts.append(str(b.get("text") or ""))
-        elif b.get("type") in FILE_BLOCKS:
-            name = str(b.get("name") or "").strip()
-            parts.append(f"[{FILE_BLOCKS[b['type']]}：{name}]" if name else f"[{FILE_BLOCKS[b['type']]}]")
-    return " ".join(p for p in parts if p).strip()
+def _text(content: Sequence[Mapping[str, Any]], *, spoken: bool = False) -> str:
+    return render_content_text(content, spoken=spoken)
 
 
 def _speaker_label(speaker: str | None, role: str | None, card: PersonCard | None) -> str:
@@ -151,15 +147,24 @@ def _speaker_label(speaker: str | None, role: str | None, card: PersonCard | Non
 
 
 def units_of(segment: Segment, persons: Mapping[str, PersonCard]) -> list[ExternalUnit]:
-    """一个段 → 单元（按 entries，一条消息、一句话一个）。"""
+    """段 → 交给外部框架的纯文本消费单元：对话/多说话人按轮次提取（含媒体块 description），无说话人切片直接消费整段 Segment.text。"""
+    has_turns = str(segment.kind) == "conversation" or any(e.get("speaker") for e in segment.entries)
+    if not has_turns:
+        txt = (segment.text or "").strip()
+        if not txt:
+            return []
+        all_blocks = tuple(b for e in segment.entries for b in (e.get("content") or []))
+        rev = hashlib.sha1(json.dumps([txt, timeutil.iso(segment.start_at)], ensure_ascii=False).encode()).hexdigest()[:16]
+        return [ExternalUnit(f"seg:{segment.segment_id}", segment.segment_id, segment.start_at, segment.utc_offset,
+                             None, "", None, txt, all_blocks, rev)]
     out = []
-    for e in segment.entries:
+    for i, e in enumerate(segment.entries):
         speaker = e.get("speaker")
         card = persons.get(speaker) if speaker else None
         name = _speaker_label(speaker, e.get("role"), card)
-        out.append(ExternalUnit(unit_ref(e), segment.segment_id, timeutil.parse(e["at"]), segment.utc_offset, speaker,
-                                name, e.get("role"), _text(e.get("content") or []), tuple(e.get("content") or []),
-                                _rev(e)))
+        out.append(ExternalUnit(unit_ref(e, i), segment.segment_id, timeutil.parse(e["at"]), segment.utc_offset, speaker,
+                                name, e.get("role"), _text(e.get("content") or [], spoken=bool(speaker)),
+                                tuple(e.get("content") or []), _rev(e)))
     return out
 
 
@@ -280,8 +285,9 @@ class ExternalMemoryModel(MemoryModel):
                 break
         ids = list(dict.fromkeys(c.segment_id for c in changes))
         segs = {s.segment_id: s for s in reader.segments_by_ids(key, ids)} if ids else {}
-        touched_old = {ledger.units[r]["seg"] for s in segs.values() for e in s.entries
-                       if (r := unit_ref(e)) in ledger.units and ledger.units[r].get("seg") not in segs}
+        touched_old = {ledger.units[r]["seg"] for s in segs.values()
+                       for r in ([f"seg:{s.segment_id}"] + [unit_ref(e, i) for i, e in enumerate(s.entries)])
+                       if r in ledger.units and ledger.units[r].get("seg") not in segs}
         old_segs = {s.segment_id: s for s in reader.segments_by_ids(key, list(touched_old))} if touched_old else {}
         persons = self._persons(key, reader, (*segs.values(), *old_segs.values()))
         units = {sid: units_of(s, persons) for sid, s in segs.items()}

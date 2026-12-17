@@ -199,7 +199,7 @@ def recording(ext, offset_min, thread="meeting-1", texts=("这周把检索方案
     at = (START + timedelta(minutes=offset_min)).astimezone(BEIJING).isoformat()
     segs = [{"time_ms": [i * 5000, i * 5000 + 4000], "sender": {"id": "s1" if i % 2 == 0 else "s2"}, "text": t}
             for i, t in enumerate(texts)]
-    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": kw.get("subtype", "recording.meeting"),
+    return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": kw.get("subtype", "audio"),
             "external_id": ext, "thread_id": thread, "occurred_at": at, **({"visibility": kw["visibility"]} if "visibility" in kw else {}),
             "payload": {"media_type": "audio", "ref": {"blob_id": "blob_101"},
                         "participants": [{"id": "s1", "person_id": "p_3", "name": "张总"}, {"id": "s2", "role": "user"}],
@@ -308,7 +308,10 @@ def test_overwrite_moves_entries_and_empty_event_is_deleted(env):
 def test_events_permissions_and_withheld(env):
     """事件的权限按梗概的配料表：读取方对其中某类数据要确认时，事件进 withheld；批准后凭票据取回，形状同 events:get。"""
     svc, clock, queue, gen = env
-    it = recording("c-0", 0, subtype="recording.call", visibility="once")
+    it = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "transcript.ambient",
+          "external_id": "c-0", "occurred_at": START.astimezone(BEIJING).isoformat(), "visibility": "once",
+          "payload": {"messages": [{"id": "m1", "role": "user", "at": START.astimezone(BEIJING).isoformat(),
+                                    "content": [{"type": "text", "text": "这周把检索方案定下来。"}]}]}}
     write(svc, it)
     queue.run_until_idle()
     p = svc.ctx.pipeline
@@ -316,7 +319,7 @@ def test_events_permissions_and_withheld(env):
     mine = svc.life_events.list(REC, LifeEventsListRequest())
     assert mine["events"] == [] and mine["withheld"]  # once：没有权限设置时写入方自己也要确认（concepts §6.5）
     other = svc.life_events.list(AS, LifeEventsListRequest())
-    assert other["events"] == [] and not other["complete"] and other["withheld"][0]["subtype"] == "recording.call"
+    assert other["events"] == [] and not other["complete"] and other["withheld"][0]["subtype"] == "transcript.ambient"
     got = svc.life_events.get(AS, LifeEventsGetRequest(event_ids=[ev.event_id]))
     assert got["events"] == [] and got["withheld"]
     from kristal.api.access.authorization import ApproveRequest, TicketReadRequest

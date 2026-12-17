@@ -241,7 +241,7 @@ class SegmentAppService:
             rows = [s for s in rows if set(s.persons) & wanted_codes]
 
         readable, all_held = scope.split(rows)
-        key_fn = lambda s: (int(s.start_at.timestamp() * 1000), s.segment_id)
+        key_fn = lambda s: (int(s.start_at.timestamp() * 1000), s.seq, s.segment_id)
         readable.sort(key=key_fn, reverse=desc)
         all_held.sort(key=lambda pair: key_fn(pair[0]), reverse=desc)
 
@@ -270,8 +270,8 @@ class SegmentAppService:
                        has_more=has_more)
 
     @staticmethod
-    def _filter_held_window(all_held: SegHeld, key_fn: Callable[[Segment], tuple[int, str]], desc: bool,
-                            prev_bound: tuple[int, str] | None, last_bound: tuple[int, str] | None,
+    def _filter_held_window(all_held: SegHeld, key_fn: Callable[[Segment], tuple[int, int, str]], desc: bool,
+                            prev_bound: tuple[int, int, str] | None, last_bound: tuple[int, int, str] | None,
                             *, empty_page: bool) -> SegHeld:
         if not all_held:
             return []
@@ -384,6 +384,7 @@ class SegmentAppService:
             item: dict[str, Any] = {
                 "segment_id": s.segment_id,
                 "observation_id": s.observation_id,
+                "seq": s.seq,
                 "owner_app_id": s.owner_app_id,
                 "owner_app_name": self.ctx.app_name(s.owner_app_id),
                 "kind": str(s.kind),
@@ -395,12 +396,10 @@ class SegmentAppService:
                 item["entries"] = [self._render_entry(e, render_fn) for e in s.entries]
                 item["text"] = render_fn(s.text)
             item.update({
-                "data": s.data,
                 "title": render_fn(s.title),
                 "summary": render_fn(s.summary),
                 "tags": s.tags,
                 "mentions": self._mentions(lookup, " ".join("{{" + c + "}}" for c in s.persons)),
-                "attachments": s.attachments,
                 "sources": self._segment_sources(s),
                 "visibility": str(s.visibility),
                 "created_at": s.created_at,
@@ -431,7 +430,15 @@ class SegmentAppService:
 
     @staticmethod
     def _render_entry(e: dict[str, Any], render_fn: Callable[[str], str]) -> dict[str, Any]:
-        sp = e.get("speaker")
+        out = dict(e)
+        sp = out.get("speaker")
         if sp and (sp == ME or sp.startswith("p_")):
-            return {**e, "speaker": render_fn("{{" + sp + "}}") or ANONYMOUS}
-        return e
+            out["speaker"] = render_fn("{{" + sp + "}}") or ANONYMOUS
+        if "content" in out:
+            out["content"] = [
+                {**b, "description": render_fn(b["description"])}
+                if isinstance(b, dict) and isinstance(b.get("description"), str) and "{{" in b["description"]
+                else b
+                for b in out["content"]
+            ]
+        return out

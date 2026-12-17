@@ -11,7 +11,7 @@ from ...access.labels import strictness
 from ...graph.directory import ME, PersonCodec, token
 from ...models import ItemRecord
 from ...ports import Generator
-from ..model import FILE_BLOCKS, ObservationState, RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, \
+from ..model import ObservationState, RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, \
     Understanding, Unit
 from ..strategies import ObservationBuilder, SegmentationPolicy, \
     SegmentRenderer, SegmentUnderstander, ThreadResolver, UnderstandContext
@@ -55,7 +55,7 @@ class GapDurationSegmentation(SegmentationPolicy):
     def plan(self, units: Sequence[Unit], tail: TailState, now: datetime) -> SegmentPlan:
         groups: list[list[Unit]] = []
         cur: list[Unit] = []
-        for u in sorted(units, key=lambda u: (u.at, u.item_id, u.ref.locator)):
+        for u in sorted(units, key=lambda u: (u.at, u.item_id, u.seq, u.ref.locator)):
             if cur:
                 prev_end = max(x.end for x in cur)
                 gap = (u.at - prev_end).total_seconds()
@@ -107,7 +107,7 @@ class MessageCountSegmentation(GapDurationSegmentation):
     def plan(self, units: Sequence[Unit], tail: TailState, now: datetime) -> SegmentPlan:
         groups: list[list[Unit]] = []
         cur: list[Unit] = []
-        for u in sorted(units, key=lambda u: (u.at, u.item_id, u.ref.locator)):
+        for u in sorted(units, key=lambda u: (u.at, u.item_id, u.seq, u.ref.locator)):
             if cur:
                 gap = (u.at - max(x.end for x in cur)).total_seconds()
                 soft = len(cur) >= self.max_messages and (gap >= self.pause or u.speaker != cur[-1].speaker)
@@ -122,37 +122,47 @@ class MessageCountSegmentation(GapDurationSegmentation):
 
 
 class TimelineRenderer(SegmentRenderer):
-    """通用渲染：条目按时间排列，人物用代号；纯文本每行 `[HH:MM:SS] {{p_3}}：文本`；每个来源文件一个附件。
+    """通用渲染：条目按时间与序号排列，人物用代号；有说话人时纯文本每行 `[HH:MM:SS] {{p_3}}：文本`，无说话人时直接输出内容文本。
 
-    merge_speaker=True 时同一说话人连续的单元合并成一条（音视频的一句句话）；对话这类一条就是一条的设为 False。
+    merge_speaker=True 时同一说话人连续的单元合并成一条（音视频的一句句话，连续同源音频块自动合并毫秒区间与描述）；
+    对话这类一条就是一条的设为 False。
     """
 
     def __init__(self, merge_speaker: bool = True):
         self.merge_speaker = merge_speaker
 
     def render(self, draft: SegmentDraft) -> RenderedSegment:
-        units = sorted(draft.units, key=lambda u: (u.at, u.item_id, u.ref.locator))
+        units = sorted(draft.units, key=lambda u: (u.at, u.item_id, u.seq, u.ref.locator))
         offset = units[0].utc_offset
         entries: list[dict[str, Any]] = []
         lines: list[str] = []
         for u in units:
             last = entries[-1] if entries else None
-            if (self.merge_speaker and last is not None and last["speaker"] == u.speaker and last["role"] == u.role
-                    and last["source"]["item_id"] == u.item_id):
-                last["content"] = last["content"] + list(u.content)
-                last["end_at"] = timeutil.iso(u.end)
-                last["source"]["locator"] = _merge_locator(last["source"]["locator"], u.locator)
+            if (self.merge_speaker and last is not None and last.get("speaker") == u.speaker
+                    and last.get("role") == u.role and last["source"]["item_id"] == u.item_id):
+                last["content"] = _merge_blocks(last["content"], u.content)
+                if u.end_at is not None or last.get("end_at") is not None:
+                    last["end_at"] = timeutil.iso(u.end)
+                merged_loc = _merge_locator(last["source"].get("locator") or {}, u.locator)
+                last["source"] = {"item_id": u.item_id, **({"locator": merged_loc} if merged_loc else {})}
                 lines[-1] = lines[-1] + u.text
                 continue
-            entries.append({"at": timeutil.iso(u.at), "end_at": timeutil.iso(u.end), "speaker": u.speaker,
-                            "role": u.role, "content": list(u.content),
-                            "source": {"item_id": u.item_id, "locator": dict(u.locator)}})
+            src = {"item_id": u.item_id, **({"locator": dict(u.locator)} if u.locator else {})}
+            entry: dict[str, Any] = {"at": timeutil.iso(u.at)}
+            if u.end_at is not None or u.speaker:
+                entry["end_at"] = timeutil.iso(u.end)
+            if u.speaker:
+                entry["speaker"] = u.speaker
+            if u.role:
+                entry["role"] = u.role
+            entry["content"] = [dict(b) for b in u.content]
+            entry["source"] = src
+            entries.append(entry)
             who = _who(u)
-            lines.append(f"[{timeutil.hms(u.at, offset)}] " + (f"{who}：" if who else "") + u.text)
+            lines.append((f"[{timeutil.hms(u.at, offset)}] {who}：" if who else "") + u.text)
         persons = list(dict.fromkeys(u.speaker for u in units if u.speaker and _is_code(u.speaker)))
         hints = {u.speaker: u.speaker_name for u in units if u.speaker and _is_code(u.speaker) and u.speaker_name}
-        return RenderedSegment(entries=[{k: v for k, v in e.items() if v is not None} for e in entries],
-                               text="\n".join(lines), data={}, attachments=_attachments(units),
+        return RenderedSegment(entries=entries, text="\n".join(x for x in lines if x),
                                sources=_sources(units), persons=persons, person_hints=hints, start=draft.start,
                                end=draft.end, utc_offset=offset, label=draft.label)
 
@@ -167,43 +177,62 @@ def _who(u: Unit) -> str | None:
     return token(u.speaker) if _is_code(u.speaker) else u.speaker
 
 
+def _merge_blocks(prev: list[dict[str, Any]], incoming: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = [dict(b) for b in prev]
+    for b in incoming:
+        cur = dict(b)
+        if (out and out[-1].get("type") == "audio" and cur.get("type") == "audio"
+                and out[-1].get("ref") and out[-1].get("ref") == cur.get("ref")):
+            a = out[-1]
+            if a.get("time_ms") and cur.get("time_ms"):
+                a["time_ms"] = [min(a["time_ms"][0], cur["time_ms"][0]), max(a["time_ms"][1], cur["time_ms"][1])]
+            if cur.get("description"):
+                a["description"] = f"{a.get('description') or ''}{cur['description']}"
+            continue
+        out.append(cur)
+    return out
+
+
+def _msg_bounds(loc: dict[str, Any]) -> tuple[str, str] | None:
+    if "message_ids" in loc and isinstance(loc["message_ids"], list) and len(loc["message_ids"]) == 2:
+        return str(loc["message_ids"][0]), str(loc["message_ids"][1])
+    if "message_id" in loc:
+        mid = str(loc["message_id"])
+        return mid, mid
+    return None
+
+
 def _merge_locator(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    if not a:
+        return dict(b)
+    if not b:
+        return dict(a)
     if "time_ms" in a and "time_ms" in b:
         return {"time_ms": [min(a["time_ms"][0], b["time_ms"][0]), max(a["time_ms"][1], b["time_ms"][1])]}
-    return a
+    if "pages" in a and "pages" in b:
+        return {"pages": [min(a["pages"][0], b["pages"][0]), max(a["pages"][1], b["pages"][1])]}
+    ma, mb = _msg_bounds(a), _msg_bounds(b)
+    if ma and mb:
+        first, last = ma[0], mb[1]
+        return {"message_id": first} if first == last else {"message_ids": [first, last]}
+    return dict(a)
 
 
 def _sources(units: list[Unit]) -> list[dict[str, Any]]:
     by_item: dict[str, dict[str, Any]] = {}
     for u in units:
-        s = by_item.setdefault(u.item_id, {"item_id": u.item_id, "item_version": u.item_version,
-                                           "owner_app_id": u.group.owner_app_id, "locator": dict(u.locator)})
-        s["locator"] = _merge_locator(s["locator"], u.locator)
-    return list(by_item.values())
-
-
-def _attachments(units: list[Unit]) -> list[dict[str, Any]]:
-    """段的附件（data-model SegmentAttachment）：音视频原文的片段（clip），加上消息里夹带的文件（inline）。
-    只引用原文里的文件，不复制；理解只看文字和占位，附件留给需要多模态的记忆类型自己取用。"""
-    out: dict[str, dict[str, Any]] = {}
-    inline: list[dict[str, Any]] = []
-    for u in units:
-        for b in u.content:
-            if b.get("type") in FILE_BLOCKS and b.get("ref"):
-                inline.append({"type": b["type"], "ref": b["ref"], "item_id": u.item_id, "item_version": u.item_version,
-                               "role": "inline", "anchor_at": timeutil.iso(u.at), "locator": dict(u.locator),
-                               **{k: b[k] for k in ("mime_type", "name") if b.get(k)}})
-        if not u.file:
-            continue
-        a = out.get(u.item_id)
-        rng = u.locator.get("time_ms")
-        if a is None:
-            out[u.item_id] = {"type": u.file["type"], "ref": u.file["ref"], "item_id": u.item_id,
-                              "item_version": u.item_version, "role": "clip", "anchor_at": timeutil.iso(u.at),
-                              **({"range_ms": list(rng)} if rng else {})}
-        elif rng and "range_ms" in a:
-            a["range_ms"] = [min(a["range_ms"][0], rng[0]), max(a["range_ms"][1], rng[1])]
-    return list(out.values()) + inline
+        if u.item_id not in by_item:
+            by_item[u.item_id] = {"item_id": u.item_id, "item_version": u.item_version,
+                                  "owner_app_id": u.group.owner_app_id, "locator": dict(u.locator)}
+        else:
+            by_item[u.item_id]["locator"] = _merge_locator(by_item[u.item_id]["locator"], u.locator)
+    out: list[dict[str, Any]] = []
+    for s in by_item.values():
+        loc = s.pop("locator", None)
+        if loc:
+            s["locator"] = loc
+        out.append(s)
+    return out
 
 
 class LlmUnderstander(SegmentUnderstander):
