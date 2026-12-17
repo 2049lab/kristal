@@ -82,6 +82,10 @@ def build_presets() -> dict[str, Preset]:
         "fast_fusion_segments": Preset("fast_fusion_segments", ("mem0", "hindsight"),
                                        include_segments=True, feed_segments_to_answerer=True, conflict_segments=True,
                                        dedup=True, max_hits=15, min_score=0.05, per_type_limit=15),
+        "zh_fast_fusion_segments": Preset("zh_fast_fusion_segments", ("mem0", "hindsight"),
+                                          include_segments=True, feed_segments_to_answerer=True, conflict_segments=True,
+                                          dedup=True, max_hits=15, min_score=0.05,
+                                          per_type_limit=15, include_user_profile=True),
         "fusion": Preset("fusion", ("mem0", "hindsight", "graphiti"), dedup=True, conflict_segments=True,
                          max_hits=15, min_score=0.05, per_type_limit=15),
         "fusion_segments": Preset("fusion_segments", ("mem0", "hindsight", "graphiti"),
@@ -99,6 +103,10 @@ def build_presets() -> dict[str, Preset]:
                           include_segments=True, feed_segments_to_answerer=False, conflict_segments=True,
                           dedup=True, max_hits=15, min_score=0.05,
                           per_type_limit=15, include_user_profile=True),
+        "zh_hybrid_segments": Preset("zh_hybrid_segments", ("life_timeline", "social_graph", "mem0", "hindsight"),
+                                     include_segments=True, feed_segments_to_answerer=True, conflict_segments=True,
+                                     dedup=True, max_hits=15, min_score=0.05,
+                                     per_type_limit=15, include_user_profile=True),
         "native_zh": Preset("native_zh", ("life_timeline", "social_graph"),
                             include_segments=True, feed_segments_to_answerer=False,
                             per_type_limit=8, include_user_profile=True),
@@ -820,7 +828,7 @@ class BenchmarkHarness(ABC):
             out_dir: Path | None = None, case_id: str | None = None, case_offset: int = 0,
             max_cases: int | None = None, max_sessions: int | None = None,
             max_questions: int | None = None, workers: int = 2, case_workers: int = 1,
-            case_timeout: int = 2400, case_retries: int = 2, max_rpm: int = 0, max_tpm: int = 0,
+            case_timeout: int = 7200, case_retries: int = 2, max_rpm: int = 0, max_tpm: int = 0,
             skip_ingest: bool = False, cleanup_remote: bool = False, keep_sqlite: bool = False,
             mock: bool = False) -> dict[str, Any]:
         preset = PRESETS[preset_name]
@@ -951,7 +959,10 @@ class BenchmarkHarness(ABC):
                         "context_text": ctx_text,
                         "context_package": pkg,
                     }
-                    for opt_key in ("question_type", "question_date", "abstention"):
+                    for opt_key in (
+                        "question_type", "question_date", "abstention",
+                        "protagonist", "reference_memory", "memory_anchors",
+                    ):
                         if opt_key in q.extra:
                             row[opt_key] = q.extra[opt_key]
                     with file_lock:
