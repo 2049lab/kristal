@@ -492,7 +492,7 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 | `parents` | `day:2026-11-10` → `month:2026-11` → `year:2026` |
 | `routes` | `TimelineRoute`：按时间范围和层级（`level`）取节点、按时间从近到远排名。向量路是通用的，等向量索引接入后由 application 统一加上 |
 | `present` | `LifeTimelineData`：`level`、`period`、`title`、`mood`、`themes`、`moments`（文字渲染成当前名字）、`heat`、`highlights`、`logline`、`portrait`、`beats`、`children`（下一级的目录，日没有） |
-| 防抖 | T3 标脏后延迟 60 秒 `【初值】` 投递 T4；上卷到月、年也走同样的防抖 |
+| 防抖 | T3 标脏后延迟 1800 秒（30 分钟）`【初值】` 投递 T4；上卷到月、年也走同样的防抖 |
 
 **用户的哪一天**（[concepts · 时间和时区](../concepts.md#时间和时区)）：
 

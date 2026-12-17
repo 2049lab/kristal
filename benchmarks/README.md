@@ -33,6 +33,8 @@ No custom `kind/subtype` definitions are required; every benchmark maps onto Kri
 | `fusion_segments` | `mem0 + hindsight + graphiti` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`) | **`true`** |
 | `full` | `life_timeline + social_graph + mem0 + hindsight + graphiti` + `Profile(me)` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`, conflict tiebreaker) | `false` (on conflict only) |
 | `full_segments` | `life_timeline + social_graph + mem0 + hindsight + graphiti` + `Profile(me)` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`) | **`true`** |
+| `zh_fast_fusion_segments` | `mem0 + hindsight` + `Profile(me)` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`, conflict tiebreaker) | **`true`** |
+| `zh_hybrid_segments` | `life_timeline + social_graph + mem0 + hindsight` + `Profile(me)` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`, conflict tiebreaker) | **`true`** |
 | `full_zh` | `life_timeline + social_graph + mem0 + hindsight + graphiti` + `Profile(me)` | **Yes** (`dedup=true`, `max_hits=15`, `min_score=0.05`, conflict tiebreaker) | `false` (on conflict only) |
 
 ---
@@ -162,3 +164,31 @@ To re-evaluate a different retrieval preset against an already-ingested SQLite d
      --keep-sqlite
    ```
 4. *(Optional)* Score the exported `hypotheses.jsonl` (`{"question_id", "question", "golden_answer", "hypothesis"}`) directly with the upstream [`facebookresearch/AssoMem`](https://github.com/facebookresearch/AssoMem) evaluation utilities (`evaluation/generation_metrics.py`).
+
+---
+
+## 6. Reproducing PerLTQA (ZH, 8,593 Questions, ACL SIGHAN 2024)
+
+`benchmarks.perltqa.runner` evaluates all **8,593 Chinese personal memory questions** across **32 isolated protagonists** (`357` `profile`, `897` `social_relationship`, `4,501` `events`, and `2,838` `dialogues`) from the official [`Elvin-Yiming-Du/PerLTQA`](https://github.com/Elvin-Yiming-Du/PerLTQA) dataset (`Dataset/zh/perltmem.json` SHA-256 `5869ee39e944cf835af5c163c5213723bd2d30c44eb6705271031a644ee0ab7b`, `Dataset/zh/perltqa.json` SHA-256 `aa19a0623312b5ffe1153ee5d04e20e0d054ba27eccc4f35baa9710a6e8ca9bd`).
+
+### Protocol & Anti-Leakage Guarantees
+
+1. **Zero ground-truth leakage**: `perltqa.json` (`Question`, `Answer`, `Reference Memory`, `Memory Anchors`) and internal link codes (`Characters`, `Last Accessed Time`, dialogue `events` IDs) are stripped prior to `EvalCase.payload` construction.
+2. **Isolated protagonist workspaces**: Each protagonist is ingested under an isolated `user_id` (`perlt_u_<idx>`) mapping `profile` to `Person("me")`, `social_relationship` to `Person` entries, `events` to `conversation/transcript.ambient`, and `dialogues` to `conversation/agent.session` / `conversation/chat.im`.
+3. **Dual metrics & upstream export**: Reports LLM-as-a-Judge Accuracy (overall micro, 4-category macro, and per-protagonist), ACL SIGHAN 2024 Eq. (5) Memory Anchor MAP (`anchor_map`), character-level Token F1, and `hypotheses.jsonl`.
+
+### Step-by-Step Full Evaluation (`zh_fast_fusion_segments`)
+
+```bash
+python -m pip install -e ".[mem0,zh]"
+export HINDSIGHT_BASE_URL="http://127.0.0.1:8888"
+# Optional for air-gapped environments: export KRISTAL_PERLTQA_DIR="/path/to/perltqa_dir"
+
+python -m benchmarks.perltqa.runner \
+  --preset zh_fast_fusion_segments \
+  --config local/kristal_eval.toml \
+  --out-dir benchmarks/results/perltqa/reproduction_full \
+  --case-workers 3 \
+  --workers 2 \
+  --cleanup-remote
+```
