@@ -143,13 +143,19 @@ def test_flush_residual_delayed_tasks_are_harmless_noops(sg_env):
         ]},
     }]))
     # 只推进 1 秒：T1 已挂入素材线并排了 10m 后的延迟切段任务，尚未闭合
-    queue.run_until_idle()
+    clock.advance(1)
+    queue.drain()
+    assert svc.ctx.pipeline.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-28") is None
 
     res = svc.memory_flush.flush(caller, MemoryFlushRequest())
     fid = res["flush_id"]
-    queue.run_until_idle()
+    queue.drain()
     done = svc.memory_flush.get_flush(caller, fid)
     assert done["status"] == "done" and not done["already_up_to_date"]
+
+    # 即使该用户名下存在 segmenting=skipped 的非观察层条目，再次 flush 也必须立即判定为已是最新
+    again = svc.memory_flush.flush(caller, MemoryFlushRequest())
+    assert again["status"] == "done" and again["already_up_to_date"] is True
 
     day_mem_v1 = svc.ctx.pipeline.memories.get("demo", "u_alice", "life_timeline", "day:2026-11-28")
     assert day_mem_v1 is not None and day_mem_v1.version == 1

@@ -155,7 +155,12 @@ def test_library_coalesces_multi_source_updates_until_debounce_or_flush(tmp_path
             {"role": "user", "content": "帮我列一份周五发版检查清单。", "at": "2026-11-20T10:00:00+08:00"},
             {"role": "assistant", "content": "已整理好检查清单。", "at": "2026-11-20T10:00:05+08:00"},
         ], user_id="alice", subtype="agent.session", external_id="src-2")
-        assert r1[0]["status"] == "accepted" and r2[0]["status"] == "accepted"
+        r3 = k.add(items=[{
+            "schema_version": "1.0", "kind": "custom", "kind_version": "1",
+            "subtype": "x.default.card", "external_id": "src-skip-1",
+            "occurred_at": "2026-11-20T10:05:00+08:00", "payload": {"tag": "release"},
+        }], user_id="alice")
+        assert r1[0]["status"] == "accepted" and r2[0]["status"] == "accepted" and r3[0]["status"] == "accepted"
 
         # 等观察层把两条素材线都切段入库，且超过旧版 1–2 秒防抖窗口
         deadline = time.time() + 10
