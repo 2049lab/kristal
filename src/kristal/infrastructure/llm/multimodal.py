@@ -496,6 +496,9 @@ class SimpleMultimodalAnalyzer(MediaAnalyzer):
             return []
         m, _ = pair
         if m.provider == "mock":
+            if inp.size_bytes is not None and inp.size_bytes > self.max_media_bytes:
+                logger.warning("媒体体积 {} 超过单次理解软上限 {}，跳过理解并退化占位", inp.size_bytes, self.max_media_bytes)
+                return []
             return self.mock.analyze(inp, trace=trace)
         try:
             if inp.media_type == "image":

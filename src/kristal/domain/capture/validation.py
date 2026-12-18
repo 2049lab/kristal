@@ -17,6 +17,7 @@ MAX_MEDIA_FILES = 20
 MAX_IMAGE_BLOB_BYTES = 20 * 1024 * 1024      # 【初值】单张图片上限 20 MiB
 MAX_AUDIO_BLOB_BYTES = 200 * 1024 * 1024     # 【初值】单个音频上限 200 MiB
 MAX_VIDEO_BLOB_BYTES = 200 * 1024 * 1024     # 【初值】单个视频上限 200 MiB
+MAX_FILE_BLOB_BYTES = 100 * 1024 * 1024      # 【初值】单个可解析文件上限 100 MiB
 MAX_ATTRIBUTES_BYTES = 4 * 1024
 MAX_CONTEXT_BYTES = 8 * 1024
 MAX_ITEM_BYTES = 2 * 1024 * 1024
@@ -25,6 +26,7 @@ MEDIA_MAX_BYTES_BY_TYPE: dict[str, int] = {
     "image": MAX_IMAGE_BLOB_BYTES,
     "audio": MAX_AUDIO_BLOB_BYTES,
     "video": MAX_VIDEO_BLOB_BYTES,
+    "file": MAX_FILE_BLOB_BYTES,
 }
 
 
@@ -176,6 +178,8 @@ def validate_payload(kind: str, payload: dict[str, Any], occurred_at: str | None
     elif kind == Kind.DOCUMENT:
         _local_time(payload.get("published_at"), "$.payload.published_at")
         _blocks(payload.get("content"), "$.payload.content")
+        if not payload.get("content"):
+            raise schema_invalid("document.content 必须是非空数组", "$.payload.content")
         if "attachments" in payload:
             _blocks(payload["attachments"], "$.payload.attachments")
     elif kind == Kind.MEDIA:

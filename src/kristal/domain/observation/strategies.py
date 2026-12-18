@@ -13,7 +13,7 @@ from typing import Any, Mapping, Sequence
 
 from ..graph.directory import PersonCard
 from ..models import ItemRecord
-from ..ports import MediaClip
+from ..ports import MediaClip, UnpackedBlock
 from .model import ObservationState, RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, Understanding, \
     Unit
 
@@ -26,18 +26,24 @@ class ThreadResolver(ABC):
 
 
 class UnitExtractor(ABC):
-    """Item → 时间轴上的最小单元。返回空表示这条原文没有能进入观察层的内容（如没有转写且未配理解器的裸媒体）。"""
+    """Item → 时间轴上的最小单元。返回空表示这条原文没有能进入观察层的内容。"""
 
     @abstractmethod
     def extract(self, item: ItemRecord) -> list[Unit]: ...
 
-    def pending_media(self, item: ItemRecord) -> list[dict[str, Any]]:
-        """返回该原文中尚未附带调用方理解内容、需交由 MediaAnalyzer 解析的媒体文件描述符；默认为空。"""
+    def pending_files(self, item: ItemRecord) -> list[dict[str, Any]]:
+        """返回需先由 FileUnpacker 前置解包为有序 ContentBlock[]（UnpackedBlock[]）的原始文件列表；默认为空。"""
+        return []
+
+    def pending_media(self, item: ItemRecord,
+                      unpacked: Mapping[int, Sequence[UnpackedBlock]] | None = None) -> list[dict[str, Any]]:
+        """返回尚未自带理解文本、需交由多模态/ASR 分析器充实展开的块描述符列表；默认为空。"""
         return []
 
     def extract_with_media(self, item: ItemRecord,
-                           analyzed: Mapping[int, Sequence[MediaClip]] | None = None) -> list[Unit]:
-        """结合 MediaAnalyzer 解析出的分片展开 Unit；未重写时退回纯规则 extract(item)。"""
+                           analyzed: Mapping[int, Sequence[MediaClip]] | None = None,
+                           unpacked: Mapping[int, Sequence[UnpackedBlock]] | None = None) -> list[Unit]:
+        """结合前置解包出的 UnpackedBlock[] 与多模态/ASR 解析出的 MediaClip[] 展开 Unit；默认退回 extract(item)。"""
         return self.extract(item)
 
 

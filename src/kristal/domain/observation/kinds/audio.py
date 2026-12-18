@@ -63,7 +63,7 @@ def _context_hint(payload: Mapping[str, Any], f_obj: Mapping[str, Any], has_mult
 
 
 class AudioUnits(UnitExtractor):
-    def pending_media(self, item: ItemRecord) -> list[dict[str, Any]]:
+    def pending_media(self, item: ItemRecord, unpacked: Any = None) -> list[dict[str, Any]]:
         p = item.payload or {}
         pending: list[dict[str, Any]] = []
         for f_idx, has_multi, f_obj in _audio_entries(p):
@@ -88,7 +88,8 @@ class AudioUnits(UnitExtractor):
         return self.extract_with_media(item, None)
 
     def extract_with_media(self, item: ItemRecord,
-                           analyzed: Mapping[int, Sequence[MediaClip]] | None = None) -> list[Unit]:
+                           analyzed: Mapping[int, Sequence[MediaClip]] | None = None,
+                           unpacked: Any = None) -> list[Unit]:
         p = item.payload or {}
         parts = {pt.get("id"): pt for pt in p.get("participants") or [] if isinstance(pt, dict)}
         base = timeutil.parse(item.occurred_at)

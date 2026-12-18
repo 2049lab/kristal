@@ -43,7 +43,7 @@ defaults (SQLite, in-process queue, local directory, vectors in the database).
 | Area | Where | What lives there |
 |---|---|---|
 | protocol | `docs/concepts.md`, `docs/data-model.md`, `docs/api.md`; `src/kristal/api/` | external behavior and request/response models |
-| sources | `domain/observation/kinds/` (`audio.py`, `conversation.py`, `common.py`) | source profiles: units, segmentation, rendering, understanding |
+| sources | `domain/observation/kinds/` (`blocks.py`, `audio.py`, `conversation.py`, `document.py`, `media.py`, `common.py`), `infrastructure/observation/` (`file_unpacker.py`) | two-pipeline source profiles: Turn Pipeline (`conversation/*`, `media/audio`) and Unified `ContentBlock[]` Pipeline (`document/*`, `media/{image,video,file}`) |
 | pipeline | `application/pipeline/` | T1 item → T2 segment → T3 consume → T4 build, tasks, sweeper |
 | memory types | `domain/memory/` (`base.py`, `registry.py`, `external.py`, `types/`) | the `MemoryModel` contract, routing, the external-framework base class, `life_timeline` |
 | framework adapters | `infrastructure/memory_frameworks/` | one module per framework (`mem0.py`); imports its library only when enabled |
@@ -182,7 +182,8 @@ context package, profile service) never knows concrete sources or facets.
 
 | To add | Implement | Register in | Untouched |
 |---|---|---|---|
-| a new source (kind / subtype) | an `ObservationProfile` composed of strategies: `ThreadResolver`, `UnitExtractor` (cleaning happens here), `SegmentationPolicy`, `SegmentRenderer`, `SegmentUnderstander`, `ObservationBuilder`, optional `IdentityResolver` | `ProfileRegistry` | T1 / T2, facets |
+| a new source (kind / subtype) | an `ObservationProfile`: multi-turn dialogue/speech uses `TimelineRenderer`; static documents/media/files subclass `UnifiedBlockExtractor` (`domain/observation/kinds/blocks.py`) to normalize inputs to `UnpackedBlock[]` (`ContentBlock[]` + `locator`) and reuse `ContentBlockSegmentation` + `ContentBlockRenderer` ([internals/pipeline.md §6.7](docs/internals/pipeline.md)) | `ProfileRegistry` | T1 / T2, facets |
+| a new parsable file format or multimodal analyzer | whitelist format in `domain/capture/file_formats.py` and unpack to `ContentBlock[]` in `FileUnpacker` (`infrastructure/observation/file_unpacker.py`), or implement `MediaAnalyzer` (`infrastructure/llm/`) | `AppContext` / `preflight.py` | T1 / T2, `blocks.py`, `Segment` schema |
 | an open-source memory framework as a facet | an `ExternalMemoryModel` subclass (`infrastructure/memory_frameworks/<name>.py`) in either **library mode** (opt-in extra `kristal[<name>]`, lazy-imported only when configured, bridging Kristal models) or **HTTP service mode** (via `FrameworkHttpClient`, connecting to a caller-managed service URL with zero extra deps; never spawn/host external memory daemons in-process): implement `apply`, `search`, `drop`, optionally `delete_ids`, `to_messages`, `config_model` ([docs](docs/internals/external-memory.md)); `default_enabled = False`, enabled only in `[memory_types.<name>]`, never added to core `dependencies` or `kristal[all]` | `MemoryModelRegistry` (via `extra_models` in `starter/runtime.py`) | T1–T4, reading, authorization, audit |
 | a new facet (memory type) | a `MemoryModel` subclass: `affected_units`, `gather`, `generate`, `order`, `present`; optionally `sources`, `ready`, `parents`, `recall`, `stages` | `MemoryModelRegistry` | T3 / T4, context package, observation |
 | facet-specific endpoints | same-named packages in `api/memory/types/<facet>`, `application/memory/types/<facet>`, `controllers/memory/types/<facet>` | composition root + app factory | other facets |

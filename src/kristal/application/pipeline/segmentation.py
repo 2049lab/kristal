@@ -1,18 +1,16 @@
 """T2 `observation.segment`（internals/pipeline.md §6.3）：把一条素材线上还没进段的素材全部切段、生成、提交。
 
 对所有 kind 通用，具体怎么展开、切、渲染、理解、摘要都由这条 Observation 的 ObservationProfile 决定。
-一次 T2 先调完模型，再在一个事务里提交全部新段和被替代的段（事务里不做慢操作）。
+一次 T2 先调完模型（前置文件解包与多模态充实委托给 `media_prep.py`），再在一个事务里提交全部新段和被替代的段。
 
 两个记号保证每个单元都有确定的去处：Item.received_version（已收进素材线的版本）和 Observation.pending（尾部缓冲的引用）。
 """
 
 from __future__ import annotations
 
-import concurrent.futures
-import contextvars
 from dataclasses import replace
 from datetime import timedelta
-from typing import Any, Callable, Sequence, TypeVar
+from typing import Any
 
 from kristal.domain import timeutil
 from kristal.domain.graph.directory import OTHERS
@@ -23,30 +21,13 @@ from kristal.domain.observation.kinds.common import describe_material
 from kristal.domain.observation.model import Segment, SegmentDraft, TailState, Unit, UnitRef
 from kristal.domain.observation.repositories import CommitBatch, ItemProgress
 from kristal.domain.observation.strategies import UnderstandContext
-from kristal.domain.ports import (MediaAnalyzeInput, MediaAnalyzer, MediaClip, MediaDescribeInput, MediaDescriber,
-                                  NoopMediaAnalyzer, NoopMediaDescriber, Task)
+from kristal.domain.ports import FileUnpacker, MediaAnalyzer, MediaDescriber, NoopFileUnpacker, NoopMediaAnalyzer, Task
 from kristal.infrastructure.telemetry.logs import step
 
-from ..capture.blobs import store_blob_bytes
+from .media_prep import analyze_items_media, enrich_drafts_media, parallel_map, unpack_items_files
 from .tasks import TaskHandler, TaskName
 
 MAX_DRAFTS_PER_RUN = 20  # 一次 T2 最多生成几段【初值】：存量导入时任务时长有上界，其余放回尾部、立即再排一次
-MAX_INLINE_DESCRIBE_BYTES = 25 * 1024 * 1024  # 单次送入多模态描述器的媒体体积上限【初值】
-MAX_T2_CONCURRENCY = 8   # 单次 T2 内多模态描述与静态文档多段理解的最大并发工作线程数（底层另受模型 endpoint.concurrency 限流）
-_T = TypeVar("_T")
-_R = TypeVar("_R")
-
-
-def _parallel_map(fn: Callable[[_T], _R], items: Sequence[_T], max_workers: int = MAX_T2_CONCURRENCY) -> list[_R]:
-    """有界并发执行并透传 contextvars（确保子线程日志与 Langfuse 继承同一 trace_id）；单元素直接当前线程执行零开销。"""
-    if not items:
-        return []
-    if len(items) == 1 or max_workers <= 1:
-        return [fn(items[0])] if len(items) == 1 else [fn(x) for x in items]
-    workers = min(max_workers, len(items))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = [pool.submit(contextvars.copy_context().run, fn, item) for item in items]
-        return [f.result() for f in futs]
 
 
 class SegmentObservation(TaskHandler):
@@ -55,37 +36,46 @@ class SegmentObservation(TaskHandler):
     def __init__(self, rt):
         self.rt = rt
 
-    def lock_key(self, task: Task) -> str | None:
-        return f"obs:{task.args['observation_id']}"
+    def lock_key(self, task: Task) -> str:
+        return f"obs:{task.args['observation_id']}"  # 同一条素材线串行
 
     def run(self, task: Task) -> None:
-        a, rt = task.args, self.rt
-        ctx = rt.ctx
+        a = task.args
         d, u, oid = a["account_domain"], a["user_id"], a["observation_id"]
+        ctx, rt = self.rt.ctx, self.rt
         obs = rt.observations.get(d, u, oid)
         if obs is None:
-            step("1 收新素材", f"素材线 {oid} 不存在（用户已注销？），结束", observation_id=oid)
+            step("0 读素材线", f"素材线 {oid} 已不存在，跳过")
             return
         profile = rt.profiles.get(obs.profile)
         now = rt.clock.now()
 
-        # 1. 收新素材：新写入的、被覆盖的、要重新生成的
-        # 一并读出还停在 running 的原文：收尾时没在尾部缓冲里的都改成 done（重复的 T1、旧版本留下的状态在这里追平）
+        # 1. 收新素材：前置文件解包 + 块级多模态充实（对所有 kind 统一通过 UnitExtractor 抽象调用）
         unsettled = ctx.items.unsettled(d, u, oid)
         fresh = [i for i in unsettled if i.received_version < i.version]
         fresh_ids = {i.item_id for i in fresh}
         items: dict[str, ItemRecord] = {i.item_id: i for i in fresh}
+        unpacker: FileUnpacker | None = ctx.file_unpacker
         analyzer: MediaAnalyzer | None = ctx.media_analyzer
-        analyzed_map = _analyze_items_media(ctx, d, u, obs, profile, items, analyzer, task.trace)
+        unpacked_map = unpack_items_files(ctx, d, u, obs, profile, items, unpacker, task.trace)
+        analyzed_map = analyze_items_media(ctx, d, u, obs, profile, items, analyzer, task.trace, unpacked_map)
         new_units: list[Unit] = []
         failed_empty_ids: set[str] = set()
         skipped_empty_ids: set[str] = set()
         for i in fresh:
-            extracted = profile.units.extract_with_media(i, analyzed_map.get(i.item_id))
+            i_unpacked = unpacked_map.get(i.item_id)
+            extracted = profile.units.extract_with_media(i, analyzed_map.get(i.item_id), i_unpacked)
             if extracted:
                 new_units.extend(extracted)
                 continue
-            pend_m = profile.units.pending_media(i)
+            pend_f = profile.units.pending_files(i)
+            unpacker_active = unpacker is not None and not isinstance(unpacker, NoopFileUnpacker)
+            if pend_f and unpacker_active and not i_unpacked:
+                failed_empty_ids.add(i.item_id)
+                step("1 文件前置解包", f"原文 {i.item_id} 文件解包未能提取出任何可读结构，拒绝生成空壳段，标记为 failed",
+                     _level="WARNING", item_id=i.item_id, version=i.version, kind=i.kind, subtype=i.subtype)
+                continue
+            pend_m = profile.units.pending_media(i, i_unpacked)
             if pend_m and analyzer is not None and not isinstance(analyzer, NoopMediaAnalyzer) \
                     and any(analyzer.enabled_for(m["media_type"]) for m in pend_m):
                 failed_empty_ids.add(i.item_id)
@@ -119,20 +109,18 @@ class SegmentObservation(TaskHandler):
         if need:
             fetched = ctx.items.get_many(d, u, list(need))
             items.update(fetched)
-            analyzed_map.update(_analyze_items_media(ctx, d, u, obs, profile, fetched, analyzer, task.trace))
+            more_unpacked = unpack_items_files(ctx, d, u, obs, profile, fetched, unpacker, task.trace)
+            unpacked_map.update(more_unpacked)
+            analyzed_map.update(analyze_items_media(ctx, d, u, obs, profile, fetched, analyzer, task.trace, unpacked_map))
         work: dict[UnitRef, Unit] = {x.ref: x for x in new_units}
-        # 按（原文, 位置）找回：这些原文没有新版本，展开的就是它当前的内容；对话续写后保留下来的段，
-        # 引用里记的还是续写前的版本号（消息没变，段的身份按内容算，见 Unit.content_rev）
         wanted = {(r.item_id, r.locator, r.seq) for r in keep_refs}
         for iid in {r.item_id for r in keep_refs}:
             it = items.get(iid)
             if it is None:
-                continue  # 原文被删了（没进入观察层的才能删），它的单元自然消失
-            for x in profile.units.extract_with_media(it, analyzed_map.get(iid)):
+                continue
+            for x in profile.units.extract_with_media(it, analyzed_map.get(iid), unpacked_map.get(iid)):
                 if (x.item_id, x.ref.locator, x.ref.seq) in wanted:
                     work[x.ref] = x
-        # 说话人以归属表为准（唯一事实来源）；用户订正过的单元身份带上新说话人，所在的段才会重写（一次批量查询）。
-        # 调用方给的人物代号不存在（不是这个用户的、写错了）时按没有身份处理：写成“其他人”，不让不存在的代号进段
         if work:
             attrs, me_id = ctx.people.speakers_of(d, u, {x.item_id for x in work.values()})
             if attrs:
@@ -155,8 +143,6 @@ class SegmentObservation(TaskHandler):
         else:
             plan = profile.segmentation.plan(list(work.values()), TailState(obs.last_arrival_at), now)
         if plan.tail and superseded:
-            # 重切的是中间的段：后面还有没受影响的闭合段时，这一截不是真正的尾部，立即闭合，
-            # 否则会先作废旧段、等静默期过了才补上新段（中间缺一段，日叙事还会多写一版）
             tail_end = max(x.end for x in plan.tail)
             later = [s for s in rt.segments.of_observation(d, u, oid, tail_end, tail_end + timedelta(days=2))
                      if not s.superseded and s.segment_id not in superseded and s.start_at >= tail_end]
@@ -173,14 +159,14 @@ class SegmentObservation(TaskHandler):
             else:
                 drafts.append(dr)
         drafts.sort(key=lambda x: (x.start, min(u.seq for u in x.units)))
-        deferred = drafts[MAX_DRAFTS_PER_RUN:]  # 这次不生成的段：单元放回尾部，下一次 T2 接着切
+        deferred = drafts[MAX_DRAFTS_PER_RUN:]
         drafts = drafts[:MAX_DRAFTS_PER_RUN]
         step("5 切段", f"切出 {len(plan.closed)} 段闭合的：{len(plan.closed) - len(drafts) - len(deferred)} 段和旧段完全一样（不重新生成），"
              f"这次生成 {len(drafts)} 段，{len(deferred)} 段留到下一次；尾部 {len(plan.tail)} 个单元等后续素材",
              closed=plan.closed, drafts=drafts, deferred=deferred, tail=plan.tail,
              still_superseded=sorted(superseded))
 
-        # 6. 渲染、多模态描述与理解（事务外：跨草稿媒体并发描述；静态文档类各章节并发理解，流式对话类串行承接滚动进展）
+        # 6. 渲染、对话内嵌媒体描述与理解（统一块级管线已在步骤 1 完成多模态充实，仅轮次管线在此补齐内嵌描述）
         kept_segs = [s for s in rt.segments.of_observation(d, u, oid, now - timedelta(days=36500), now + timedelta(days=36500))
                      if s.segment_id not in superseded]
         if not superseded:
@@ -192,7 +178,10 @@ class SegmentObservation(TaskHandler):
         sup_seqs = sorted(s.seq for s in superseded.values())
         base_seq = (max(s.seq for s in kept_segs) + 1) if kept_segs else 0
         describer: MediaDescriber | None = ctx.media_describer
-        enriched_drafts = _enrich_drafts_media(ctx, d, u, drafts, describer, task.trace)
+        enriched_drafts = (
+            list(drafts) if hasattr(profile.units, "raw_blocks")
+            else enrich_drafts_media(ctx, d, u, drafts, describer, task.trace)
+        )
         rendered_list = [profile.renderer.render(edr) for edr in enriched_drafts]
         all_person_codes = list(dict.fromkeys(c for r in rendered_list for c in r.persons))
         shared_cards = rt.persons(d, u, all_person_codes) if all_person_codes else {}
@@ -213,7 +202,7 @@ class SegmentObservation(TaskHandler):
                     r_item, UnderstandContext(material, base_progress_by_vis[r_item.label.visibility], cards, task.trace)
                 )
 
-            understandings = _parallel_map(_understand_one, list(enumerate(rendered_list)))
+            understandings = parallel_map(_understand_one, list(enumerate(rendered_list)))
             for n, (dr, r, und) in enumerate(zip(drafts, rendered_list, understandings), 1):
                 key = dr.key(oid)
                 seq = sup_seqs[n - 1] if sup_seqs and len(sup_seqs) == len(drafts) else base_seq + n - 1
@@ -276,7 +265,6 @@ class SegmentObservation(TaskHandler):
             if status is StageStatus.DONE and it.processing.get(Stage.SEGMENTING) is not StageStatus.DONE:
                 done_now.append(it)
         changes = rt.segments.commit(CommitBatch(obs, new_segments, list(superseded.values()), progress))
-        # 段的人物索引（合并、订正后找要重写的段，画像找某人出现过的叙事都靠它）：提交之后写，重复写幂等
         ctx.people.index_segments(d, u, [SegmentPerson(x.segment_id, code, int(x.start_at.timestamp() * 1000))
                                          for x in new_segments for code in dict.fromkeys(x.persons)
                                          if code.startswith("p_")], superseded)
@@ -298,7 +286,7 @@ class SegmentObservation(TaskHandler):
             rt.submit_consume(d, u, task.lane, task.trace)
         if deferred:
             step("8 下游", f"还有 {len(deferred)} 段闭合的没生成：立即再排一次 T2")
-            rt.submit_segment(d, u, oid, task.lane, task.trace)  # 还有闭合的段没生成：立即再排一次
+            rt.submit_segment(d, u, oid, task.lane, task.trace)
         elif plan.tail:
             wait = profile.segmentation.wake_after(plan.tail, TailState(obs.last_arrival_at), now)
             step("8 下游", f"尾部还有 {len(plan.tail)} 个单元：{wait:.0f} 秒后再来看能不能闭合", wait_seconds=wait)
@@ -315,288 +303,6 @@ class SegmentObservation(TaskHandler):
                 ctx.add_change(it.account_domain, it.user_id, {it.owner_app_id},
                                {"type": "processing.failed", "item_id": it.item_id, "version": it.version,
                                 "stage": Stage.SEGMENTING}, "items")
-
-
-def _resolve_media_for_describe(ctx, domain: str, user: str, blob_id: str,
-                                max_bytes: int) -> tuple[bytes | None, str | None, str]:
-    """为多模态描述器准备输入（返回 bytes, external_url, mime_type）：
-    - 若底层是远端对象存储（如 S3，无本地磁盘路径且非本地 /files mock），对超过内存软上限或视频可直接签发外网只读 URL；
-    - 本地/内存文件若超过 max_bytes 软上限，记 WARNING 跳过内存读取，自动退化为占位符。"""
-    blob = ctx.blobs.get(blob_id)
-    if blob is None or blob.status != "ready" or (blob.account_domain, blob.user_id) != (domain, user):
-        return None, None, ""
-    is_remote_store = ctx.blob_storage.local_path(blob) is None and not hasattr(ctx.blob_storage, "verify")
-    if blob.size > max_bytes:
-        if is_remote_store:
-            return None, ctx.blob_storage.download_url(blob), blob.mime_type
-        step("6 多模态描述", f"媒体文件 {blob_id} 体积 {blob.size} 字节超过单次理解软上限 {max_bytes} 字节，跳过理解并退化为占位符",
-             _level="WARNING", blob_id=blob_id, size=blob.size, max_media_bytes=max_bytes, mime_type=blob.mime_type)
-        return None, None, blob.mime_type
-    data = ctx.blob_storage.read(blob)
-    if data is not None:
-        return data, None, blob.mime_type
-    stream = ctx.blob_storage.open_read(blob)
-    if stream is None:
-        return (None, ctx.blob_storage.download_url(blob), blob.mime_type) if is_remote_store else (None, None, blob.mime_type)
-    try:
-        chunks = []
-        total = 0
-        while True:
-            part = stream.read(1 << 20)
-            if not part:
-                break
-            total += len(part)
-            if total > max_bytes:
-                step("6 多模态描述", f"媒体文件 {blob_id} 读取超过软上限 {max_bytes} 字节，跳过理解并退化为占位符",
-                     _level="WARNING", blob_id=blob_id, max_media_bytes=max_bytes)
-                return None, None, blob.mime_type
-            chunks.append(part)
-        return b"".join(chunks), None, blob.mime_type
-    finally:
-        stream.close()
-
-
-def _unit_context_window(units: tuple[Unit, ...], idx: int) -> str:
-    """提取媒体所在单元及其前后相邻单元的纯文本上下文（含文档标题，最多约 1200 字），辅助多模态模型定位关注点。"""
-    lo, hi = max(0, idx - 2), min(len(units), idx + 2)
-    lines: list[str] = []
-    header = units[idx].context_header.strip()
-    if header:
-        lines.append(f"[标题] {header[:120]}")
-    for pos in range(lo, hi):
-        u = units[pos]
-        txt = " ".join(b["text"].strip() for b in u.content if b.get("type") == "text" and (b.get("text") or "").strip())
-        if not txt:
-            continue
-        tag = "当前" if pos == idx else ("上文" if pos < idx else "下文")
-        role_hint = f"·{u.role}" if u.role else ""
-        lines.append(f"[{tag}{role_hint}] {txt[:400]}")
-    return "\n".join(lines)[:1200]
-
-
-def _enrich_drafts_media(ctx, domain: str, user: str, drafts: Sequence[SegmentDraft],
-                         describer: MediaDescriber | None, trace: str) -> list[SegmentDraft]:
-    """跨整批草稿收集所有缺 description 的唯一媒体块，有界并发调用多模态理解器后回填（未配多模态时零开销直通）。
-    注意：Unit.ref 已在展开时固定，补齐 description 不会改变 SegmentDraft.key 与幂等哈希。"""
-    if not drafts or describer is None or isinstance(describer, NoopMediaDescriber):
-        return list(drafts)
-
-    ordered_per_draft = [
-        tuple(sorted(dr.units, key=lambda u: (u.at, u.item_id, u.seq, u.ref.locator)))
-        for dr in drafts
-    ]
-    # 1. 收集去重后的待理解媒体任务：key -> (btype, bid, url, mime, name, ctx_text)
-    pending_jobs: dict[tuple[str, str, str], tuple[str, str | None, str | None, str, str, str]] = {}
-    for ordered in ordered_per_draft:
-        for idx, u in enumerate(ordered):
-            if not any(b.get("type") in ("image", "audio", "video") and not (b.get("description") or "").strip()
-                       for b in u.content):
-                continue
-            ctx_text = _unit_context_window(ordered, idx)
-            for b in u.content:
-                btype = b.get("type")
-                if btype not in ("image", "audio", "video") or (b.get("description") or "").strip():
-                    continue
-                ref = b.get("ref") or {}
-                bid = ref.get("blob_id") if isinstance(ref, dict) else None
-                url = ref.get("url") if isinstance(ref, dict) else None
-                if not bid and not url:
-                    continue
-                cache_key = (str(btype), str(bid or url), ctx_text[:200])
-                if cache_key not in pending_jobs:
-                    pending_jobs[cache_key] = (
-                        str(btype), bid, url, str(b.get("mime_type") or ""), str(b.get("name") or ""), ctx_text
-                    )
-
-    if not pending_jobs:
-        return list(drafts)
-
-    max_bytes = getattr(describer, "max_media_bytes", MAX_INLINE_DESCRIBE_BYTES)
-
-    def _run_job(item: tuple[tuple[str, str, str], tuple[str, str | None, str | None, str, str, str]]) -> tuple[tuple[str, str, str], str | None]:
-        ckey, (btype, bid, url, mime, name, ctx_text) = item
-        raw_bytes: bytes | None = None
-        ext_url: str | None = url
-        if bid:
-            raw_bytes, signed_url, blob_mime = _resolve_media_for_describe(ctx, domain, user, bid, max_bytes)
-            ext_url = signed_url or ext_url
-            mime = mime or blob_mime
-        if raw_bytes is None and not ext_url:
-            return ckey, None
-        try:
-            desc = describer.describe(
-                MediaDescribeInput(
-                    media_type=btype,
-                    mime_type=mime or "application/octet-stream",
-                    data=raw_bytes,
-                    url=ext_url if raw_bytes is None else None,
-                    context=ctx_text,
-                    name=name,
-                ),
-                trace=trace,
-            )
-            return ckey, desc
-        except Exception as e:  # noqa: BLE001  应理解尽理解：损坏文件/超规格/网关报错统一记 WARNING 并退化为占位符
-            step("6 多模态描述", f"媒体块 {bid or ext_url} 理解失败，退化为占位符：{e}", _level="WARNING",
-                 blob_id=bid, media_type=btype, error=f"{type(e).__name__}: {e}")
-            return ckey, None
-
-    cache = dict(_parallel_map(_run_job, list(pending_jobs.items())))
-
-    # 2. 按原顺序回填结果
-    out_drafts: list[SegmentDraft] = []
-    for dr, ordered in zip(drafts, ordered_per_draft):
-        updated_units: list[Unit] = []
-        changed = False
-        for idx, u in enumerate(ordered):
-            if not any(b.get("type") in ("image", "audio", "video") and not (b.get("description") or "").strip()
-                       for b in u.content):
-                updated_units.append(u)
-                continue
-            ctx_text = _unit_context_window(ordered, idx)
-            new_blocks: list[dict[str, Any]] = []
-            unit_changed = False
-            for b in u.content:
-                btype = b.get("type")
-                if btype not in ("image", "audio", "video") or (b.get("description") or "").strip():
-                    new_blocks.append(b)
-                    continue
-                ref = b.get("ref") or {}
-                bid = ref.get("blob_id") if isinstance(ref, dict) else None
-                url = ref.get("url") if isinstance(ref, dict) else None
-                desc = cache.get((str(btype), str(bid or url or ""), ctx_text[:200]))
-                if desc:
-                    new_blocks.append({**b, "description": desc})
-                    unit_changed = True
-                else:
-                    new_blocks.append(b)
-            if unit_changed:
-                changed = True
-                updated_units.append(replace(u, content=tuple(new_blocks)))
-            else:
-                updated_units.append(u)
-        out_drafts.append(SegmentDraft(tuple(updated_units)) if changed else dr)
-    return out_drafts
-
-
-def _resolve_media_for_analyze(ctx, domain: str, user: str, ref: dict[str, Any],
-                               max_bytes: int) -> tuple[bytes | None, str | None, str | None, int | None, str, str]:
-    """为独立媒体分析准备输入，返回 `(data_bytes, local_path, external_url, size_bytes, mime_type, blob_name)`：
-    - 本地文件存储直接返回 `local_path`（0 字节进 Python 内存，供大视频/长音频走 ffmpeg 流式分窗读取）；
-    - 对象存储 S3 返回签名只读 URL（小体积可直接读入字节）；
-    - 内存存储直接返回内存字节。"""
-    bid = ref.get("blob_id")
-    if not isinstance(bid, str) or not bid:
-        ext = ref.get("url")
-        return None, None, (ext if isinstance(ext, str) and ext.strip() else None), None, "", ""
-    blob = ctx.blobs.get(bid)
-    if blob is None or blob.status != "ready" or (blob.account_domain, blob.user_id) != (domain, user):
-        return None, None, None, None, "", ""
-    bname = blob.name or ""
-    lp = ctx.blob_storage.local_path(blob)
-    if lp is not None and lp.is_file():
-        return None, str(lp), None, blob.size, blob.mime_type, bname
-    is_remote_store = lp is None and not hasattr(ctx.blob_storage, "verify")
-    if is_remote_store:
-        if blob.size <= min(max_bytes, 10 * 1024 * 1024):
-            raw = ctx.blob_storage.read(blob)
-            if raw is not None:
-                return raw, None, ctx.blob_storage.download_url(blob), blob.size, blob.mime_type, bname
-        return None, None, ctx.blob_storage.download_url(blob), blob.size, blob.mime_type, bname
-    if blob.size > max_bytes:
-        step("1 独立媒体理解", f"媒体文件 {bid} 体积 {blob.size} 字节超过内存软上限 {max_bytes} 字节且无本地磁盘路径",
-             _level="WARNING", blob_id=bid, size=blob.size, max_media_bytes=max_bytes)
-        return None, None, None, blob.size, blob.mime_type, bname
-    raw = ctx.blob_storage.read(blob)
-    return raw, None, None, blob.size, blob.mime_type, bname
-
-
-def _analyze_items_media(ctx, domain: str, user: str, obs, profile, items: dict[str, ItemRecord],
-                         analyzer: MediaAnalyzer | None, trace: str) -> dict[str, dict[int, list[MediaClip]]]:
-    """对尚未缓存的独立媒体文件有界并发调用 MediaAnalyzer，并将有效结果按 (item_id, version) 缓存在 obs.state.media_cache。"""
-    out: dict[str, dict[int, list[MediaClip]]] = {}
-    if not items:
-        return out
-
-    max_bytes = getattr(analyzer, "max_media_bytes", MAX_INLINE_DESCRIBE_BYTES) if analyzer else MAX_INLINE_DESCRIBE_BYTES
-    jobs: list[tuple[str, int, str, dict[str, Any]]] = []
-
-    for iid, it in items.items():
-        cached_entry = obs.state.media_cache.get(iid)
-        if isinstance(cached_entry, dict) and cached_entry.get("version") != it.version:
-            obs.state.media_cache.pop(iid, None)
-            cached_entry = None
-        cached_files: dict[int, list[MediaClip]] = {}
-        if isinstance(cached_entry, dict) and isinstance(cached_entry.get("files"), dict):
-            for fk, raw_clips in cached_entry["files"].items():
-                if isinstance(raw_clips, list):
-                    cached_files[int(fk)] = [MediaClip.from_dict(c) for c in raw_clips if isinstance(c, dict)]
-        if cached_files:
-            out[iid] = dict(cached_files)
-
-        reqs = profile.units.pending_media(it)
-        if not reqs or analyzer is None or isinstance(analyzer, NoopMediaAnalyzer):
-            continue
-        for req in reqs:
-            f_idx = int(req.get("file_index", 0))
-            if f_idx in cached_files or not analyzer.enabled_for(req["media_type"]):
-                continue
-            jobs.append((iid, it.version, it.owner_app_id, req))
-
-    if not jobs:
-        return out
-
-    def _run_analyze(job: tuple[str, int, str, dict[str, Any]]) -> tuple[str, int, int, list[MediaClip]]:
-        iid, ver, owner_app_id, req = job
-        f_idx = int(req.get("file_index", 0))
-        ref = dict(req.get("ref") or {})
-        raw_bytes, local_path, ext_url, size_bytes, blob_mime, blob_name = _resolve_media_for_analyze(
-            ctx, domain, user, ref, max_bytes
-        )
-        mime = str(req.get("mime_type") or blob_mime or "application/octet-stream")
-        resolved_name = str(req.get("name") or blob_name or "")
-        if raw_bytes is None and not local_path and not ext_url:
-            return iid, ver, f_idx, []
-
-        def _put_derived(data: bytes, d_mime: str, d_name: str | None = None) -> str:
-            b_rec = store_blob_bytes(ctx, domain, user, owner_app_id, data, d_mime, d_name)
-            ctx.items.link_blobs(domain, user, iid, [b_rec.blob_id])
-            return b_rec.blob_id
-
-        try:
-            clips = analyzer.analyze(
-                MediaAnalyzeInput(
-                    media_type=str(req["media_type"]),
-                    mime_type=mime,
-                    ref=ref,
-                    data=raw_bytes,
-                    local_path=local_path,
-                    url=ext_url,
-                    size_bytes=size_bytes,
-                    duration_ms=req.get("duration_ms"),
-                    width=req.get("width"),
-                    height=req.get("height"),
-                    name=resolved_name,
-                    context=str(req.get("context") or ""),
-                    put_derived_blob=_put_derived,
-                ),
-                trace=trace,
-            )
-            return iid, ver, f_idx, clips
-        except Exception as exc:  # noqa: BLE001
-            step("1 独立媒体理解", f"媒体原文 {iid}[{f_idx}] 分析异常：{exc}", _level="WARNING",
-                 item_id=iid, file_index=f_idx, media_type=req.get("media_type"), error=f"{type(exc).__name__}: {exc}")
-            return iid, ver, f_idx, []
-
-    results = _parallel_map(_run_analyze, jobs)
-    for iid, ver, f_idx, clips in results:
-        if not clips:
-            continue
-        out.setdefault(iid, {})[f_idx] = clips
-        entry = obs.state.media_cache.setdefault(iid, {"version": ver, "files": {}})
-        entry["version"] = ver
-        entry.setdefault("files", {})[str(f_idx)] = [c.to_dict() for c in clips]
-    return out
 
 
 def _payload_meta_context(item: ItemRecord | None) -> dict[str, Any] | None:

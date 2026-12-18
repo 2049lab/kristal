@@ -479,7 +479,7 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 | **P1（媒体类）** | `media/image` | ✅ 已完成（单图 `ref`/内联 `data` 与组图 `files`，≤20 MiB 前置校验） | ✅ 已完成（`image_profile`，支持自带 `description` 直通或 `SimpleMultimodalAnalyzer` 并发看图，无说话人单条 `entries`，写入即闭合） | ⏸ 仅至 `Segment` 层 | **P1 已闭环**（空壳零有效文本不产垃圾段） |
 | **P1（媒体类）** | `media/audio` | ✅ 已完成（支持自带 `transcript` 或裸音频内联/流式写入） | ✅ 已完成（`audio_profile`，自带 `transcript` 直通，无标签标 `unknown`；裸音频由 `[asr]` 说话人分离模型产出 `spk1/spk2` + `time_ms` 轮次，保留 `silence=600s` 闭合） | ✅ `life_timeline`、`social_graph` | **P1 已闭环**（见下方跨分片 `spk` 对齐 TODO） |
 | **P1（媒体类）** | `media/video` | ✅ 已完成（支持自带 `script` 分镜剧本或裸视频流式写入） | ✅ 已完成（`video_profile`，自带 `script` 直通或 `SimpleMultimodalAnalyzer` 分镜理解，按时间/字数逻辑切段，写入即闭合） | ⏸ 仅至 `Segment` 层 | **P1 已闭环**（大视频支持 `ffmpeg` 分窗降采样；失败标 `failed` 不造 `[视频]` 空壳段） |
-| **P2（文件类）** | `media/file` | ✅ 已就绪 | ⏳ 待开发（成熟开源库解析 PDF/Office/HTML/表格/代码 → `ContentBlock[]` + 抠图存派生 `Blob`） | ⏳ 待评估信噪比后按需接入 | 当前 `segmenting = skipped`，下一批实现 |
+| **P2（文件类）** | `media/file` | ✅ 已完成（`file_formats.py` 前置白名单与魔数校验，拦截 `.zip/.exe` 等不支持格式报 `42201`） | ✅ 已完成（`file_profile`：`XbergFileUnpacker` 前置将 PDF/Office/表格/HTML/代码/图音视频统一解包为有序 `ContentBlock[]` + 页码 `pages` 坐标并去噪抠图存派生 `Blob`，后置与 `document/doc` 共用 `blocks.py` 管线） | ⏸ 仅至 `Segment` 层 | **P2 已闭环（第一期 8/8 标准类型全量打通）** |
 
 #### （2）暂缓开放的 21 种细分 `kind/subtype`（内部演进 TODO）
 
@@ -495,7 +495,35 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 #### （3）观察层已知演进待办（TODO）
 
 - **跨音频分片 / 跨长录音分窗的说话人分离代号（`spk1`、`spk2`）一致性对齐**：当前单次 `[asr]` 调用内部按声纹聚类输出一致的 `spk1`、`spk2`；但若同一场长录音被客户端拆成多个 `Item` 分片（共用 `thread_id`）上传，或单文件超 5 分钟在服务端分窗调用同步 ASR，第 1 段的 `spk1` 与第 2 段的 `spk1` 属于各自局部聚类，不保证指向同一自然人（当前渲染器已严格禁止跨 `Item` 与跨窗口把同名 `spk1` 误合并为单条 `entry`）。后续可通过声纹 Embedding 跨分片聚类对齐或接入整场异步长音频分离任务统一代号。
-- **JEV 切面准入打标与新来源记忆扩围**：`[jev]` 决策端口已就绪，待 P2 `media/file` 完成后统一设计各记忆切面的信噪比过滤问题集与阈值。
+- **JEV 切面准入打标与新来源记忆扩围**：`[jev]` 决策端口已就绪，第一期 8 种标准类型的 `Segment` 生产已全部打通，后续统一设计各记忆切面的信噪比过滤问题集与阈值。
+
+### 6.7 观察层双管线架构与扩展开发规范
+
+为保持观察层代码清晰、单一职责明确且零重复管线，所有观察层数据源严格收敛为**两条标准管线**，后续新增来源或增强解析/理解能力必须遵守以下规范：
+
+```text
+1. 轮次时间线管线（Turn Pipeline，有说话人 + 有未闭合静默期）：
+   conversation/transcript.ambient · conversation/agent.session · media/audio
+   ──► Unit(speaker, role, time_ms) ──► GapDuration / MessageCount 切段 ──► TimelineRenderer（多条带 speaker 的 entries）
+
+2. 统一块级管线（Unified ContentBlock[] Pipeline，无说话人 + 写入即闭合 silence=0）：
+   document/note · document/doc     ──► 直接读取 payload.content / attachments ──┐
+   media/image                      ──► 前置归一化为 image ContentBlock[]      ──┼─► 有序 UnpackedBlock[]
+   media/video                      ──► 前置归一化为 video ContentBlock[]      ──┤       │
+   media/file（PDF/Office/代码/媒体）──► FileUnpacker (xberg) 前置解包 + 抠图   ──┘       ▼
+                                                                           blocks.py（UnifiedBlockExtractor 多模态充实展开
+                                                                           → ContentBlockSegmentation → ContentBlockRenderer）
+```
+
+**模块职责与扩展边界（违反即打回）**：
+
+| 演进需求 | 应该改哪里 | 严禁做什么 |
+|---|---|---|
+| **支持一种新的文件格式**（如新文档后缀） | 1. 在 `domain/capture/file_formats.py` 登记扩展名/MIME 白名单与魔数校验；<br>2. 在 `infrastructure/observation/file_unpacker.py` 将其拆解为标准 `UnpackedBlock[]`（`text` / `image` / `audio` / `video`） | 严禁新增独立的文件切段器或文件渲染器，后置一律走 `blocks.py` |
+| **升级某种模态的理解算法**（如视频抽关键帧做图文精加工、换新 ASR 引擎） | 实现 `domain/ports.py` 的 `MediaAnalyzer`（利用 `put_derived_blob` 存派生图并在 `MediaClip.blocks` 中返回图文块序列），在 `infrastructure/llm/` 注册路由 | 严禁在 `application/pipeline/`（T1/T2）里写 `if item.kind == ...` 分支 |
+| **新增一种非对话类 `kind/subtype`** | 继承 `UnifiedBlockExtractor` 实现 `raw_blocks()`，复用 `ContentBlockSegmentation` 与 `ContentBlockRenderer` 在 `ProfileRegistry` 注册 | 严禁复制粘贴切段或 Markdown 表格/代码围栏拆分逻辑 |
+| **调整必填模型范围** | 修改 `infrastructure/llm/preflight.py` 的 `REQUIRED_MODEL_MODULES` 并同步 `kristal.toml.template` 的 `[* REQUIRED]` 分区 | 严禁静默跨模块乱降级（如已配 `[asr]` 报错时不得偷偷降级去调视觉 MLLM） |
+| **处理损坏或空文件** | 独立 `media/*` 解包或理解后若 **0 有效文本且 0 有效描述块**，统一返回空单元由 T2 标记 `segmenting = failed` 并发 `processing.failed` | 严禁为无正文的独立媒体/文件生成只含 `[图片]`/`[视频]`/`[文件]` 的空壳垃圾 `Segment` |
 
 ## 7. 记忆层：人生叙事 `LifeTimelineModel`
 

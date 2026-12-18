@@ -18,6 +18,7 @@ from kristal.api.common import Access, Caller, bounds_of
 from kristal.api.objects import ItemIn
 from kristal.domain import timeutil
 from kristal.domain.access.reading import Decision, judge_item, view_item
+from kristal.domain.capture.file_formats import classify_supported_file
 from kristal.domain.capture.repositories import blob_refs
 from kristal.domain.capture.threads import check_thread_consistent, check_thread_id, default_thread_id
 from kristal.domain.capture.validation import MEDIA_MAX_BYTES_BY_TYPE, check_sizes, validate_payload, validate_schema
@@ -147,13 +148,26 @@ class ItemAppService:
                 stream.close()
         return b""
 
-    def _validate_media_blob(self, media_type: str, blob) -> None:
+    def _validate_media_blob(self, media_type: str, blob, payload: dict[str, Any] | None = None) -> None:
         if blob.size <= 0:
             raise DomainError(422, "schema_invalid", f"媒体文件 {blob.blob_id} 不能为空（0 字节）", {"path": "$.payload"})
         cap = MEDIA_MAX_BYTES_BY_TYPE.get(media_type)
         if cap is not None and blob.size > cap:
             raise too_large(f"{media_type} 文件超过单文件上限 {cap // (1024 * 1024)} MiB", limit=cap)
+        head = self._peek_blob_head(blob)
         if media_type == "file":
+            hint_name = blob.name
+            if not hint_name and isinstance(payload, dict):
+                hint_name = payload.get("title") if isinstance(payload.get("title"), str) else None
+                for f in (payload.get("files") or []):
+                    if isinstance(f, dict) and (f.get("ref") or {}).get("blob_id") == blob.blob_id and f.get("name"):
+                        hint_name = f["name"]
+                        break
+            hint_mime = blob.mime_type
+            if (not hint_mime or hint_mime == "application/octet-stream") and isinstance(payload, dict):
+                if isinstance(payload.get("mime_type"), str):
+                    hint_mime = payload["mime_type"]
+            classify_supported_file(hint_name, hint_mime, head, path="$.payload")
             return
         mime = (blob.mime_type or "").lower().split(";")[0].strip()
         if media_type == "image":
@@ -167,7 +181,6 @@ class ItemAppService:
             raise DomainError(422, "schema_invalid",
                               f"媒体类型 {media_type} 与文件 MIME {blob.mime_type!r} 不匹配", {"path": "$.payload"})
 
-        head = self._peek_blob_head(blob)
         if not head:
             return
         is_img_head = head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")) or (
@@ -197,7 +210,7 @@ class ItemAppService:
             if (b.account_domain, b.user_id, b.owner_app_id) != (domain, user, caller.app_id):
                 raise forbidden(f"不能引用别的 app 或别的用户的文件 {bid}")
             if media_type:
-                self._validate_media_blob(media_type, b)
+                self._validate_media_blob(media_type, b, it.payload)
 
     def _visibility(self, caller: Caller, it: ItemIn) -> tuple[Visibility, VisibilitySource]:
         if it.visibility:

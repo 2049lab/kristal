@@ -279,6 +279,51 @@ class NoopMediaAnalyzer(MediaAnalyzer):
         return []
 
 
+@dataclass(frozen=True)
+class UnpackedBlock:
+    """前置文件解包器（FileUnpacker）产出的单个有序内容块及其粗粒度原文定位坐标（如 `{"pages": [p, p]}`）。"""
+
+    block: dict[str, Any]
+    locator: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"block": dict(self.block)}
+        if self.locator:
+            out["locator"] = dict(self.locator)
+        return out
+
+    @staticmethod
+    def from_dict(d: Mapping[str, Any]) -> "UnpackedBlock":
+        blk = dict(d.get("block") or {})
+        loc = dict(d["locator"]) if isinstance(d.get("locator"), Mapping) else {}
+        return UnpackedBlock(blk, loc)
+
+
+@dataclass(frozen=True)
+class FileUnpackInput:
+    """任意受支持文件解包输入：负责将 PDF/Office/表格/网页/代码/图音视频统一拆解为有序 `UnpackedBlock[]`（不调大模型）。"""
+
+    ref: dict[str, Any]
+    mime_type: str
+    name: str = ""
+    data: bytes | None = None
+    local_path: str | None = None
+    size_bytes: int | None = None
+    put_derived_blob: DerivedBlobSaver | None = None
+
+
+class FileUnpacker(ABC):
+    """通用文件前置解包端口（单一职责：文件二进制 -> 标准 `ContentBlock[]` + 页码 `locator`）。"""
+
+    @abstractmethod
+    def unpack(self, inp: FileUnpackInput, *, trace: str = "-") -> list[UnpackedBlock]: ...
+
+
+class NoopFileUnpacker(FileUnpacker):
+    def unpack(self, inp: FileUnpackInput, *, trace: str = "-") -> list[UnpackedBlock]:
+        return []
+
+
 # ---------------- 检索（internals/pipeline.md §8） ----------------
 
 class Embedder(Protocol):
