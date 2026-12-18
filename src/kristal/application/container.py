@@ -111,7 +111,7 @@ def default_registries(generator, segmentation=None, debounce_seconds: float | N
     from kristal.domain.observation.kinds.audio import audio_profile
     from kristal.domain.observation.kinds.conversation import agent_session_profile, transcript_profile
     from kristal.domain.observation.kinds.document import doc_profile, note_profile
-    from kristal.domain.observation.kinds.media import image_profile, video_profile
+    from kristal.domain.observation.kinds.media import file_profile, image_profile, video_profile
     from kristal.domain.observation.profiles import ProfileRegistry
     silence = segmentation.silence if segmentation is not None else 600
     if debounce_seconds is not None:
@@ -120,7 +120,7 @@ def default_registries(generator, segmentation=None, debounce_seconds: float | N
     return (ProfileRegistry([audio_profile(generator, segmentation), transcript_profile(generator, segmentation),
                              agent_session_profile(generator, silence),
                              note_profile(generator), doc_profile(generator),
-                             image_profile(generator), video_profile(generator)]),
+                             image_profile(generator), video_profile(generator), file_profile(generator)]),
             MemoryModelRegistry([LifeTimelineModel(debounce_seconds, assign_delay, event_debounce, story_debounce),
                                  SocialGraphModel(debounce_seconds, social_delay),
                                  *extra_models]).configured(memory_types))
@@ -211,6 +211,7 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
     from kristal.domain.ports import NoopMediaAnalyzer, NoopMediaDescriber
     from kristal.infrastructure.llm.jev import MockDecisionModel
     from kristal.infrastructure.llm.mock import MockGenerator
+    from kristal.infrastructure.observation.file_unpacker import XbergFileUnpacker
     ctx = memory_context(public_base_url) if db is None else sql_context(db, public_base_url)
     if mock_data_dir is not None:
         load_seed(ctx, mock_data_dir)
@@ -218,6 +219,7 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
     ctx.decision = MockDecisionModel()
     ctx.media_describer = NoopMediaDescriber()
     ctx.media_analyzer = NoopMediaAnalyzer()
+    ctx.file_unpacker = XbergFileUnpacker()
     ctx.retrieval = memory_retrieval(generator)
     repos = None
     if db is not None:

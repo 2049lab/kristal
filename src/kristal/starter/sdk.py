@@ -505,7 +505,7 @@ class Kristal:
         if not messages:
             raise ValueError("messages 不能为空")
         now = _now_local()
-        keep = () if subtype.startswith("transcript.") else _AGENT_ROLES   # 转写里没有助手：其余都算别人
+        keep = ("system", "tool") if subtype.startswith("transcript.") else _AGENT_ROLES   # 转写保留 system/tool 供观察层过滤，无助手角色
         msgs = []
         for i, m in enumerate(messages):
             role = m.get("role")

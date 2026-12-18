@@ -32,7 +32,7 @@
 | 谁声明 | 怎么声明 | 现有的阶段 |
 |---|---|---|
 | 每种记忆类型 | `MemoryModel.stages`（类属性），自己定义有哪些步骤，约定以记忆类型开头 | 人生叙事：`life_timeline.style`（立意）、`life_timeline.write`（落笔，日和月、年上卷共用）、`life_timeline.revise`（修正）、`life_timeline.plan`（读取时的检索规划，web 进程调用）、`life_timeline.assign`（归事件）、`life_timeline.event`（事件梗概）、`life_timeline.story`（事件叙事）、`life_timeline.tidy`（整理）；<br>社交图谱记忆：`social_graph.extract`（线索提取与角色消歧）、`social_graph.write`（角色社交记忆卡）、`social_graph.tidy`（跨角色合并整理）、`social_graph.plan`（读取时的检索规划） |
-| 每个清洗规则包 | 规则包里调模型的策略带 `stages`；理解是 `LlmUnderstander(generator, "observation.understand.<规则包>")` | `observation.understand.audio`、`observation.understand.transcript`、`observation.understand.agent_session`、`observation.understand.note`、`observation.understand.doc`、`observation.understand.image`、`observation.understand.video` |
+| 每个清洗规则包 | 规则包里调模型的策略带 `stages`；理解是 `LlmUnderstander(generator, "observation.understand.<规则包>")` | `observation.understand.audio`、`observation.understand.transcript`、`observation.understand.agent_session`、`observation.understand.note`、`observation.understand.doc`、`observation.understand.image`、`observation.understand.video`、`observation.understand.file` |
 | 人物 | `domain/graph/identify_prompts.STAGES`、`profile_prompts.STAGES` | `person.identify`（比对和复核共用）、`person.describe`（外貌、声音）、`person.profile.user`（本人的深度心理画像）；`domain/graph/interpretation/registry.STAGES`：`person.interpret.growth`、`.parallel`、`.letter`（画像的第二层）|
 
 加一种记忆类型：在 `stages` 里声明它的步骤，在模型配置的 `stages` 里给每个步骤配模型。

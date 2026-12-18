@@ -248,7 +248,7 @@ Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant]
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `media_type` | `enum` | 是 | `audio` / `video` / `image` / `file`（必须与 `media/{image,audio,video,file}` 标准 `subtype` 一致；`file` 用于未拆解正文的独立原始文件，如 PDF、表格、压缩包、二进制附件），决定前置校验与清洗规则 |
+| `media_type` | `enum` | 是 | `audio` / `video` / `image` / `file`（必须与 `media/{image,audio,video,file}` 标准 `subtype` 一致；`file` 用于未预拆解的可解析原始文件，如 PDF、Office 文档、表格、网页、代码或独立图音视文件），决定前置校验与清洗规则 |
 | `ref` | [FileRef](#fileref) | 条件 | 单文件引用；与 `files`（及内联 `data`）二选一 |
 | `data` | `string` | 否（仅写入输入） | 单文件免预传 `blob_id` 内联输入（Base64 或 `data:<mime>;base64,...`；Python SDK 同时支持直接传本机 `Path` / `bytes` / 文件流）；服务端落盘后原地替换为 `ref: {"blob_id": "..."}` |
 | `files` | `MediaFile[]` | 条件 | 多文件列表（单条最多 20 个 `【初值】`，如一组连拍图片、一套幻灯片或同一条记录的多段音视频，共用同一个 `item_id`）；与 `ref` / 顶层 `data` 二选一 |
@@ -265,8 +265,9 @@ Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant]
 **MediaFile**（`files` 列表里的单文件项）：包含 `ref`（[FileRef](#fileref)，或写入时的内联 `data`），以及可选的 `mime_type`、`name`、`description`（单张图片理解文本）、`transcript`（单段音频转写）、`script`（单段视频分镜剧本）、`width`、`height`、`duration_ms`。
 
 **媒体前置校验与空壳保护**：
-- 写入时强制校验 `subtype` 与 `media_type` 一致、托管文件非 0 字节、文件头/MIME 与模态族匹配，以及分模态单文件体积上限 `【初值】`（图片 `20 MiB`、音频 `200 MiB`、视频 `200 MiB`）。
-- 独立 `media/{image,audio,video}` 若未提供附加理解内容且服务端未配置多模态理解器，记 `segmenting = skipped`；若配置了理解器但因文件损坏或超限无法产出任何有效文本，记 `segmenting = failed`（发 `processing.failed` 变更），**绝不生成仅含 `[视频]` / `[音频]` / `[图片]` 占位符的空壳 `Segment`**。
+- 写入时强制校验 `subtype` 与 `media_type` 一致、托管文件非 0 字节、文件头魔数/MIME 与格式白名单匹配，以及分模态单文件体积上限 `【初值】`（图片 `20 MiB`、音频 `200 MiB`、视频 `200 MiB`、通用文件 `100 MiB`）：
+  - `media/file` 仅接受受支持的可解析文件格式（PDF、Word/Excel/PPT/ODF、EPUB、RTF、HTML/XML、Markdown/纯文本、CSV/JSON/YAML/TOML、邮件、主流源代码及图音视文件）；**通用压缩包（`.zip/.tar/.7z/.rar`）、可执行程序/动态库（`.exe/.dll/.so/.dmg/.apk`）、原始数据库与未知二进制在写入期一律直接返回 `42201 schema_invalid` 拒收**。
+- 独立 `media/{image,audio,video,file}` 若因文件损坏或无任何可提取的有效文本内容，记 `segmenting = failed`（发 `processing.failed` 变更），**绝不生成仅含 `[视频]` / `[音频]` / `[图片]` / `[文件]` 占位符的空壳 `Segment`**。
 
 #### Participant
 

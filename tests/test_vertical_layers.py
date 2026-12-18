@@ -630,13 +630,13 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
         assert {"gemini", "cursor", "obsidian", "ios"} <= origins_before
         assert "raycast_ai" not in origins_before
 
-        # 1. 批量上传多模态二进制文件（含图片×2、音频、视频 v1、PDF 原始文件）
+        # 1. 批量上传多模态二进制文件（含图片×2、音频、视频 v1、Markdown 原始规范文件）
         blobs = k.put_blobs([
             {"data": b"\x89PNG-slide-1", "mime_type": "image/png", "name": "slide-1.png"},
             {"data": b"\x89PNG-slide-2", "mime_type": "image/png", "name": "slide-2.png"},
             {"data": b"ID3-voice-memo", "mime_type": "audio/mpeg", "name": "memo.mp3"},
             {"data": b"\x00\x00\x00\x18ftypmp42-video-v1", "mime_type": "video/mp4", "name": "demo-v1.mp4"},
-            {"data": b"%PDF-1.7-architecture-spec", "mime_type": "application/pdf", "name": "spec.pdf"},
+            {"data": b"# Architecture Spec\n\nUnified ContentBlock pipeline.", "mime_type": "text/markdown", "name": "spec.md"},
         ], user_id="u_uni")
         assert len(blobs) == 5 and all(b["status"] == "ready" for b in blobs)
         b_img1, b_img2, b_aud, b_vid1, b_pdf = blobs
@@ -685,7 +685,7 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
                 "external_id": "raw-spec-pdf", "occurred_at": "2026-12-18T10:45:00+08:00",
                 "payload": {
                     "media_type": "file", "ref": {"blob_id": b_pdf["blob_id"]},
-                    "mime_type": "application/pdf", "title": "spec.pdf", "description": "架构评审原件",
+                    "mime_type": "text/markdown", "title": "spec.md", "description": "架构评审原件",
                 },
             },
             {
@@ -752,18 +752,19 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
 
         assert k.flush(timeout=30)
 
-        # 4. 校验尚未接入观察层的类型保持 segmenting == "skipped"，已接入的 agent.session 与 document/{note,doc} 进入了 Segment
-        for ext in ("album-whiteboard", "voice-memo-01", "vid-walkthrough", "raw-spec-pdf", "card-ddia"):
+        # 4. 校验未配多模态时裸图/音/视与 custom 保持 segmenting == "skipped"，已接入文本解析的 agent.session、document/* 与 media/file 全部成段 done
+        for ext in ("album-whiteboard", "voice-memo-01", "vid-walkthrough", "card-ddia"):
             got_item = k.item("u_uni", id_by_ext[ext])["item"]
             assert got_item["processing"]["segmenting"] == "skipped", ext
-        for ext in ("note-sqlite-wal", "doc-handbook"):
+        for ext in ("note-sqlite-wal", "doc-handbook", "raw-spec-pdf"):
             got_doc = k.item("u_uni", id_by_ext[ext])["item"]
             assert got_doc["processing"]["segmenting"] == "done", ext
         assert k.segments("u_uni", kinds=["document"])["total"] == 2
+        assert k.segments("u_uni", subtypes=["file"])["total"] == 1
 
         album_item = k.item("u_uni", id_by_ext["album-whiteboard"])["item"]
         assert [f["ref"]["blob_id"] for f in album_item["payload"]["files"]] == [b_img1["blob_id"], b_img2["blob_id"]]
-        assert k.read_blob("u_uni", b_pdf["blob_id"]) == b"%PDF-1.7-architecture-spec"
+        assert k.read_blob("u_uni", b_pdf["blob_id"]) == b"# Architecture Spec\n\nUnified ContentBlock pipeline."
 
         agent_item = k.item("u_uni", agent_res["item_id"])["item"]
         assert agent_item["payload"]["title"] == "检查缓存 TTL"
@@ -858,13 +859,13 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
 
         # 8. Segment 层查询未配置切段规则的 kind/subtype 或未切段原文的 thread_id → 42203 segmenting_not_supported
         assert k.segments("u_uni", subtypes=["video"])["segments"] == []
+        assert len(k.segments("u_uni", subtypes=["file"])["segments"]) == 1
         for bad_kw, expected_unsup in (
             ({"kinds": ["event"]}, ["event/*"]),
             ({"kinds": ["custom"]}, ["custom/*"]),
-            ({"subtypes": ["file"]}, ["file"]),
             ({"subtypes": ["support.ticket"]}, ["support.ticket"]),
-            ({"kinds": ["media"], "subtypes": ["audio", "file"]}, ["media/file"]),
-            ({"thread_ids": ["raw-spec-pdf"]}, ["media/file"]),
+            ({"kinds": ["conversation"], "subtypes": ["agent.session", "support.ticket"]}, ["conversation/support.ticket"]),
+            ({"thread_ids": ["card-ddia"]}, ["custom/x.desk-app.reading_card"]),
         ):
             with pytest.raises(KristalError) as exc_seg:
                 k.segments("u_uni", **bad_kw)
@@ -911,13 +912,14 @@ def test_http_server_strict_blobs_batch_foundational_types_and_segment_guard(tmp
         origins_before = [o["origin"] for o in kc.origins()["origins"]]
         assert "arc_browser" not in origins_before
 
-        # 走 HTTP POST /v1/blobs:batch 批量上传 3 个文件（其中第 3 个与第 1 个内容相同，触发秒传去重）
+        # 走 HTTP POST /v1/blobs:batch 批量上传 4 个文件（第 3 个与第 1 个内容相同秒传去重；第 4 个为 .zip 用于验证写入拦截）
         uploaded = kc.put_blobs([
             {"data": b"\x89PNG-clip-hero", "mime_type": "image/png", "name": "hero.png"},
-            {"data": b"PK\x03\x04-archive-bundle", "mime_type": "application/zip", "name": "bundle.zip"},
+            {"data": b"# Guide\n\nUnified ContentBlock design.", "mime_type": "text/markdown", "name": "guide.md"},
             {"data": b"\x89PNG-clip-hero", "mime_type": "image/png", "name": "hero-copy.png"},
+            {"data": b"PK\x03\x04-archive-bundle", "mime_type": "application/zip", "name": "bundle.zip"},
         ], user_id="u_web")
-        assert len(uploaded) == 3
+        assert len(uploaded) == 4
         assert uploaded[0]["blob_id"] == uploaded[2]["blob_id"]
 
         res = kc.add(items=[
@@ -936,42 +938,51 @@ def test_http_server_strict_blobs_batch_foundational_types_and_segment_guard(tmp
             },
             {
                 "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "file",
-                "external_id": "zip-01", "occurred_at": "2026-12-19T09:05:00+08:00",
+                "external_id": "md-01", "occurred_at": "2026-12-19T09:05:00+08:00",
                 "source": {"origin": "arc_browser"},
                 "payload": {
                     "media_type": "file", "ref": {"blob_id": uploaded[1]["blob_id"]},
+                    "mime_type": "text/markdown", "title": "guide.md",
+                },
+            },
+            {
+                "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "file",
+                "external_id": "zip-rejected", "occurred_at": "2026-12-19T09:06:00+08:00",
+                "payload": {
+                    "media_type": "file", "ref": {"blob_id": uploaded[3]["blob_id"]},
                     "mime_type": "application/zip", "title": "bundle.zip",
                 },
             },
         ], user_id="u_web")
-        assert [r["status"] for r in res] == ["accepted", "accepted"]
+        assert [r["status"] for r in res] == ["accepted", "accepted", "rejected"]
+        assert res[2]["error"]["code"] == 42201
 
         # 通过返回的 item_id 定位原始 Item 并下载原始二进制文件
-        zip_item = kc.item("u_web", res[1]["item_id"])["item"]
-        assert zip_item["subtype"] == "file" and zip_item["payload"]["media_type"] == "file"
-        assert kc.read_blob("u_web", zip_item["payload"]["ref"]["blob_id"]) == b"PK\x03\x04-archive-bundle"
+        md_item = kc.item("u_web", res[1]["item_id"])["item"]
+        assert md_item["subtype"] == "file" and md_item["payload"]["media_type"] == "file"
+        assert kc.read_blob("u_web", md_item["payload"]["ref"]["blob_id"]) == b"# Guide\n\nUnified ContentBlock design."
 
         # 未预置 origin 查询正常，且远端 /v1/origins 清单未被写入新记录
         assert [o["origin"] for o in kc.origins()["origins"]] == origins_before
         listed = kc.items("u_web", origins=["arc_browser"])
         assert listed["total"] == 2
 
-        # HTTP POST /v1/segments:list 查询未切段类型返回 HTTP 422 / code 42203
+        # HTTP POST /v1/segments:list 查询未切段类型（如 event/* 或未开放的 support.ticket）返回 HTTP 422 / code 42203
         with pytest.raises(KristalError) as exc_http_seg:
-            kc.segments("u_web", kinds=["media"], subtypes=["file"])
+            kc.segments("u_web", kinds=["event"])
         assert exc_http_seg.value.http_status == 422
         assert exc_http_seg.value.numeric == 42203
         assert exc_http_seg.value.code == "segmenting_not_supported"
-        assert exc_http_seg.value.details["unsupported"] == ["media/file"]
+        assert exc_http_seg.value.details["unsupported"] == ["event/*"]
 
         tok = kc._call("POST", "/v1/tokens", "u_web", {"scopes": ["segments:read"]})["token"]
         raw_resp = tc.post("/v1/segments:list", headers={"Authorization": f"Bearer {tok}"},
-                           json={"subtypes": ["file"]})
+                           json={"subtypes": ["support.ticket"]})
         assert raw_resp.status_code == 422
         body = raw_resp.json()
         assert body["code"] == 42203
         assert body["data"]["error"] == "segmenting_not_supported"
-        assert body["data"]["details"]["unsupported"] == ["file"]
+        assert body["data"]["details"]["unsupported"] == ["support.ticket"]
 
 
 @pytest.mark.parametrize("storage_mode", ["memory", "sqlite"])
@@ -986,9 +997,9 @@ def test_derived_blob_dedup_permission_inheritance_and_same_timestamp_seq_orderi
                  app="doc-app", llm_provider="mock", pipeline_silence_seconds=0, pipeline_debounce_seconds=1) as k:
         pdf_blob = k.put_blob(b"%PDF-1.7-source", user_id="u_seq", mime_type="application/pdf", name="arch.pdf")
         [w_item] = k.add(items=[{
-            "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "file",
+            "schema_version": "1.0", "kind": "custom", "kind_version": "1", "subtype": "x.doc-app.raw_attachment",
             "external_id": "pdf-01", "occurred_at": "2026-12-20T10:00:00+08:00", "visibility": "app",
-            "payload": {"media_type": "file", "ref": {"blob_id": pdf_blob["blob_id"]}, "mime_type": "application/pdf"},
+            "payload": {"ref": {"blob_id": pdf_blob["blob_id"]}, "mime_type": "application/pdf"},
         }], user_id="u_seq")
         iid = w_item["item_id"]
 
@@ -1285,17 +1296,17 @@ def test_batch2_document_note_and_doc_block_segmentation_multimodal_and_graceful
         }).json()["data"]
         kc = KristalClient("http://testserver", reg["ak"], reg["sk"], client=tc)
 
-        describer = app.state.runtime.services.ctx.media_describer
-        orig_describe = describer.describe
+        analyzer = app.state.runtime.services.ctx.media_analyzer
+        orig_analyze = analyzer.analyze
         desc_calls = []
 
-        def flaky_describe(inp, *, trace="-"):
+        def flaky_analyze(inp, *, trace="-"):
             desc_calls.append((inp.media_type, inp.name, inp.context))
             if inp.name == "corrupt.wav":
                 raise RuntimeError("Invalid audio codec header")
-            return orig_describe(inp, trace=trace)
+            return orig_analyze(inp, trace=trace)
 
-        describer.describe = flaky_describe
+        analyzer.analyze = flaky_analyze
 
         sec1_text = "## 1. 背景与读写路由架构\n" + ("单表突破八亿行，按 user_id 哈希拆分为 16 库 64 表。" * 70)
         table_text = "| 阶段 | 读流量 | 回滚 |\n|---|---|---|\n| 一 | 旧库 | 关异步 |\n| 二 | 灰度 | 切回 |"
@@ -1389,19 +1400,19 @@ def test_batch2_document_note_and_doc_block_segmentation_multimodal_and_graceful
         active_mm, max_mm = 0, 0
         mm_lock = threading.Lock()
 
-        def slow_mm_describe(inp, *, trace="-"):
+        def slow_mm_analyze(inp, *, trace="-"):
             nonlocal active_mm, max_mm
             with mm_lock:
                 active_mm += 1
                 max_mm = max(max_mm, active_mm)
             try:
                 _t.sleep(0.12)
-                return orig_describe(inp, trace=trace)
+                return orig_analyze(inp, trace=trace)
             finally:
                 with mm_lock:
                     active_mm -= 1
 
-        describer.describe = slow_mm_describe
+        analyzer.analyze = slow_mm_analyze
         blocks_parallel = []
         for idx in range(4):
             blocks_parallel.append({"type": "text", "format": "markdown",
@@ -1716,5 +1727,373 @@ def test_p1_media_image_audio_video_validation_attached_mllm_and_sdk_symmetry(tm
         for m in tl_mems:
             used_seg_ids = {s["segment_id"] for s in m.get("sources", [])}
             assert not (used_seg_ids & {img_segs[0]["segment_id"], vid_segs[0]["segment_id"], vid_segs[1]["segment_id"]})
+
+
+def _make_minimal_png(width: int, height: int, rgb: tuple[int, int, int] = (30, 90, 180)) -> bytes:
+    """零 Pillow 依赖构造任意宽高的合法 PNG 字节，供 DOCX/PDF 抠图与小图标去噪单测使用。"""
+    import struct
+    import zlib
+
+    def _chunk(tag: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    # 混入坐标梯度使压缩后真实图片体积 >= 512B（小图标如 16x16 自然 < 512B）
+    rows = []
+    for y in range(height):
+        row = bytearray([0])
+        for x in range(width):
+            row.extend(((rgb[0] + x * 7 + y * 3) & 0xFF, (rgb[1] + x * 11) & 0xFF, (rgb[2] + y * 13) & 0xFF))
+        rows.append(bytes(row))
+    idat = zlib.compress(b"".join(rows), level=1)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+
+def _make_docx_with_images_and_table(valid_png: bytes, tiny_icon_png: bytes) -> bytes:
+    """构造含章节标题、正文、1 张有效大图、1 张 16x16 装饰小图标及 Markdown 表格的标准 .docx。"""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Default Extension="png" ContentType="image/png"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "word/_rels/document.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rImgBig" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/arch.png"/>'
+            '<Relationship Id="rImgTiny" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/icon.png"/>'
+            "</Relationships>",
+        )
+        zf.writestr("word/media/arch.png", valid_png)
+        zf.writestr("word/media/icon.png", tiny_icon_png)
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+            'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            "<w:body>"
+            '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1. 跨区存储双活方案</w:t></w:r></w:p>'
+            "<w:p><w:r><w:t>主备可用区通过 Raft 日志同步，RPO 等于 0。</w:t></w:r></w:p>"
+            '<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            '<pic:pic><pic:blipFill><a:blip r:embed="rImgBig"/></pic:blipFill></pic:pic>'
+            "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+            '<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            '<pic:pic><pic:blipFill><a:blip r:embed="rImgTiny"/></pic:blipFill></pic:pic>'
+            "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+            "<w:tbl>"
+            "<w:tr><w:tc><w:p><w:r><w:t>指标</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>目标值</w:t></w:r></w:p></w:tc></w:tr>"
+            "<w:tr><w:tc><w:p><w:r><w:t>RTO</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>小于 3 秒</w:t></w:r></w:p></w:tc></w:tr>"
+            "</w:tbl>"
+            "</w:body></w:document>",
+        )
+    return buf.getvalue()
+
+
+def test_p2_media_file_unified_content_blocks_xberg_and_format_guards(tmp_path):
+    """P2 `media/file` 与统一 `ContentBlock[]` 管线端到端验证：
+    1) 前置格式白名单与魔数拦截：.zip、.exe、伪装成 .pdf 的 ELF 可执行文件、未知 .bin 一律在写入期报 42201；
+    2) DOCX 图文表原位混排：xberg 提取标题+段落+原位大图（存派生 Blob 并经 [multimodal] 结合上下文生成描述）+表格，且自动过滤 16x16 装饰碎图标；
+    3) HTML、CSV 表格与 Python 源代码文件（自动包装 ```python 围栏代码块）全部走同一条 blocks.py 管线立即闭合成段；
+    4) 通过 media/file 传入图片（.png）、音频（.wav -> [asr] spk1/spk2）与视频（.mp4 -> [multimodal] 分镜）同样前置解包为 ContentBlock[] 后统一成段；
+    5) 损坏的 .docx 文件无法解包出任何有效块时标 segmenting == 'failed'，绝不产出 [文件] 空壳段。
+    """
+    import time as _t
+    from fastapi.testclient import TestClient
+    from kristal import KristalClient
+    from kristal.starter.web.app import create_app
+
+    valid_png = _make_minimal_png(320, 200)
+    tiny_png = _make_minimal_png(16, 16)
+    docx_bytes = _make_docx_with_images_and_table(valid_png, tiny_png)
+
+    f_docx = tmp_path / "dr-design.docx"
+    f_html = tmp_path / "runbook.html"
+    f_csv = tmp_path / "sla.csv"
+    f_py = tmp_path / "router.py"
+    f_png = tmp_path / " diagram.png".strip()
+    f_wav = tmp_path / "memo.wav"
+    f_mp4 = tmp_path / "clip.mp4"
+    f_broken_docx = tmp_path / "broken.docx"
+
+    f_docx.write_bytes(docx_bytes)
+    f_html.write_text("<html><body><h2>应急切流步骤</h2><p>第一步冻结旧库写连接。</p></body></html>", encoding="utf-8")
+    f_csv.write_text("region,qps,p99_ms\nsg,18000,4.2\nus,12000,6.1\n", encoding="utf-8")
+    f_py.write_text("def route_shard(uid: int) -> int:\n    return uid % 64\n", encoding="utf-8")
+    f_png.write_bytes(valid_png)
+    f_wav.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00")
+    f_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom-ok")
+    f_broken_docx.write_bytes(b"PK\x03\x04corrupted-not-a-valid-zip-central-dir")
+
+    full_cfg = {
+        "models": {"m": {"provider": "mock"}},
+        "stages": {"default": {"model": "m"}},
+        "multimodal": {"provider": "mock"},
+        "asr": {"provider": "mock"},
+        "jev": {"provider": "mock"},
+        "embedding": {"provider": "mock", "dimensions": 64},
+        "rerank": {"provider": "mock"},
+    }
+    app = create_app(Settings(
+        _env_file=None,
+        data_dir=tmp_path / "p2_srv",
+        log_dir=tmp_path / "p2_srv_logs",
+        storage="sqlite",
+        pipeline="local",
+        auth_mode="strict",
+        admin_token="adm-p2",
+        mock_data_dir=None,
+        llm_provider="config",
+        models_config=full_cfg,
+        pipeline_silence_seconds=600,   # 设 600s 验证 media/file（含塞入音频）均为 silence=0 写入即闭合！
+        pipeline_debounce_seconds=1,
+    ))
+    with TestClient(app) as http:
+        reg = http.post("/admin/v1/apps", headers={"X-Admin-Token": "adm-p2"}, json={
+            "app_id": "file-hub", "name": "文件中心", "owner": "kb",
+            "account_domain": "prod", "trust": "first_party", "read_scopes": ["*/*"],
+        }).json()["data"]
+        kc = KristalClient("http://testserver", reg["ak"], reg["sk"], client=http)
+
+        # 1. 前置格式白名单拦截：.zip、.exe、伪装成 .pdf 的 ELF 二进制、未知 .bin 全部报 42201
+        b_zip = kc.put_blob(b"PK\x03\x04archive", user_id="u_p2", mime_type="application/zip", name="pack.zip")
+        b_exe = kc.put_blob(b"MZ\x90\x00win32-pe", user_id="u_p2", mime_type="application/octet-stream", name="setup.exe")
+        b_fake_pdf = kc.put_blob(b"\x7fELF\x02\x01\x01\x00linux-bin", user_id="u_p2", mime_type="application/pdf", name="spoof.pdf")
+        b_unknown = kc.put_blob(b"\x01\x02\x03\x04raw", user_id="u_p2", mime_type="application/octet-stream", name="dump.bin")
+        bad_files = kc.add(
+            user_id="u_p2",
+            defaults={"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "file",
+                      "occurred_at": "2026-12-23T10:00:00+08:00"},
+            items=[
+                {"external_id": f"bad-f-{idx}", "payload": {"media_type": "file", "ref": {"blob_id": b["blob_id"]}}}
+                for idx, b in enumerate((b_zip, b_exe, b_fake_pdf, b_unknown))
+            ],
+        )
+        assert all(r["status"] == "rejected" and r["error"]["code"] == 42201 for r in bad_files)
+
+        # 2. 写入 DOCX（含大图+碎图标+表格）、HTML、CSV、Python 代码、以及通过 media/file 投递的 .png / .wav / .mp4 + 损坏 DOCX
+        [w_docx] = kc.add(media=f_docx, subtype="file", title="双活容灾方案", user_id="u_p2",
+                          occurred_at="2026-12-23T10:05:00+08:00", external_id="f-docx")
+        [w_multi] = kc.add(media=[f_html, f_csv, f_py], subtype="file", title="运维手册与路由脚本", user_id="u_p2",
+                           occurred_at="2026-12-23T10:10:00+08:00", external_id="f-multi-doc")
+        [w_media_in_file] = kc.add(media=[f_png, f_wav, f_mp4], subtype="file", title="随附多媒体证据包", user_id="u_p2",
+                                   occurred_at="2026-12-23T10:15:00+08:00", external_id="f-media-pack")
+        [w_broken] = kc.add(media=f_broken_docx, subtype="file", title="损坏文档", user_id="u_p2",
+                            occurred_at="2026-12-23T10:20:00+08:00", external_id="f-broken")
+
+        # 注意：未调 flush()！验证所有 media/file 均为 silence=0 写入即刻自动闭合（损坏文件自动标 failed）
+        deadline = _t.time() + 15
+        while _t.time() < deadline:
+            states = [kc.item("u_p2", r["item_id"])["item"]["processing"]["segmenting"]
+                      for r in (w_docx, w_multi, w_media_in_file, w_broken)]
+            if states == ["done", "done", "done", "failed"]:
+                break
+            _t.sleep(0.05)
+        assert states == ["done", "done", "done", "failed"]
+
+        segs = kc.segments("u_p2", subtypes=["file"], order="asc", page_size=20)["segments"]
+        assert len(segs) == 3
+
+        # 校验 1：DOCX 原位穿插 `[text, image(大图派生Blob), text(表格)]`，16x16 小图标已被过滤剔除！
+        s_docx = segs[0]
+        docx_blocks = s_docx["entries"][0]["content"]
+        img_blocks = [b for b in docx_blocks if b["type"] == "image"]
+        assert len(img_blocks) == 1, f"应仅保留 320x200 大图并过滤 16x16 小图标，实际: {docx_blocks}"
+        assert img_blocks[0]["width"] == 320 and img_blocks[0]["height"] == 200
+        assert "模拟图像理解" in img_blocks[0]["description"]
+        assert kc.read_blob("u_p2", img_blocks[0]["ref"]["blob_id"]) == valid_png
+        assert "Raft 日志同步" in s_docx["text"] and "小于 3 秒" in s_docx["text"]
+
+        # 校验 2：HTML + CSV 表格 + Python 代码围栏合并进统一块管线
+        s_multi = segs[1]
+        assert "第一步冻结旧库写连接" in s_multi["text"]
+        assert "18000" in s_multi["text"]
+        assert "```python\ndef route_shard(uid: int) -> int:" in s_multi["text"]
+
+        # 校验 3：通过 media/file 传入的 .png / .wav / .mp4 自动解包并分别走视觉看图、ASR 说话人分离（spk1/spk2）与视频分镜！
+        s_mpack = segs[2]
+        mpack_types = [b["type"] for b in s_mpack["entries"][0]["content"]]
+        assert "image" in mpack_types and "audio" in mpack_types and "video" in mpack_types
+        assert "spk1：" in s_mpack["text"] and "spk2：" in s_mpack["text"]
+        assert "模拟视频分镜" in s_mpack["text"]
+
+        # 校验 4：多页 PPTX（3 页幻灯片含跨页重复 3 次的页眉 Logo + 独立架构图 + 演讲备注）验证 pages 页码坐标与重复水印只保留 1 次！
+        import io
+        import zipfile
+        logo_png = _make_minimal_png(120, 80, rgb=(90, 90, 90))
+        chart_png = _make_minimal_png(400, 260, rgb=(10, 140, 80))
+        pptx_buf = io.BytesIO()
+        with zipfile.ZipFile(pptx_buf, "w") as zf:
+            zf.writestr("[Content_Types].xml", (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Default Extension="png" ContentType="image/png"/>'
+                '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+                '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+                '<Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+                '<Override PartName="/ppt/slides/slide3.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+                "</Types>"
+            ))
+            zf.writestr("_rels/.rels", (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/schemas/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>'
+                "</Relationships>"
+            ))
+            zf.writestr("ppt/presentation.xml", (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst>'
+                "</p:presentation>"
+            ))
+            zf.writestr("ppt/_rels/presentation.xml.rels", (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>'
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>'
+                '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide3.xml"/>'
+                "</Relationships>"
+            ))
+            zf.writestr("ppt/media/logo.png", logo_png)
+            zf.writestr("ppt/media/chart.png", chart_png)
+            for idx in (1, 2, 3):
+                has_chart = idx == 2
+                rels_extra = (
+                    '<Relationship Id="rImg2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/chart.png"/>'
+                    if has_chart else ""
+                )
+                zf.writestr(f"ppt/slides/_rels/slide{idx}.xml.rels", (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/logo.png"/>'
+                    f"{rels_extra}</Relationships>"
+                ))
+                pic2 = (
+                    '<p:pic><p:nvPicPr><p:cNvPr id="3" name="chart"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+                    '<p:blipFill><a:blip r:embed="rImg2"/></p:blipFill><p:spPr/></p:pic>'
+                    if has_chart else ""
+                )
+                zf.writestr(f"ppt/slides/slide{idx}.xml", (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    "<p:cSld><p:spTree>"
+                    f'<p:sp><p:txBody><a:p><a:r><a:t>第 {idx} 页：核心目标说明</a:t></a:r></a:p></p:txBody></p:sp>'
+                    '<p:pic><p:nvPicPr><p:cNvPr id="2" name="logo"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+                    '<p:blipFill><a:blip r:embed="rImg1"/></p:blipFill><p:spPr/></p:pic>'
+                    f"{pic2}</p:spTree></p:cSld></p:sld>"
+                ))
+
+        f_pptx = tmp_path / "quarterly-review.pptx"
+        f_pptx.write_bytes(pptx_buf.getvalue())
+        [w_pptx] = kc.add(media=f_pptx, subtype="file", title="季度架构评审 PPT", user_id="u_p2",
+                          occurred_at="2026-12-23T10:30:00+08:00", external_id="f-pptx")
+        deadline = _t.time() + 15
+        while _t.time() < deadline:
+            if kc.item("u_p2", w_pptx["item_id"])["item"]["processing"]["segmenting"] == "done":
+                break
+            _t.sleep(0.05)
+        pptx_segs = [s for s in kc.segments("u_p2", subtypes=["file"], order="asc", page_size=20)["segments"]
+                     if s["sources"][0]["item_id"] == w_pptx["item_id"]]
+        assert len(pptx_segs) == 1
+        assert pptx_segs[0]["sources"][0]["locator"]["pages"] == [1, 3]
+        pptx_imgs = [b for b in pptx_segs[0]["entries"][0]["content"] if b["type"] == "image"]
+        assert len(pptx_imgs) == 2, f"3 页重复的页眉 Logo 应仅保留第 1 次 + 第 2 页独立图表共 2 张，实际: {len(pptx_imgs)}"
+
+        # 校验 5：真实 2 页图文混排 PDF（第 1 页含标题 + 原位 RGB 位图 XObject + 正文，第 2 页含故障切换章节）+ 双 Sheet XLSX + YAML/JSON
+        import zlib
+        w_px, h_px = 160, 120
+        comp_rgb = zlib.compress(bytes(((x * 5 + y * 3) & 0xFF) for y in range(h_px) for x in range(w_px) for _ in range(3)))
+        pdf_objs = [
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>\nendobj\n",
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> /XObject << /Im0 5 0 R >> >> /Contents 7 0 R >>\nendobj\n",
+            b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+            f"5 0 obj\n<< /Type /XObject /Subtype /Image /Width {w_px} /Height {h_px} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {len(comp_rgb)} >>\nstream\n".encode()
+            + comp_rgb + b"\nendstream\nendobj\n",
+            b"6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 8 0 R >>\nendobj\n",
+        ]
+        c_p1 = b"BT /F1 18 Tf 50 720 Td (Page 1: Storage Sharding Architecture) Tj ET\nq 160 0 0 120 50 550 cm /Im0 Do Q\nBT /F1 12 Tf 50 500 Td (Shard count is 64 across 16 instances.) Tj ET\n"
+        c_p2 = b"BT /F1 18 Tf 50 720 Td (Page 2: Automated Failover Protocol) Tj ET\nBT /F1 12 Tf 50 680 Td (Leader election finishes under 3 seconds.) Tj ET\n"
+        pdf_objs.append(f"7 0 obj\n<< /Length {len(c_p1)} >>\nstream\n".encode() + c_p1 + b"endstream\nendobj\n")
+        pdf_objs.append(f"8 0 obj\n<< /Length {len(c_p2)} >>\nstream\n".encode() + c_p2 + b"endstream\nendobj\n")
+        pdf_raw = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        pdf_offs = []
+        for obj_b in pdf_objs:
+            pdf_offs.append(len(pdf_raw))
+            pdf_raw.extend(obj_b)
+        xref_at = len(pdf_raw)
+        pdf_raw.extend(f"xref\n0 {len(pdf_objs) + 1}\n0000000000 65535 f \n".encode())
+        for off in pdf_offs:
+            pdf_raw.extend(f"{off:010d} 00000 n \n".encode())
+        pdf_raw.extend(f"trailer\n<< /Size {len(pdf_objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n".encode())
+
+        xlsx_buf = io.BytesIO()
+        with zipfile.ZipFile(xlsx_buf, "w") as zf:
+            zf.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+            zf.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+            zf.writestr("xl/workbook.xml", '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Q4预算" sheetId="1" r:id="rId1"/><sheet name="机器清单" sheetId="2" r:id="rId2"/></sheets></workbook>')
+            zf.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>')
+            zf.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>项目</t></is></c><c r="B1" t="inlineStr"><is><t>金额</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>GPU扩容</t></is></c><c r="B2"><v>120</v></c></row></sheetData></worksheet>')
+            zf.writestr("xl/worksheets/sheet2.xml", '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>机型</t></is></c><c r="B1" t="inlineStr"><is><t>台数</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>H800</t></is></c><c r="B2"><v>8</v></c></row></sheetData></worksheet>')
+
+        f_pdf = tmp_path / "sharding-spec.pdf"
+        f_xlsx = tmp_path / "infra-budget.xlsx"
+        f_yaml = tmp_path / "deploy.yaml"
+        f_json = tmp_path / "limits.json"
+        f_pdf.write_bytes(bytes(pdf_raw))
+        f_xlsx.write_bytes(xlsx_buf.getvalue())
+        f_yaml.write_text("apiVersion: apps/v1\nspec:\n  replicas: 6\n", encoding="utf-8")
+        f_json.write_text('{"gateway": {"timeout_ms": 250, "retries": 2}}', encoding="utf-8")
+
+        [w_pdf] = kc.add(media=f_pdf, subtype="file", title="分片架构两页图文PDF", user_id="u_p2",
+                         occurred_at="2026-12-23T10:35:00+08:00", external_id="f-pdf")
+        [w_xlsx_cfg] = kc.add(media=[f_xlsx, f_yaml, f_json], subtype="file", title="预算表与部署配置", user_id="u_p2",
+                              occurred_at="2026-12-23T10:40:00+08:00", external_id="f-xlsx-cfg")
+        deadline = _t.time() + 15
+        while _t.time() < deadline:
+            if [kc.item("u_p2", r["item_id"])["item"]["processing"]["segmenting"] for r in (w_pdf, w_xlsx_cfg)] == ["done", "done"]:
+                break
+            _t.sleep(0.05)
+
+        all_file_segs = kc.segments("u_p2", subtypes=["file"], order="asc", page_size=20)["segments"]
+        s_pdf = next(s for s in all_file_segs if s["sources"][0]["item_id"] == w_pdf["item_id"])
+        assert s_pdf["sources"][0]["locator"]["pages"] == [1, 2]
+        assert [b["type"] for b in s_pdf["entries"][0]["content"]] == ["text", "image", "text"]
+        assert "Storage Sharding Architecture" in s_pdf["entries"][0]["content"][0]["text"]
+        assert s_pdf["entries"][0]["content"][1]["width"] == 160 and s_pdf["entries"][0]["content"][1]["height"] == 120
+        assert "模拟图像理解" in s_pdf["entries"][0]["content"][1]["description"]
+        assert "Shard count is 64" in s_pdf["entries"][0]["content"][2]["text"]
+        assert "Leader election finishes under 3 seconds" in s_pdf["entries"][0]["content"][2]["text"]
+
+        s_xlsx = next(s for s in all_file_segs if s["sources"][0]["item_id"] == w_xlsx_cfg["item_id"])
+        assert "## Q4预算" in s_xlsx["text"] and "GPU扩容" in s_xlsx["text"]
+        assert "## 机器清单" in s_xlsx["text"] and "H800" in s_xlsx["text"]
+        assert "```yaml\napiVersion: apps/v1\nspec:\n  replicas: 6" in s_xlsx["text"]
+        assert '```json\n{"gateway": {"timeout_ms": 250, "retries": 2}}' in s_xlsx["text"]
+
 
 

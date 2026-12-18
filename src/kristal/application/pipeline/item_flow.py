@@ -10,7 +10,7 @@ from __future__ import annotations
 from kristal.domain.graph.bindings import declared_speakers
 from kristal.domain.models import STAGES, ItemRecord, Stage, StageStatus
 from kristal.domain.observation.model import Observation
-from kristal.domain.ports import Task
+from kristal.domain.ports import NoopFileUnpacker, Task
 from kristal.infrastructure.telemetry.logs import step
 
 from ..support import AppContext
@@ -61,19 +61,28 @@ class ItemProcess(TaskHandler):
             return
         profile = rt.profiles.select(item)
         units = profile.units.extract(item) if profile else []
-        need_media = profile.units.pending_media(item) if (profile and not units) else []
+        need_files = profile.units.pending_files(item) if (profile and not units) else []
+        unpacker = ctx.file_unpacker
+        can_unpack = bool(need_files and unpacker is not None and not isinstance(unpacker, NoopFileUnpacker))
+        need_media = profile.units.pending_media(item) if (profile and not units and not can_unpack) else []
         analyzer = ctx.media_analyzer
         can_analyze = bool(need_media and analyzer is not None
                            and any(analyzer.enabled_for(m["media_type"]) for m in need_media))
-        if not units and not can_analyze:
-            reason = "没有匹配的清洗规则包" if profile is None else "没有可进入观察层的内容（且未启用对应多模态分析器）"
+        if not units and not can_unpack and not can_analyze:
+            reason = "没有匹配的清洗规则包" if profile is None else "没有可进入观察层的内容（且未启用对应解包/分析器）"
             ctx.items.set_segmenting(item, StageStatus.SKIPPED)
             step("2 选清洗规则包", f"不进入观察层：{reason}，segmenting 记为 skipped", item_id=item.item_id, scope=item.scope,
                  profile=profile.name if profile else None, reason=reason)
             return
-        step("2 选清洗规则包", f"用清洗规则包 {profile.name}，"
-             + (f"展开成 {len(units)} 个单元" if units else f"含 {len(need_media)} 个待多模态分析文件，交由 T2 解析"),
-             item_id=item.item_id, profile=profile.name, units=units, pending_media_count=len(need_media))
+        detail = (
+            f"展开成 {len(units)} 个单元"
+            if units
+            else (f"含 {len(need_files)} 个待前置解包文件，交由 T2 解析" if can_unpack
+                  else f"含 {len(need_media)} 个待多模态分析块，交由 T2 解析")
+        )
+        step("2 选清洗规则包", f"用清洗规则包 {profile.name}，{detail}",
+             item_id=item.item_id, profile=profile.name, units=units,
+             pending_files_count=len(need_files), pending_media_count=len(need_media))
         thread = profile.threads.thread_of(item)
         oid = Observation.id_of(item.account_domain, item.user_id, item.owner_app_id, thread)
         if declared_speakers(str(item.kind), item.payload):

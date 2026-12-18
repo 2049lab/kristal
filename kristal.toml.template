@@ -114,6 +114,7 @@ default = { model = "fast" }                                                    
 "observation.understand.doc" = { model = "fast", max_tokens = 16000 }
 "observation.understand.image" = { model = "fast", max_tokens = 16000 }
 "observation.understand.video" = { model = "fast", max_tokens = 16000 }
+"observation.understand.file" = { model = "fast", max_tokens = 16000 }
 "life_timeline.assign" = { model = "fast", max_tokens = 16000, timeout_seconds = 180 }
 "life_timeline.style" = { model = "writer", max_tokens = 32000 }
 "life_timeline.write" = { model = "writer", max_tokens = 32000 }

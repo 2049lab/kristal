@@ -356,11 +356,12 @@ def test_declared_stages_are_known():
     from kristal.domain.memory.types.life_timeline.prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
     from kristal.application.container import default_registries
     from kristal.infrastructure.llm.mock import MockGenerator
-    # 观察规则包已注册：audio / transcript / agent_session / note / doc / image / video
+    # 观察规则包已注册全部 8 种第一期公开标准类型：audio / transcript / agent_session / note / doc / image / video / file
     assert _declared() == {"observation.understand.audio", "observation.understand.transcript",
                            "observation.understand.agent_session", "observation.understand.note",
                            "observation.understand.doc", "observation.understand.image",
-                           "observation.understand.video", "life_timeline.style",
+                           "observation.understand.video", "observation.understand.file",
+                           "life_timeline.style",
                            "life_timeline.write", "life_timeline.revise", "life_timeline.plan", "life_timeline.assign",
                            "life_timeline.event", "life_timeline.story", "life_timeline.tidy",
                            "social_graph.extract", "social_graph.write", "social_graph.tidy", "social_graph.plan"}

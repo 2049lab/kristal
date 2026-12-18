@@ -555,12 +555,14 @@ def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any
                                                user_offset=lambda d, u: v.segments.latest_offset(d, u, timeutil.now())
                                                or timeutil.DEFAULT_OFFSET)
         # 启动预检（web、worker 与嵌入式 Kristal SDK 同源）：一次性强校验全部 6 大 [* 必填] 模型模块，任一缺失汇总报错拒绝启动
+        from kristal.infrastructure.observation.file_unpacker import XbergFileUnpacker
         llm = build_llm_preflight(s, declared_stages(s.recognition_enabled, s.interpretation_enabled,
                                                      memory_type_overrides(s), extra_models(s)))
         generator = llm.generator
         ctx.decision = llm.decision
         ctx.media_describer = llm.media_describer
         ctx.media_analyzer = llm.media_analyzer
+        ctx.file_unpacker = XbergFileUnpacker()
         ctx.retrieval = build_retrieval(plan, s, infra, generator, db,
                                         embedder=llm.embedder, reranker=llm.reranker)
         _recognition(plan, s, infra, ctx, generator)
