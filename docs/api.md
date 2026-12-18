@@ -254,9 +254,9 @@ sequenceDiagram
 
 ### 0.8 录音到人生叙事
 
-当前观察层支持的输入：调用方自带转写和说话人身份的音频或转写（[规则](concepts.md#62-观察层item--segment--observation)）。
-服务不自己认人：调用方至少要分清哪些话是用户本人说的（`role: user`），其余的话没有 `person_id` 时统一按“其他人”处理。
-下面是只区分“本人”和“其他人”的最小流程：调用方的 ASR 拿用户本人的声音样本比对出哪个说话人是本人。
+当前观察层已全量支持第一期 **8 种公开标准类型**（`conversation/{transcript.ambient, agent.session}`、`document/{note, doc}`、`media/{image, audio, video, file}`，[规则](concepts.md#62-观察层item--segment--observation)）。
+其中音频（`media/audio`）既支持调用方自带 `transcript`（合法时直接采信并跳过服务端 ASR），也支持直接上传裸音频由服务端 `[asr]` 说话人分离模型自动转写并标出 `spk1`、`spk2` 代号；人物身份仍严格遵循“服务不自己建人”原则（`role: user` 为本人，带 `person_id` 为已知人物，未关联人物的分离代号保留 `spk1` / `spk2`，外部无分离标签的转写标 `unknown`）。
+下面是调用方拿用户本人的声音样本比对出本人说话轮次后写入的流程：
 
 ```mermaid
 sequenceDiagram
@@ -512,6 +512,7 @@ signature = hex(hmac_sha256(SK, canonical))
 |---|---|
 | 单次批量写入 | 100 条，20 MiB（内联 Base64 媒体块在校验大小前自动剥离存入 Blob；剥离后的单条 Item 正文上限 2 MiB） |
 | 单次批量申请上传（`blobs:batch`） / 单条 `media` 的 `files` 列表 | 20 个 |
+| 单个媒体文件体积上限（`media/*`） | 图片 `20 MiB` · 可解析文件（`media/file`）`100 MiB` · 音频/视频 `200 MiB` |
 | 同一用户每分钟写入（所有 app 合计） | 超过 200 条：照常保存、后续处理延后；超过 5000 条：返回 `rate_limited`（[concepts §6.9](concepts.md#69-什么时候生成)） |
 | 单条 Item | 2 MiB（大内容走 Blob） |
 | 单条 `context` | 8 KiB |
@@ -781,12 +782,12 @@ signature = hex(hmac_sha256(SK, canonical))
 
 **`defaults` 怎么合并**：每条 Item 缺的顶层字段从 `defaults` 补上；某条自己写了的字段，整个字段以它为准，不和 `defaults` 里的同名字段深度合并（如某条写了 `source`，就完全用它的 `source`）。合并后每条都必须是完整的 Item。
 
-样例一：一次上报 3 次心率，公共字段放进 `defaults`（[items-batch-events.json](examples/requests/items-batch-events.json)）：
+样例一：一次上报 3 次应用自有运动心率事件，公共字段放进 `defaults`：
 
 ```json
 {
   "defaults": {
-    "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "health.heart_rate",
+    "schema_version": "1.0", "kind": "event", "kind_version": "1", "subtype": "x.watch.heart_rate",
     "source": { "origin": "apple_watch", "device_id": "sha256-3f9a1c0e" }, "visibility": "app"
   },
   "items": [
@@ -899,10 +900,10 @@ signature = hex(hmac_sha256(SK, canonical))
 
 | 错误标识 | 情况 |
 |---|---|
-| `schema_invalid` | 缺必填字段（如 `occurred_at`、对话消息的 `at`）；发生时间不是带数字偏移的 `local_time`（写成了 `Z`、不带偏移或别的格式，`details.path` 指明哪个字段）；payload 不符合类型定义、标准 subtype 不在平台清单里、引用的 `blob_id` 不存在或未上传完成；`thread_id` 超过 128 字符 |
+| `schema_invalid` | 缺必填字段（如 `occurred_at`、对话消息的 `at`、空的 `document.content: []`）；发生时间不是带数字偏移的 `local_time`；`subtype` 与 `payload.media_type` 不匹配、标准 `subtype` 不在第一期公开清单里；引用的 `blob_id` 不存在、未上传完成、0 字节、文件头魔数与媒体模态不符；`media/file` 上传了不支持的格式（如 `.zip/.tar/.7z/.rar` 压缩包、`.exe/.dll/.so` 可执行文件、原始数据库或未知二进制）；`thread_id` 超过 128 字符 |
 | `conflict` | 同一 `thread_id` 里已有 kind 或 subtype 不同的数据；同一 `external_id` 再次写入时 `thread_id` 和原来的不同（`details.path` 为 `$.thread_id`） |
 | `forbidden` | 写别的 app 的自定义类型 `x.<别的 app>.*`；引用别的 app 或别的用户的文件 |
-| `payload_too_large` | 单条超过 2 MiB、`context` 超过 8 KiB、`attributes` 超过 4 KiB |
+| `payload_too_large` | 单条超过 2 MiB、`context` 超过 8 KiB、`attributes` 超过 4 KiB、单条 `media.files` 超过 20 个、或媒体文件超过分模态上限（图 `20 MiB` / 文件 `100 MiB` / 音视频 `200 MiB`） |
 
 **规则**
 
@@ -918,8 +919,8 @@ signature = hex(hmac_sha256(SK, canonical))
 | 覆盖后的记忆 | 来源包含这条原文的 Segment 按新内容重新生成，记忆随之增量更新（[规则](concepts.md#67-原文和身份变化时)）。进度看[变更](#get-v1changes)里的 `processing.*`、`memory.*` |
 | 改密级 | 再次写入时带了不同的 `visibility`，以新值为准（`event` 也一样），`version` 不变；只改了密级时 `status` 为 `updated`。和 `set-visibility` 一样写一条 `items.set_visibility` 审计 |
 | 异步处理 | 写入成功只代表原文已保存；判定密级、进入观察层、构建记忆都是异步的，进度看 Item 的 `processing` 或[拉取变更](#get-v1changes) |
-| 音频 | 当前进入观察层的条件：`media_type: audio` 且带 `transcript`；说话人身份写在 `participants[].person_id` 或分段的 `sender.person_id`。其他数据照常保存，`processing.segmenting` 为 `skipped`（[规则](concepts.md#61-分层)） |
-| 说话人 | 服务只认调用方给的身份：`role: user` 是用户本人，`sender.person_id`（音频是 `participants[].person_id`）是这个人物。**其余的话不归属、不建人物**，成段时说话人统一写成“其他人”；`sender.id`、`sender.name` 只保存、不用来认人。只区分“本人 / 别人”时，别人的话写 `role: participant`、不带 `sender` 即可（[规则](concepts.md#83-人物从哪来)） |
+| 多模态与文件处理 | 第一期全部 **8 种公开标准类型**均进入观察层切段：<br>• `media/{image,audio,video}`：若调用方已提供结构合法的非空 `description` / `transcript` / `script`，直接采信免调模型；未提供时分别由服务端 `[multimodal]`（看图、视频分镜）与 `[asr]`（语音转写 + `spk1/spk2` 说话人分离）自动生成；<br>• `media/file`：前置白名单强校验后，统一解包 PDF、Office（Word/Excel/PPT/ODF）、HTML/EPUB/邮件、CSV、主流代码与配置文件及图音视频为有序 `ContentBlock[]` + 页码 `pages` 坐标（自动过滤 `<64px` 装饰碎图与跨页重复水印，有效插图存派生 `Blob`），后置与 `document/{note,doc}` 共用同一套块级切段管线；<br>• 空壳防护：若独立媒体或文件损坏无法提取出任何有效文本，记 `processing.segmenting = failed` 并发 `processing.failed` 变更，绝不生成空壳 `Segment`；<br>• 记忆消费边界：当前仅 `conversation/transcript.ambient` 与 `media/audio` 默认进入下游 `life_timeline` / `social_graph` 记忆切面，其余 6 种标准类型第一期截止于 `Segment` 层 |
+| 说话人 | 服务不自己建人物：`role: user` 为用户本人（渲染为 `"我"`），带 `person_id` 的为对应图谱人物；音频中经 `[asr]` 分离或调用方传入 `sender.id` 的未关联说话人保留代号 **`spk1`、`spk2`...**（不入 `mentions`）；调用方自带转写但完全未传说话人标识时标为 **`unknown`**（[规则](concepts.md#83-人物从哪来)） |
 | 说话人身份变了 | 同一个 `thread_id` 里同一个 `sender.id` 永远是同一个人，以时间线上最新的文件（比 `occurred_at`，同一时间再比写入先后）里声明的 `person_id` 为准，更早的文件声明的不生效：和之前声明的不一样时，服务把这条素材线里之前这个标签的句子回填成新身份并回刷叙事；显式 `null` 改回“其他人”；不带 `person_id` 沿用之前的身份。不需要另调接口（[规则](concepts.md#83-人物从哪来)） |
 | 切段范围 | 只在同一个 `thread_id` 里按时间切段；不同 `thread_id` 的原文即使时间上首尾相接也各自成段。同一次连续录音拆成的多条原文要带同一个 `thread_id`（[规则](concepts.md#62-观察层item--segment--observation)） |
 
@@ -1068,7 +1069,7 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
     "external_id": "claude-code-f9431ed6", "occurred_at": "2026-11-05T11:13:40+08:00",
     "visibility": "app", "visibility_source": "declared",
     "created_at": "2026-11-05T11:13:40+08:00", "updated_at": "2026-11-05T11:16:10+08:00", "thread_id": "claude-code-f9431ed6",
-    "processing": { "segmenting": "skipped" }, "attributions": [],
+    "processing": { "segmenting": "done" }, "attributions": [],
     "payload": {
       "title": "修复登录页报错",
       "messages": [
@@ -1327,16 +1328,20 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 ```
 
 **错误与规则**
-- **未配置观察层切段的类型拒绝查询（`42203 segmenting_not_supported`）**：若请求传入的 `kinds`、`subtypes`（或仅对应未切段原文的 `thread_ids`）尚未配置观察层清洗切段规则（如当前尚未接入切段的 `document/note`、`media/video`、`media/file`、`custom/*` 等仅保存在 Item 层的类型），接口直接返回 HTTP `422`（`code: 42203`, `error: "segmenting_not_supported"`），并在 `details` 中明确列出不支持的范围 `unsupported` 以及当前已启用切段的 `supported_scopes`，提示改用 [`POST /v1/items:list`](#post-v1itemslist) 查询原文层：
+- **未配置观察层切段的类型拒绝查询（`42203 segmenting_not_supported`）**：第一期公开的 **8 种标准类型**（`conversation/agent.session`、`conversation/transcript.ambient`、`document/doc`、`document/note`、`media/audio`、`media/file`、`media/image`、`media/video`）均已接入观察层切段；若请求传入尚未接入切段的类型（如 `event/*`、`custom/*` 或未开放的 `subtype`），接口直接返回 HTTP `422`（`code: 42203`, `error: "segmenting_not_supported"`），并在 `details` 中明确列出不支持的范围 `unsupported` 以及当前已启用切段的 `supported_scopes`，提示改用 [`POST /v1/items:list`](#post-v1itemslist) 查询原文层：
   ```json
   {
     "code": 42203,
-    "msg": "查询的 kind/subtype（document/note）未配置观察层清洗切段规则（仅保存在 Item 层），请改用 items:list 查询",
+    "msg": "查询的 kind/subtype（custom/*）未配置观察层清洗切段规则（仅保存在 Item 层），请改用 items:list 查询",
     "data": {
       "error": "segmenting_not_supported",
       "details": {
-        "unsupported": ["document/note"],
-        "supported_scopes": ["conversation/agent.session", "conversation/transcript.ambient", "media/audio"]
+        "unsupported": ["custom/*"],
+        "supported_scopes": [
+          "conversation/agent.session", "conversation/transcript.ambient",
+          "document/doc", "document/note",
+          "media/audio", "media/file", "media/image", "media/video"
+        ]
       }
     },
     "trace_id": "7f3c91a04d2e4b8ca1029384756ab123"
@@ -2958,7 +2963,7 @@ GET /v1/permissions?owner_app_id=watch&grantee_app_id=macos-assistant
 | `subtype` | `string` | 否 | 带 `*` 是前缀匹配，如 `health.*`；不带是精确匹配，用来查一个类型的定义，如 `x.a2k.reading_note` |
 
 ```
-GET /v1/types?kind=event&subtype=health.*
+GET /v1/types?kind=media
 ```
 
 **响应**
@@ -2976,11 +2981,12 @@ GET /v1/types?kind=event&subtype=health.*
 
 ```json
 {
-  "types": [{
-    "kind": "event", "subtype": "health.heart_rate", "version": "1",
-    "schema": { "type": "object", "required": ["value", "unit"], "properties": { "value": { "type": "number" }, "unit": { "enum": ["bpm"] } } },
-    "context": { "description": "一次心率测量" }
-  }]
+  "types": [
+    { "kind": "media", "subtype": "audio", "version": "1", "context": { "description": "通用音频（语音备忘录、会议/环境录音、播客、音频片段等）" } },
+    { "kind": "media", "subtype": "file", "version": "1", "context": { "description": "未拆解正文的独立原始文件（PDF、表格、Office、代码等可解析文件）" } },
+    { "kind": "media", "subtype": "image", "version": "1", "context": { "description": "通用图片（照片、截图、设计图、图表、扫描件等）" } },
+    { "kind": "media", "subtype": "video", "version": "1", "context": { "description": "通用视频（实拍视频、录屏、短视频、录像片段等）" } }
+  ]
 }
 ```
 
@@ -3034,13 +3040,13 @@ GET /v1/types?kind=event&subtype=health.*
 |---|---|---|---|
 | `memory_type` | `string` | 是 | 记忆类型标识，如 `life_timeline`、`social_graph`、`mem0` |
 | `mode` | `enum` | 是 | `builtin`（内置模型）或 `external`（外部记忆框架适配器） |
-| `sources` | `string[]` | 是 | 该记忆类型消费的 `kind/subtype` 模式列表（如 `["conversation/transcript.*", "media/recording.*"]`） |
+| `sources` | `string[]` | 是 | 该记忆类型消费的 `kind/subtype` 模式列表（如 `["conversation/transcript.ambient", "media/audio"]`） |
 
 ```json
 {
   "memory_types": [
-    { "memory_type": "life_timeline", "mode": "builtin", "sources": ["conversation/transcript.*", "media/recording.*"] },
-    { "memory_type": "social_graph", "mode": "builtin", "sources": ["conversation/*", "media/recording.*"] }
+    { "memory_type": "life_timeline", "mode": "builtin", "sources": ["conversation/transcript.ambient", "media/audio"] },
+    { "memory_type": "social_graph", "mode": "builtin", "sources": ["conversation/*", "media/audio"] }
   ]
 }
 ```

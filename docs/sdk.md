@@ -25,10 +25,10 @@ Kristal 提供两个方法签名**完全对称**的核心入口类：
 |---|---|---|
 | **初始化与身份** | `Kristal(...)` / `KristalClient(...)` / `k.app(app_id)` | 启动本地库或连接远端服务；在同一账号域内切换不同写入/读取方 App 身份 |
 | **发现与目录** | `types()` · `origins()` · `memory_types()` · `catalog()` | 查看平台支持的 `kind/subtype`、标准 `origin`、当前开启的记忆切面，以及某用户名下实际已有的数据分布 |
-| **多模态文件** | `put_blob()` · `blob()` · `open_blob()` · `read_blob()` | 1 MiB 分块流式上传大录音/视频/图片、SHA-256 秒传去重、获取本地只读磁盘路径 `path` 播放或按流读取 |
-| **写入与追平** | `add()` · `flush()` | 写入对话消息（含内嵌多模态块）或任意 5 大 `kind` 标准 `Item`；等待后台切段与当日记忆构建就绪 |
-| **Item 纵切面** | `items()` · `get_items()` · `item()` | **原样进、原样出**：按时间窗、类型、来源分页查心率/运动/笔记等原始记录或批量点查 |
-| **Segment 纵切面** | `segments()` · `get_segments()` | **黄金中间粒度**：按人物共现、会话线、时间窗分页查成段摘要目录或完整对话与原声切片 `range_ms` |
+| **多模态文件** | `put_blob()` · `put_blobs()` · `blob()` · `open_blob()` · `read_blob()` | 1 MiB 分块流式单/批量上传大录音/视频/图片/文档、SHA-256 秒传去重、获取本地只读磁盘路径 `path` 播放或按流读取 |
+| **写入与追平** | `add()` · `flush()` | 对称快捷写入对话（`messages`）、文档/笔记（`content`）、图/音/视/任意可解析文件（`media`）或标准 `items` 列表；等待后台切段与记忆构建就绪 |
+| **Item 纵切面** | `items()` · `get_items()` · `item()` | **原样进、原样出**：按时间窗、类型、来源分页查原始记录或批量点查 |
+| **Segment 纵切面** | `segments()` · `get_segments()` | **黄金中间粒度**：覆盖第一期全部 8 种公开标准类型，按人物共现、会话线、时间窗分页查成段摘要或完整多模态块（含音视频 `time_ms` 与页码 `pages`） |
 | **Memory 横/纵切面** | `context()` · `memories()` · `social_graph()` · `social_memories()` | 按问题跨记忆切面召回精排组装上下文包，或直接读取日/月/年叙事与社交关系图 |
 | **全链路溯源** | `trace()` | 给定任意 `memory_id`，一键拿齐支撑它的 `Memory → Segment → Item` 全套证据 |
 | **人物、审计与注销** | `persons()` · `person()` · `audit()` · `delete_user()` | 读取人物卡片与本我画像、查询读写审计日志、彻底擦除用户全量数据 |
@@ -48,11 +48,15 @@ Kristal 提供两个方法签名**完全对称**的核心入口类：
 from kristal import Kristal, KristalClient, KristalError
 
 # 方式 A：纯本地嵌入式库模式（默认持久化在 ~/.kristal/kristal.db 与 ~/.kristal/files/）
+# 注意：正式模式（默认 llm_provider="config"）在初始化时与服务端同源强校验 kristal.toml 中全部 6 大 [* 必填] 模型模块
+# （[models]+[stages]、[multimodal]、[asr]、[jev]、[embedding]、[rerank]），缺失任一项会汇总报错拒绝初始化；
+# 本地无 API Key 离线联调或单测时，显式传 llm_provider="mock" 即可零外部依赖运行。
 with Kristal(
     data_dir="~/.my_memory_app",   # 本地数据与多模态文件根目录
     app="desktop-assistant",       # 默认调用方 app_id（仅允许小写字母、数字和连字符 -）
     account_domain="default",      # 账号域，同域内多 app 可按权限共享同一用户上下文
-    # llm_provider="mock",         # 本地无 API Key 联调时可设为 "mock"；正式环境读 kristal.toml 或 OPENAI_API_KEY
+    # config_file="kristal.toml",  # 可显式指定模型配置文件路径（参考仓库根目录 kristal.toml.template）
+    # llm_provider="mock",         # 离线测试模式（免模型配置）
 ) as k:
     # 切换成另一个同域应用写入数据
     k.app("watch-sync").add(...)
@@ -118,7 +122,7 @@ print(k.types(kind="media"))
 {
   "types": [
     { "kind": "media", "subtype": "audio", "version": "1", "context": { "description": "通用音频（语音备忘录、会议/环境录音、播客、音频片段等）" } },
-    { "kind": "media", "subtype": "file", "version": "1", "context": { "description": "未拆解正文的独立原始文件（PDF、表格、Office、二进制附件等）" } },
+    { "kind": "media", "subtype": "file", "version": "1", "context": { "description": "可解析的独立原始文件（PDF、Office 文档/表格/演示、HTML、CSV、代码源文件或独立图音视文件）" } },
     { "kind": "media", "subtype": "image", "version": "1", "context": { "description": "通用图片（照片、截图、设计图、图表、扫描件等）" } },
     { "kind": "media", "subtype": "video", "version": "1", "context": { "description": "通用视频（实拍视频、录屏、短视频、录像片段等）" } }
   ]
@@ -173,8 +177,8 @@ print(k.catalog("u_alex"))
   - Python 本机 `pathlib.Path` 对象或 `bytes`（如 `{"type": "image", "data": Path("./error.png")}`），客户端自动在本地流式调 `put_blob()` 秒传去重换取 `blob_id`；
   - 内联 Base64 / `data:<mime>;base64,...` 字符串，或原样透传 OpenAI `image_url` / `input_audio`、Anthropic `source.type="base64"` 多模态消息块，服务端自动解码落盘并原地替换为标准 `ref: {"blob_id": "blob_..."}`（**注**：HTTP JSON 接口仅接收 Base64/URL/`blob_id`，不接收客户端本机磁盘路径字符串）；
   - 写个人笔记或文档时，可直接调 `k.add(content="## 标题\n正文...", subtype="note", title="...", user_id="...")` 或传入图文 `ContentBlock[]` 列表（可选带 `author`、`url`、`attachments`），无需手拼完整 `Item` 信封；
-  - 写单文件或多文件同类型媒体时，可直接调 `k.add(media=Path("./demo.mp4"), subtype="video", script=[...], user_id="...")` 或传列表 `media=[Path("./1.png"), Path("./2.png")]`（支持 `Path` / `bytes` / 二进制流 / `blob_id`，客户端本地按 1 MiB 流式分块秒传上传，可选附带 `description`、`transcript`、`script` 理解内容）。
-- **独立上传本地大录音、高清视频或大型 PDF 文档**：单文件独立上传（单文件上限 200 MiB）时可直接调 `put_blob()` / `put_blobs()` 拿到 `blob_id`。
+  - 写单文件或多文件同类型媒体与通用文档文件时，可直接调 `k.add(media=Path("./demo.mp4"), subtype="video", script=[...], user_id="...")`、`k.add(media=Path("./spec.pdf"), subtype="file", user_id="...")` 或传列表 `media=[Path("./1.png"), Path("./2.png")]`（支持 `Path` / `bytes` / 二进制流 / `blob_id`，客户端本地按 1 MiB 流式分块秒传上传，可选附带 `description`、`transcript`、`script` 理解内容）。
+- **独立上传本地大录音、高清视频或大型 PDF/Office 文档**：单文件独立上传（分模态单文件上限：图片 `20 MiB`、可解析文件 `100 MiB`、音视频 `200 MiB`）时可直接调 `put_blob()` / `put_blobs()` 拿到 `blob_id`。
 - **大文件低内存流式保障**：传入本地 `Path` 或二进制流对象时，内部按 **1 MiB 分块**流式计算 SHA-256（同用户同 App 已传过相同内容直接秒传复用 `blob_id`、零重复落盘）并流式写入临时文件后原子替换，处理百兆级长录音峰值堆内存仅约 2 MiB。
 - **在本地记忆可视化 App 中播放原声或展示图片**：
   - 优先调 **`k.blob(user_id, blob_id)`**：校验读取权限并写审计后，**0 字节读入 Python 内存**，在本地库模式下直接返回磁盘只读路径 `path`（如 `~/.kristal/files/blobs/blob_xxx`，可直接交给桌面播放器并结合 `Segment.entries[].content[]` 中音视频块的 `time_ms` 定位毫秒区间播放）；在 `KristalClient` 模式下返回带签名的 `download.url`；
@@ -248,8 +252,12 @@ with k.open_blob("u_alex", uploaded["blob_id"]) as stream:
 - **快捷对话与 Code Agent 会话写入 `k.add(messages=[...], ...)`**：快速接入环境录音转写（`transcript.ambient`）或通用 AI / Code Agent 主会话（`agent.session`）。消息支持纯文本或多模态 `ContentBlock` 数组，且原样无损保留 `thinking`、`tool_calls`、分离式工具消息 `tool_call_id` / `is_error`、`content=None` 纯工具轮、`model`、`usage`、`message_type`、`visibility`；同一个 `external_id` 再次调用会按消息 `id` 自动增量续写。
   - **Code Agent 厂商格式薄转换约定（由调用方在写入前转换）**：Kristal 统一校验标准协议，采集 Claude Code / Anthropic 原始日志时，需把 `thinking`、`tool_use` 提到消息的 `thinking` / `tool_calls`，**并把原始报文中挂在 `role="user"` 下的 `tool_result` 转为 `role="tool"`（配 `tool_call_id`）或填回 `tool_calls[].output`**（切勿保留 `role="user"`，否则工具长输出会被误判为用户本人的话）；原始日志中的 UTC `Z` 时间需换算为当地偏移 `±HH:MM`；单场超长编程会话接近 `2 MiB` 时，换新 `external_id` 并传相同的 `thread_id` 即可无缝分片续写。
 - **完整协议批量写入 `k.add(items=[...], ...)`（单批最多 100 条，逐条返回 `item_id`）**：
-  - **多模态媒体与独立文件（`media`）**：第一期公开标准子类型包括 `image`、`audio`、`video`、`file`（未解析的 PDF/表格/Office 等，`media_type="file"`）；单条可传单个 `ref` 或多文件列表 `files`（最多 20 个）；同一音视频/文件需覆盖更新时，上传新文件后保持相同的 `kind` 与 `external_id`（`thread_id` 不变或不传）再次写入即可原地更新（`item_id` 不变，`version + 1`）；
-  - **富文本文档与笔记（`document`）**：第一期公开标准子类型包括随手笔记 `note` 与通用文档 `doc`，正文 `content` 用 `ContentBlock[]` 按阅读顺序混排文字与图片/附件；
+  - **多模态媒体与可解析原始文件（`media`）**：第一期公开标准子类型包括 `image`、`audio`、`video`、`file`：
+    - `image` / `audio` / `video`：已带合法 `description` / `transcript` / `script` 时直接采信（0 模型调用）；仅传裸文件时分别由 `[multimodal]` 与 `[asr]` 自动看图、拆视频分镜、分离说话人 `spk1/spk2` 转写（外部转写未传说话人标识时标为 `unknown`）；
+    - `file`：支持可解析文档（PDF、Word/Excel/PPT/ODF、EPUB、RTF、HTML/XML、MD/TXT）、表格/数据（CSV/TSV、JSON/YAML/TOML）、主流代码源文件及图音视文件（**压缩包 `.zip/.tar/.7z/.rar`、可执行程序 `.exe/.dll/.so` 与未知二进制在写入期直接返回 `42201` 拒收**），由 `xberg` 前置拆解为有序 `ContentBlock[]` + 页码 `pages` 坐标并过滤 `<64px` 装饰小图标后落派生 `Blob`，与 `document/doc` 走同一条切段管线；
+    - 单条可传单个 `ref` 或多文件列表 `files`（最多 20 个）；同一音视频/文件需覆盖更新时，上传新文件后保持相同的 `kind` 与 `external_id`（`thread_id` 不变或不传）再次写入即可原地更新（`item_id` 不变，`version + 1`）；
+  - **富文本文档与笔记（`document`）**：第一期公开标准子类型包括随手笔记 `note` 与通用文档 `doc`（写入即闭合 `silence=0`），正文 `content` 用非空 `ContentBlock[]` 按阅读顺序混排文字与图片/音视频；
+  - **第一期记忆层消费边界**：当前 `conversation/transcript.ambient` 与 `media/audio` 默认进入 `life_timeline` / `social_graph` 记忆切面；其余 6 种标准类型（`agent.session`、`note`、`doc`、`image`、`video`、`file`）第一期严格截止于 `Segment` 层；
   - **自定义业务结构或事件（`custom` / `event`）**：免预注册的业务自定义结构 `custom/x.<app_id>.<name>` 或业务自有事件 `event/x.<app_id>.<name>`；
   - **来源标识（`source.origin`）**：优先使用 `k.origins()` 推荐的标准名，传入其他符合 `[a-z0-9._-]+` 规范的小写来源名（如 `"gemini"`、`"obsidian"`）同样直接放行；写入不在当前标准清单里的未开放标准 `subtype` 会在该条返回 `status="rejected"`（`42201 schema_invalid`）；
 - **主动追平处理 `k.flush()`**（与 HTTP 模式 `POST /v1/memories:flush` 同源）：库模式默认与服务端一致采用 **30 分钟（`1800s`）** 记忆级防抖合并节奏与 **10 分钟（`600s`）** 尾部静默窗口，多条素材线持续写入时自动合并重建、避免频繁调用大模型；在脚本、导入任务或调试需要立即看到最新记忆时调用 `k.flush()`，会强制闭合未收尾素材线、追平各记忆类型消费游标、重建脏单元并刷新向量索引（`full=True` 还会催熟人物画像等长尾任务；未配置切段规则的类型自动记为 `segmenting="skipped"`，立即可通过 `k.items()` / `k.item()` 读取）。
@@ -315,10 +323,10 @@ res = k.add(
                 "media_type": "audio",
                 "duration_ms": 600000,
                 "ref": {"blob_id": "blob_0mxpz46jey6chqtyvfb"},
-                "participants": [{"id": "spk_1", "person_id": "p_0mxpz46jcz9yqqqrnot", "name": "陈明"}],
+                "participants": [{"id": "spk1", "person_id": "p_0mxpz46jcz9yqqqrnot", "name": "陈明"}],
                 "transcript": {
                     "segments": [
-                        {"time_ms": [5000, 14000], "sender": {"id": "spk_1"}, "role": "participant",
+                        {"time_ms": [5000, 14000], "sender": {"id": "spk1"}, "role": "participant",
                          "text": "下周把多端上下文同步压测跑完。"},
                         {"time_ms": [15000, 23000], "role": "user",
                          "text": "好，我今天先把本地文件流式接口定下来。"},
@@ -543,7 +551,7 @@ page_data = k.items(
 - **消费自包含多模态切片**：当记忆层的叙事过于概括、而原始 Item 过于零散或冗长时，直接检索 `Segment` 可获得带顺序号 `seq`、客观标题与摘要、实时替换成最新人名的纯文本表达 `text`，以及包含图文音视频内容块（含毫秒区间 `time_ms` 与 `description`）的 `entries`；
 - **按人物查历史交集**：传 `person_ids=["p_xxx"]`（或 `["me"]`）直接拉取该人物参与说话的所有有效片段；
 - **两步渐进式披露（省 Token）**：先用 `segments(..., include_entries=False)` 读轻摘要目录，Agent 挑出目标 `segment_id` 后再调 `get_segments()` 读详细多模态 `entries` 与 `text`；
-- **未切段类型防误查保护**：仅接入了观察层清洗规则包的类型（当前默认 `conversation/transcript.ambient`、`conversation/agent.session`、`media/audio`）会生成 `Segment`；若传入尚未接入切段的类型（如 `document/note`、`media/video`、`media/file`），会直接抛出 `KristalError`（`code == "segmenting_not_supported"`, `numeric == 42203`，`details` 含 `unsupported` 与 `supported_scopes`），引导调用方改用 `k.items(...)` 查询。
+- **未切段类型防误查保护**：第一期全部 **8 种公开标准类型**（`conversation/{transcript.ambient, agent.session}`、`document/{note, doc}`、`media/{image, audio, video, file}`）均已接入观察层清洗切段并产出 `Segment`；若传入尚未配置切段的类型（如 `event/*`、`custom/*` 或暂缓未开放的细分 `subtype`），会直接抛出 `KristalError`（`code == "segmenting_not_supported"`, `numeric == 42203`，`details` 含 `unsupported` 与 `supported_scopes`），引导调用方改用 `k.items(...)` 查询。
 
 ### 方法签名
 
@@ -577,13 +585,13 @@ seg_dir = k.segments("u_alex", person_ids=["p_0mxpz46jcz9yqqqrnot"], include_ent
 # 第二步：按选中的 segment_id 批量读取完整多模态块与纯文本表达
 seg_detail = k.get_segments("u_alex", [seg_dir["segments"][0]["segment_id"]])
 
-# 注意：若对尚未接入观察层切段的类型（如 media/file、document/note）调 segments()，将抛出 42203 错误引导改查 k.items()
+# 注意：若对仅保存在 Item 层而未配置切段规则的类型（如 custom/*、event/*）调 segments()，将抛出 42203 错误引导改查 k.items()
 try:
-    k.segments("u_alex", subtypes=["note"])
+    k.segments("u_alex", kinds=["custom"])
 except KristalError as err:
     # err.numeric == 42203, err.code == "segmenting_not_supported"
-    # err.details == {"unsupported": ["note"], "supported_scopes": [...]}
-    notes = k.items("u_alex", subtypes=["note"])
+    # err.details == {"unsupported": ["custom/*"], "supported_scopes": [...]}
+    custom_items = k.items("u_alex", kinds=["custom"])
 ```
 
 `get_segments()` 输出（含段序号 `seq`、渲染后的人名，以及 `entries[].content` 内自包含的 `audio` 块与 `time_ms`）：
@@ -792,7 +800,7 @@ pkg = k.context(
 ```python
 evidence = k.trace("u_alex", "mem_b5eac819e8f86e0891b25c19")
 # evidence["memories"] -> 该条记忆详情
-# evidence["segments"] -> 支撑该记忆的观察段列表（含 entries 与原声 range_ms）
+# evidence["segments"] -> 支撑该记忆的观察段列表（含 entries 与原声 time_ms / 页码 pages）
 # evidence["items"]    -> 段背后的原始 Item 列表（含完整原始 payload）
 ```
 
@@ -886,4 +894,25 @@ with Kristal(app="assistant", llm_provider="mock") as k:
     items_res = k.items("u_dev")
     assert len(items_res["items"]) == 1 and items_res["items"][0]["owner_app_id"] == "ops"
     assert items_res["complete"] is False and items_res["withheld"][0]["owner_app_id"] == "notes"
+```
+
+### 配方 C：任意可解析文件（PDF / Office / 表格 / 代码）一键导入成段
+
+```python
+from pathlib import Path
+from kristal import KristalClient
+
+with KristalClient("https://kristal.example.com", ak="ak_...", sk="sk_...") as kc:
+    # 一行流式上传多页图文 PDF、Word 方案与 Excel 报表（自动提取正文/表格、过滤碎图标并将有效插图存为派生 Blob 走视觉理解）
+    kc.add(
+        media=[Path("./sharding-spec.pdf"), Path("./dr-plan.docx"), Path("./budget.xlsx")],
+        subtype="file",
+        title="Q4 存储双活评审材料包",
+        user_id="u_alex",
+    )
+
+    # media/file 写入即闭合（silence=0），直接查询结构化成段切片（保留页码 pages 与文件序号 file_index）
+    file_segs = kc.segments("u_alex", subtypes=["file"], order="asc")["segments"]
+    for s in file_segs:
+        print(s["seq"], s["title"], s["sources"])
 ```
