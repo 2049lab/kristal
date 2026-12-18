@@ -60,7 +60,8 @@ class GapDurationSegmentation(SegmentationPolicy):
                 prev_end = max(x.end for x in cur)
                 gap = (u.at - prev_end).total_seconds()
                 dur = (u.end - cur[0].at).total_seconds()
-                soft = dur >= self.max_duration and (gap >= self.pause or u.speaker != cur[-1].speaker)
+                speaker_changed = (u.speaker, u.speaker_tag) != (cur[-1].speaker, cur[-1].speaker_tag)
+                soft = dur >= self.max_duration and (gap >= self.pause or speaker_changed)
                 if gap > self.gap or soft or dur >= 1.5 * self.max_duration:
                     groups.append(cur)
                     cur = []
@@ -151,11 +152,15 @@ class TimelineRenderer(SegmentRenderer):
         units = sorted(draft.units, key=lambda u: (u.at, u.item_id, u.seq, u.ref.locator))
         offset = units[0].utc_offset
         entries: list[dict[str, Any]] = []
+        entry_tags: list[str | None] = []
         lines: list[str] = []
         for u in units:
             last = entries[-1] if entries else None
+            last_tag = entry_tags[-1] if entry_tags else None
+            same_file = (last["source"].get("locator") or {}).get("file_index") == u.locator.get("file_index") if last else False
             if (self.merge_speaker and last is not None and last.get("speaker") == u.speaker
-                    and last.get("role") == u.role and last["source"]["item_id"] == u.item_id):
+                    and last_tag == u.speaker_tag and last.get("role") == u.role
+                    and last["source"]["item_id"] == u.item_id and same_file):
                 last["content"] = _merge_blocks(last["content"], u.content)
                 if u.end_at is not None or last.get("end_at") is not None:
                     last["end_at"] = timeutil.iso(u.end)
@@ -174,6 +179,7 @@ class TimelineRenderer(SegmentRenderer):
             entry["content"] = [dict(b) for b in u.content]
             entry["source"] = src
             entries.append(entry)
+            entry_tags.append(u.speaker_tag)
             who = _who(u)
             lines.append((f"[{timeutil.hms(u.at, offset)}] {who}：" if who else "") + u.text)
         persons = list(dict.fromkeys(u.speaker for u in units if u.speaker and _is_code(u.speaker)))
@@ -234,14 +240,18 @@ def _merge_locator(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
         return dict(b)
     if not b:
         return dict(a)
-    if "time_ms" in a and "time_ms" in b:
-        return {"time_ms": [min(a["time_ms"][0], b["time_ms"][0]), max(a["time_ms"][1], b["time_ms"][1])]}
+    same_fidx = a.get("file_index") if "file_index" in a and a.get("file_index") == b.get("file_index") else None
+    prefix = {"file_index": same_fidx} if same_fidx is not None else {}
+    if "time_ms" in a and "time_ms" in b and ("file_index" not in a or same_fidx is not None):
+        return {**prefix, "time_ms": [min(a["time_ms"][0], b["time_ms"][0]), max(a["time_ms"][1], b["time_ms"][1])]}
     if "pages" in a and "pages" in b:
-        return {"pages": [min(a["pages"][0], b["pages"][0]), max(a["pages"][1], b["pages"][1])]}
+        return {**prefix, "pages": [min(a["pages"][0], b["pages"][0]), max(a["pages"][1], b["pages"][1])]}
     ma, mb = _msg_bounds(a), _msg_bounds(b)
     if ma and mb:
         first, last = ma[0], mb[1]
         return {"message_id": first} if first == last else {"message_ids": [first, last]}
+    if "file_index" in a or "file_index" in b:
+        return dict(prefix)
     return dict(a)
 
 
@@ -305,7 +315,7 @@ class TieredSummaryBuilder(ObservationBuilder):
             t = tiers.setdefault(v, {"progress": [], "recent": ""})
             t["progress"] = (list(t.get("progress", [])) + [seg.title])[-self.keep:]
             t["recent"] = seg.summary
-        return ObservationState(tiers)
+        return ObservationState(tiers, dict(state.media_cache))
 
     def context_for(self, state: ObservationState, visibility: str) -> str:
         t = state.tiers.get(strictness(visibility))

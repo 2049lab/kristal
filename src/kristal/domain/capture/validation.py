@@ -12,10 +12,20 @@ from ..models import Kind
 ROLES = {"user", "participant", "assistant", "system", "tool"}
 BLOCK_TYPES = {"text", "image", "audio", "video", "file", "json"}
 MEDIA_TYPES = ("audio", "video", "image", "file")
+TRANSCRIPT_ROLES = {"user", "participant"}
 MAX_MEDIA_FILES = 20
+MAX_IMAGE_BLOB_BYTES = 20 * 1024 * 1024      # 【初值】单张图片上限 20 MiB
+MAX_AUDIO_BLOB_BYTES = 200 * 1024 * 1024     # 【初值】单个音频上限 200 MiB
+MAX_VIDEO_BLOB_BYTES = 200 * 1024 * 1024     # 【初值】单个视频上限 200 MiB
 MAX_ATTRIBUTES_BYTES = 4 * 1024
 MAX_CONTEXT_BYTES = 8 * 1024
 MAX_ITEM_BYTES = 2 * 1024 * 1024
+
+MEDIA_MAX_BYTES_BY_TYPE: dict[str, int] = {
+    "image": MAX_IMAGE_BLOB_BYTES,
+    "audio": MAX_AUDIO_BLOB_BYTES,
+    "video": MAX_VIDEO_BLOB_BYTES,
+}
 
 
 def _size(obj: Any) -> int:
@@ -64,7 +74,76 @@ def _local_time(value: Any, path: str, required: bool = False) -> None:
         raise schema_invalid(timeutil.LOCAL_TIME_HINT, path)
 
 
-def validate_payload(kind: str, payload: dict[str, Any], occurred_at: str | None) -> None:
+def _valid_span_ms(tms: Any, path: str) -> None:
+    if not (isinstance(tms, list) and len(tms) == 2
+            and all(isinstance(x, int) and not isinstance(x, bool) for x in tms)
+            and 0 <= tms[0] <= tms[1]):
+        raise schema_invalid("time_ms 必须是 [start_ms, end_ms] 非负整数区间", path)
+
+
+def _valid_file_ref(ref: Any, path: str) -> None:
+    if not isinstance(ref, dict) or not (
+        (isinstance(ref.get("blob_id"), str) and ref["blob_id"].strip())
+        or (isinstance(ref.get("url"), str) and ref["url"].strip())
+    ):
+        raise schema_invalid("ref 必须包含非空的 blob_id 或 url", path)
+
+
+def _validate_transcript(tr: Any, participants: set[str], path: str) -> None:
+    if not isinstance(tr, dict):
+        raise schema_invalid("transcript 必须是对象", path)
+    has_text = "text" in tr and tr["text"] is not None
+    has_segs = "segments" in tr and tr["segments"] is not None
+    if not has_text and not has_segs:
+        raise schema_invalid("transcript 至少需要提供 text 或 segments", path)
+    if has_text and not isinstance(tr["text"], str):
+        raise schema_invalid("transcript.text 必须是字符串", f"{path}.text")
+    if has_segs:
+        segs = tr["segments"]
+        if not isinstance(segs, list) or (not segs and not (has_text and tr["text"].strip())):
+            raise schema_invalid("transcript.segments 必须是非空数组", f"{path}.segments")
+        for i, seg in enumerate(segs):
+            sp = f"{path}.segments[{i}]"
+            if not isinstance(seg, dict):
+                raise schema_invalid("transcript.segments 每项必须是对象", sp)
+            if "text" in seg and seg["text"] is not None and not isinstance(seg["text"], str):
+                raise schema_invalid("segments.text 必须是字符串", f"{sp}.text")
+            if seg.get("time_ms") is not None:
+                _valid_span_ms(seg["time_ms"], f"{sp}.time_ms")
+            if seg.get("role") is not None and seg["role"] not in TRANSCRIPT_ROLES:
+                raise schema_invalid("转写分段 role 仅支持 user 或 participant（未知可留空）", f"{sp}.role")
+            sender = seg.get("sender")
+            if sender is not None:
+                if not isinstance(sender, dict) or not isinstance(sender.get("id"), str) or not sender["id"].strip():
+                    raise schema_invalid("sender 必须包含非空 id（未知说话人可留空整个 sender）", f"{sp}.sender.id")
+                _person_ref(sender, f"{sp}.sender.person_id")
+                if participants and sender["id"] not in participants:
+                    raise schema_invalid("segments 的 sender.id 必须是 participants 里的 id", f"{sp}.sender.id")
+
+
+def _validate_script(sc: Any, path: str) -> None:
+    if not isinstance(sc, dict):
+        raise schema_invalid("script 必须是对象", path)
+    has_text = "text" in sc and sc["text"] is not None
+    has_segs = "segments" in sc and sc["segments"] is not None
+    if not has_text and not has_segs:
+        raise schema_invalid("script 至少需要提供 text 或 segments", path)
+    if has_text and (not isinstance(sc["text"], str) or (not sc["text"].strip() and not has_segs)):
+        raise schema_invalid("script.text 必须是非空字符串", f"{path}.text")
+    if has_segs:
+        segs = sc["segments"]
+        if not isinstance(segs, list) or (not segs and not (has_text and sc["text"].strip())):
+            raise schema_invalid("script.segments 必须是非空数组", f"{path}.segments")
+        for i, seg in enumerate(segs):
+            sp = f"{path}.segments[{i}]"
+            if not isinstance(seg, dict) or not isinstance(seg.get("text"), str) or not seg["text"].strip():
+                raise schema_invalid("script.segments 每项必须包含非空 text", f"{sp}.text")
+            if seg.get("time_ms") is not None:
+                _valid_span_ms(seg["time_ms"], f"{sp}.time_ms")
+
+
+def validate_payload(kind: str, payload: dict[str, Any], occurred_at: str | None,
+                     subtype: str | None = None) -> None:
     _local_time(occurred_at, "$.occurred_at", required=True)
     if kind == Kind.CONVERSATION:
         msgs = payload.get("messages")
@@ -100,12 +179,18 @@ def validate_payload(kind: str, payload: dict[str, Any], occurred_at: str | None
         if "attachments" in payload:
             _blocks(payload["attachments"], "$.payload.attachments")
     elif kind == Kind.MEDIA:
-        if payload.get("media_type") not in MEDIA_TYPES:
+        mtype = payload.get("media_type")
+        if mtype not in MEDIA_TYPES:
             raise schema_invalid("media_type 取值不对", "$.payload.media_type")
+        if subtype in MEDIA_TYPES and mtype != subtype:
+            raise schema_invalid(f"media/{subtype} 的 payload.media_type 必须为 {subtype}", "$.payload.media_type")
+        if payload.get("description") is not None and not isinstance(payload["description"], str):
+            raise schema_invalid("media.description 必须是字符串", "$.payload.description")
         has_ref = "ref" in payload and payload.get("ref") is not None
         has_files = "files" in payload and payload.get("files") is not None
         if has_ref and has_files:
             raise schema_invalid("media 的 ref 与 files 二选一", "$.payload.files")
+        participants = _participants(payload.get("participants")) or set()
         if has_files:
             files = payload["files"]
             if not isinstance(files, list) or not files:
@@ -113,21 +198,30 @@ def validate_payload(kind: str, payload: dict[str, Any], occurred_at: str | None
             if len(files) > MAX_MEDIA_FILES:
                 raise too_large(f"单条 media 最多包含 {MAX_MEDIA_FILES} 个文件", limit=MAX_MEDIA_FILES)
             for i, f in enumerate(files):
-                if not isinstance(f, dict) or not isinstance(f.get("ref"), dict) or not (
-                    isinstance(f["ref"].get("blob_id"), str) or isinstance(f["ref"].get("url"), str)
-                ):
-                    raise schema_invalid("media.files 每项必须有含 blob_id 或 url 的 ref", f"$.payload.files[{i}].ref")
-        elif not isinstance(payload.get("ref"), dict):
-            raise schema_invalid("media 必须有 ref", "$.payload.ref")
-        participants = {p.get("id") for p in payload.get("participants", []) if isinstance(p, dict)}
-        for i, pt in enumerate(payload.get("participants", []) or []):
-            _person_ref(pt, f"$.payload.participants[{i}].person_id")
-        for i, seg in enumerate((payload.get("transcript") or {}).get("segments", [])):
-            _person_ref(seg.get("sender"), f"$.payload.transcript.segments[{i}].sender.person_id")
-            sid = (seg.get("sender") or {}).get("id")
-            if participants and sid and sid not in participants:
-                raise schema_invalid("segments 的 sender.id 必须是 participants 里的 id",
-                                     f"$.payload.transcript.segments[{i}].sender.id")
+                fp = f"$.payload.files[{i}]"
+                if not isinstance(f, dict):
+                    raise schema_invalid("media.files 每项必须是对象", fp)
+                _valid_file_ref(f.get("ref"), f"{fp}.ref")
+                if f.get("description") is not None and not isinstance(f["description"], str):
+                    raise schema_invalid("files.description 必须是字符串", f"{fp}.description")
+                if f.get("transcript") is not None:
+                    if mtype != "audio":
+                        raise schema_invalid("transcript 仅支持 audio 媒体", f"{fp}.transcript")
+                    _validate_transcript(f["transcript"], participants, f"{fp}.transcript")
+                if f.get("script") is not None:
+                    if mtype != "video":
+                        raise schema_invalid("script 仅支持 video 媒体", f"{fp}.script")
+                    _validate_script(f["script"], f"{fp}.script")
+        else:
+            _valid_file_ref(payload.get("ref"), "$.payload.ref")
+        if payload.get("transcript") is not None:
+            if mtype != "audio":
+                raise schema_invalid("transcript 仅支持 audio 媒体", "$.payload.transcript")
+            _validate_transcript(payload["transcript"], participants, "$.payload.transcript")
+        if payload.get("script") is not None:
+            if mtype != "video":
+                raise schema_invalid("script 仅支持 video 媒体", "$.payload.script")
+            _validate_script(payload["script"], "$.payload.script")
     elif kind == Kind.EVENT:
         _local_time(payload.get("ended_at"), "$.payload.ended_at")
         if "value" in payload and "unit" not in payload:

@@ -66,7 +66,7 @@ class StageEntry:
     stream: bool | None = None
 
 
-SECTIONS = ("models", "stages", "embedding", "rerank", "jev", "multimodal")
+SECTIONS = ("models", "stages", "multimodal", "asr", "jev", "embedding", "rerank")
 
 
 def read_model_file(path: str | Path) -> dict[str, Any]:

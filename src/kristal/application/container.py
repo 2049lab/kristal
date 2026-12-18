@@ -111,6 +111,7 @@ def default_registries(generator, segmentation=None, debounce_seconds: float | N
     from kristal.domain.observation.kinds.audio import audio_profile
     from kristal.domain.observation.kinds.conversation import agent_session_profile, transcript_profile
     from kristal.domain.observation.kinds.document import doc_profile, note_profile
+    from kristal.domain.observation.kinds.media import image_profile, video_profile
     from kristal.domain.observation.profiles import ProfileRegistry
     silence = segmentation.silence if segmentation is not None else 600
     if debounce_seconds is not None:
@@ -118,7 +119,8 @@ def default_registries(generator, segmentation=None, debounce_seconds: float | N
             m.debounce_seconds = debounce_seconds
     return (ProfileRegistry([audio_profile(generator, segmentation), transcript_profile(generator, segmentation),
                              agent_session_profile(generator, silence),
-                             note_profile(generator), doc_profile(generator)]),
+                             note_profile(generator), doc_profile(generator),
+                             image_profile(generator), video_profile(generator)]),
             MemoryModelRegistry([LifeTimelineModel(debounce_seconds, assign_delay, event_debounce, story_debounce),
                                  SocialGraphModel(debounce_seconds, social_delay),
                                  *extra_models]).configured(memory_types))
@@ -206,7 +208,7 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
     """单测、本地联调的运行时：启动时加载 mock 数据。pipeline=True 时接上生产链路（单测传 ManualClock 手动驱动）。
     recognition / interpretation：身份比对、画像解读两项可选能力（单测默认都开）。
     db：给了（建好表的 SQLite / MySQL）就把业务数据放在数据库里，否则都在进程内存。"""
-    from kristal.domain.ports import NoopMediaDescriber
+    from kristal.domain.ports import NoopMediaAnalyzer, NoopMediaDescriber
     from kristal.infrastructure.llm.jev import MockDecisionModel
     from kristal.infrastructure.llm.mock import MockGenerator
     ctx = memory_context(public_base_url) if db is None else sql_context(db, public_base_url)
@@ -215,6 +217,7 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
     generator = generator or MockGenerator()
     ctx.decision = MockDecisionModel()
     ctx.media_describer = NoopMediaDescriber()
+    ctx.media_analyzer = NoopMediaAnalyzer()
     ctx.retrieval = memory_retrieval(generator)
     repos = None
     if db is not None:

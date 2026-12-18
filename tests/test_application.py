@@ -202,7 +202,7 @@ def test_thread_defaults_and_consistency(svc):
     assert res[1]["error"]["details"]["path"] == "$.thread_id"
     from kristal.domain.capture.threads import default_thread_id
     assert default_thread_id("event", "x.assistant.steps", "hr-1", {}) == "auto:x.assistant.steps"
-    assert default_thread_id("media", "image", "p1", {"media_type": "image"}) == "auto:image"
+    assert default_thread_id("media", "image", "p1", {"media_type": "image"}) == "p1"
 
 
 def test_message_at_required(svc):

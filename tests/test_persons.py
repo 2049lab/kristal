@@ -1054,8 +1054,8 @@ def test_speakers_without_identity_are_others_and_nobody_is_created(env):
     assert not [1 for n, _ in gen.payloads if n == "observation.identify"]
     segs = sorted(_segs(s), key=lambda x: x.start_at)
     assert len(segs) == 3
-    assert segs[0].persons == ["me"] and "其他人：好，发我一下。" in segs[0].text
-    assert segs[1].persons == ["p_3", "me"] and "p_not_mine" not in segs[1].text and "其他人：对比数据我来准备。" in segs[1].text
+    assert segs[0].persons == ["me"] and "s3：好，发我一下。" in segs[0].text
+    assert segs[1].persons == ["p_3", "me"] and "p_not_mine" not in segs[1].text and "s3：对比数据我来准备。" in segs[1].text
     assert segs[2].persons == ["me"] and "格兰" not in segs[2].text and "speaker_2" not in segs[2].text
     assert segs[2].text.count("其他人：") == 1 and "楼下那家面馆吧我都行" in segs[2].text, "连续的其他人合成一条"
     und = [x for n, x in gen.payloads if n == "observation.understand"]

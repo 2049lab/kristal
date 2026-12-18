@@ -218,4 +218,61 @@ def extract_inline_media(kind: str | Kind, payload: dict[str, Any], put_blob: Pu
                     changed = True
         return out if changed else payload
 
+    if k == Kind.MEDIA:
+        out = dict(payload)
+        mtype = str(out.get("media_type") or "file")
+        changed = False
+        if out.get("data") is not None:
+            if out.get("ref") is not None or out.get("files") is not None:
+                raise DomainError(422, "schema_invalid", "media 不能同时传内联 data 与 ref / files",
+                                  {"path": "$.payload.data"})
+            raw_val = out.pop("data")
+            raw, h_mime = _decode_inline_b64(raw_val, "$.payload.data")
+            mime = sniff_mime(raw, mtype, out.get("mime_type") or h_mime)
+            bid = put_blob(raw, mime, out.get("name") or out.get("title"))
+            out["ref"] = {"blob_id": bid}
+            out.setdefault("mime_type", mime)
+            changed = True
+        elif isinstance(out.get("ref"), Mapping) and isinstance(out["ref"].get("url"), str) \
+                and out["ref"]["url"].startswith("data:"):
+            raw, h_mime = _decode_inline_b64(out["ref"]["url"], "$.payload.ref.url")
+            mime = sniff_mime(raw, mtype, out.get("mime_type") or h_mime)
+            bid = put_blob(raw, mime, out.get("name") or out.get("title"))
+            out["ref"] = {"blob_id": bid}
+            out.setdefault("mime_type", mime)
+            changed = True
+
+        files = out.get("files")
+        if isinstance(files, list):
+            new_files = []
+            for idx, f in enumerate(files):
+                if not isinstance(f, Mapping):
+                    new_files.append(f)
+                    continue
+                fc = dict(f)
+                fpath = f"$.payload.files[{idx}]"
+                if fc.get("data") is not None:
+                    if fc.get("ref") is not None:
+                        raise DomainError(422, "schema_invalid", "media.files 项不能同时传 ref 与内联 data",
+                                          {"path": f"{fpath}.data"})
+                    raw_val = fc.pop("data")
+                    raw, h_mime = _decode_inline_b64(raw_val, f"{fpath}.data")
+                    mime = sniff_mime(raw, mtype, fc.get("mime_type") or h_mime)
+                    bid = put_blob(raw, mime, fc.get("name"))
+                    fc["ref"] = {"blob_id": bid}
+                    fc.setdefault("mime_type", mime)
+                    changed = True
+                elif isinstance(fc.get("ref"), Mapping) and isinstance(fc["ref"].get("url"), str) \
+                        and fc["ref"]["url"].startswith("data:"):
+                    raw, h_mime = _decode_inline_b64(fc["ref"]["url"], f"{fpath}.ref.url")
+                    mime = sniff_mime(raw, mtype, fc.get("mime_type") or h_mime)
+                    bid = put_blob(raw, mime, fc.get("name"))
+                    fc["ref"] = {"blob_id": bid}
+                    fc.setdefault("mime_type", mime)
+                    changed = True
+                new_files.append(fc)
+            if changed:
+                out["files"] = new_files
+        return out if changed else payload
+
     return payload

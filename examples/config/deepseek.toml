@@ -1,27 +1,45 @@
-# DeepSeek（OpenAI 兼容）：生成用 deepseek-chat；DeepSeek 没有向量模型，向量和精排用 Jina。
-# 用法：KRISTAL_CONFIG=examples/config/deepseek.toml，并设置 DEEPSEEK_API_KEY、JINA_API_KEY。
-# 模型名以服务商当前提供的为准。
+# DeepSeek 生成 + DashScope 多模态/ASR + Jina 向量/精排示例（包含全部 6 大 [* 必填] 模块）
+# 用法：KRISTAL_CONFIG=examples/config/deepseek.toml，并设置 DEEPSEEK_API_KEY、DASHSCOPE_API_KEY、JINA_API_KEY。
 llm_provider = "config"
 
+# [* 1/6 REQUIRED] 文本生成模型与阶段路由
 [models.main]
-base_url = "https://api.deepseek.com/v1"
-api_key_env = "DEEPSEEK_API_KEY"
-model = "deepseek-chat"
+base_url = "https://api.deepseek.com/v1"                                                    # * 必填
+api_key_env = "DEEPSEEK_API_KEY"                                                            # * 必填
+model = "deepseek-chat"                                                                     # * 必填
 
 [stages]
-default = { model = "main" }
+default = { model = "main" }                                                                # * 必填
 "life_timeline.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
 
-[embedding]
-base_url = "https://api.jina.ai/v1"
-api_key_env = "JINA_API_KEY"
-model = "jina-embeddings-v3"
-dimensions = 1024
+# [* 2/6 REQUIRED] 视觉与视频多模态理解模型
+[multimodal]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"                              # * 必填
+api_key_env = "DASHSCOPE_API_KEY"                                                           # * 必填
+model = "qwen-omni-turbo"                                                                   # * 必填
+stream = true
+extra_body = { modalities = ["text"] }
 
-[rerank]
-base_url = "https://api.jina.ai/v1"
-api_key_env = "JINA_API_KEY"
-model = "jina-reranker-v2-base-multilingual"
+# [* 3/6 REQUIRED] 语音转写与说话人分离模型
+[asr]
+protocol = "dashscope_asr"                                                                  # * 必填
+base_url = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation" # * 必填
+api_key_env = "DASHSCOPE_API_KEY"                                                           # * 必填
+model = "qwen-audio-3.1-asr-flash"                                                          # * 必填
 
+# [* 4/6 REQUIRED] 快速结构化决策模型
 [jev]
-provider = "mock"
+provider = "mock"                                                                           # * 必填
+
+# [* 5/6 REQUIRED] 文本向量化模型
+[embedding]
+base_url = "https://api.jina.ai/v1"                                                         # * 必填
+api_key_env = "JINA_API_KEY"                                                                # * 必填
+model = "jina-embeddings-v3"                                                                # * 必填
+dimensions = 1024                                                                           # * 必填
+
+# [* 6/6 REQUIRED] 语义精排模型
+[rerank]
+base_url = "https://api.jina.ai/v1"                                                         # * 必填
+api_key_env = "JINA_API_KEY"                                                                # * 必填
+model = "jina-reranker-v2-base-multilingual"                                                # * 必填

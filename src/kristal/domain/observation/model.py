@@ -102,6 +102,7 @@ class Unit:
     corrected_speaker: str | None = None
     seq: int = 0                         # 同一条原文内提取出的单调递增序号（保序与粗粒度坐标下防撞键）
     context_header: str = ""             # 文档/章节级纯文本标题上下文（仅投影至 Segment.text 与多模态理解，不污染 entries 块）
+    speaker_tag: str | None = None       # 未知说话人的原文内轮次区分标签（如 "spk_1"/"spk_2"），对外仍为“其他人”，但防跨人误合并
 
     @property
     def ref(self) -> UnitRef:
@@ -277,16 +278,24 @@ class SegmentChange:
 @dataclass
 class ObservationState:
     """分档摘要（internals/pipeline.md §6.4）：档 v（0 最严 … 3 最宽）只吸收不比 v 严的段，
-    生成密级为 v 的段时只参考第 v 档，高敏内容不会通过摘要流进更宽的段。"""
+    生成密级为 v 的段时只参考第 v 档，高敏内容不会通过摘要流进更宽的段。
+    media_cache 按 (item_id, version) 缓存独立媒体经 MediaAnalyzer 解析出的 MediaClip[]（免 DDL 幂等复用）。"""
 
     tiers: dict[int, dict[str, Any]] = field(default_factory=dict)
+    media_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"tiers": {str(k): v for k, v in self.tiers.items()}}
+        out: dict[str, Any] = {"tiers": {str(k): v for k, v in self.tiers.items()}}
+        if self.media_cache:
+            out["media_cache"] = self.media_cache
+        return out
 
     @staticmethod
     def from_dict(d: dict[str, Any] | None) -> "ObservationState":
-        return ObservationState({int(k): v for k, v in ((d or {}).get("tiers") or {}).items()})
+        raw = d or {}
+        tiers = {int(k): v for k, v in (raw.get("tiers") or {}).items()}
+        cache = {str(k): dict(v) for k, v in (raw.get("media_cache") or {}).items() if isinstance(v, dict)}
+        return ObservationState(tiers, cache)
 
 
 @dataclass

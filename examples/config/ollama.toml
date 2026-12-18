@@ -1,23 +1,38 @@
-# 本地模型（Ollama；vLLM、LM Studio 等 OpenAI 兼容的服务同理，改 base_url）。
-# 用法：先 ollama pull 下面两个模型，再 KRISTAL_CONFIG=examples/config/ollama.toml。
-# 本地服务不校验密钥，但配置要求有一个密钥变量：设置 OLLAMA_API_KEY=ollama 即可。
+# 本地模型（Ollama / vLLM / LM Studio）示例（全部 6 大 [* 必填] 模块显式声明，本地未部署的专有模型显式设 provider = "mock"）
+# 用法：先 ollama pull qwen2.5:14b qwen2.5vl:7b nomic-embed-text，设置 OLLAMA_API_KEY=ollama，再 KRISTAL_CONFIG=examples/config/ollama.toml。
 llm_provider = "config"
 
+# [* 1/6 REQUIRED] 文本生成模型与阶段路由
 [models.main]
-base_url = "http://localhost:11434/v1"
-api_key_env = "OLLAMA_API_KEY"
-model = "qwen2.5:14b"
+base_url = "http://localhost:11434/v1"                                                      # * 必填
+api_key_env = "OLLAMA_API_KEY"                                                              # * 必填
+model = "qwen2.5:14b"                                                                       # * 必填
 timeout_seconds = 600
 concurrency = 2
 
 [stages]
-default = { model = "main" }
+default = { model = "main" }                                                                # * 必填
 
-[embedding]
-base_url = "http://localhost:11434/v1"
-api_key_env = "OLLAMA_API_KEY"
-model = "nomic-embed-text"
-dimensions = 768
+# [* 2/6 REQUIRED] 视觉与视频多模态理解模型
+[multimodal]
+base = "main"
+model = "qwen2.5vl:7b"                                                                      # * 必填
 
+# [* 3/6 REQUIRED] 语音转写与说话人分离模型（本地纯离线环境未额外部署 ASR 服务时显式设 provider = "mock"）
+[asr]
+provider = "mock"                                                                           # * 必填
+
+# [* 4/6 REQUIRED] 快速结构化决策模型
 [jev]
-provider = "mock"
+provider = "mock"                                                                           # * 必填
+
+# [* 5/6 REQUIRED] 文本向量化模型
+[embedding]
+base_url = "http://localhost:11434/v1"                                                      # * 必填
+api_key_env = "OLLAMA_API_KEY"                                                              # * 必填
+model = "nomic-embed-text"                                                                  # * 必填
+dimensions = 768                                                                            # * 必填
+
+# [* 6/6 REQUIRED] 语义精排模型（本地未额外部署 rerank 服务时显式设 provider = "mock"）
+[rerank]
+provider = "mock"                                                                           # * 必填

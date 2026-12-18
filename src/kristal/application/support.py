@@ -59,8 +59,9 @@ class AppContext:
     retrieval: Any = None
     # 快速结构化决策模型（domain/ports.DecisionModel）：用于切面准入过滤与轻量判别
     decision: Any = None
-    # 可选多模态内容理解器（domain/ports.MediaDescriber）：未配置时为 NoopMediaDescriber，回退占位符
+    # 可选多模态内容理解器与独立媒体分析器（domain/ports.MediaDescriber / MediaAnalyzer）：未配置时为 Noop
     media_describer: Any = None
+    media_analyzer: Any = None
     # 人物服务（application/graph/service.PersonService）：组合根按存储选仓储后挂上，web 和 worker 共用
     people: Any = None
     routing: Any = None        # app 级路由（application/memory/routing.py）：改 App Profile 时让本实例立即生效

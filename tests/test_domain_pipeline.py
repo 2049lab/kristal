@@ -145,8 +145,8 @@ def test_audio_units_take_offset_from_occurred_at():
 
 def test_audio_units_identity_and_time():
     units = AudioUnits().extract(audio_item())
-    # 空文本跳过；role=user 是本人；没有 person_id 的统一是“其他人”，显示名不用
-    assert [u.speaker for u in units] == ["p_3", "me", "其他人"]
+    # 空文本跳过；role=user 是本人；无 person_id 但带 sender.id 的保留分离代号（如 s3）；连 sender 都留空的外部转写标 unknown
+    assert [u.speaker for u in units] == ["p_3", "me", "s3"]
     assert units[0].speaker_name == "张总" and units[1].speaker_name is None and units[2].speaker_name is None
     assert units[0].at == T0 and units[0].end == T0 + timedelta(seconds=4)
     assert units[0].group == G and units[0].utc_offset == "+00:00"
@@ -155,6 +155,8 @@ def test_audio_units_identity_and_time():
     assert AudioUnits().extract(audio_item(transcript=None)) == []  # 没有转写 → 不进入观察层
     whole = AudioUnits().extract(audio_item(transcript={"segments": [{"text": "一整段", "sender": {"id": "s1"}}]}))
     assert len(whole) == 1 and whole[0].locator == {} and whole[0].end_at is None and whole[0].ref.seq == 0
+    no_sender = AudioUnits().extract(audio_item(transcript={"segments": [{"time_ms": [0, 3000], "text": "外部无分离转写"}]}))
+    assert len(no_sender) == 1 and no_sender[0].speaker == "unknown"
 
 
 def test_profile_selection_by_selector_and_payload():

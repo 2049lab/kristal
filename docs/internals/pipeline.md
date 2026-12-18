@@ -446,7 +446,7 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 
 | 策略 | 实现 | 做法 |
 |---|---|---|
-| `ThreadResolver` | `ItemThread` | 直接用写入时补好的 `thread_id`：默认值在写入时按 kind 算好（`domain/capture/threads.py`，conversation / document / custom / 音视频 = `external_id`，event、图片 = `auto:<subtype>`），写入方能看到实际归入的 thread |
+| `ThreadResolver` | `ItemThread` | 直接用写入时补好的 `thread_id`：默认值在写入时按 kind 算好（`domain/capture/threads.py`，conversation / document / media / custom = `external_id`，event = `auto:<subtype>`），写入方能看到实际归入的 thread |
 | `SegmentationPolicy` | `GapDurationSegmentation` | 硬切：相邻间隔 > GAP（5 分钟）；软切：累计 ≥ MAX（15 分钟）后在下一个“间隔 ≥ 2 秒或换说话人”处切；强切：≥ 1.5 × MAX；尾部闭合：`now − max(尾部最后 end_at, 尾部最后到达时间) ≥ SILENCE`（10 分钟）。都是 `【初值】`。密级不参与；很短的段照样成段；存量导入中间立即硬切 |
 | `SegmentRenderer` | `TimelineRenderer(merge_speaker=True)`（通用，对话用 `merge_speaker=False`） | 条目：同一说话人连续的 Unit 合并成一条（连续同源 `audio` 块同步合并 `time_ms` 与 `description`）；纯文本 `text`：有说话人时每条一行 `[HH:MM:SS] {{p_3}}：文本`，无说话人时按顺序输出正文块与媒体块的 `[类型：description]`；不维护冗余的顶层 `attachments` 或 `data`；底层数据库用 `kristal_segments.data` 持久化段序号 `{"seq": n}`（零 DDL）。T2 从原始文件/视频派生的子图片 `Blob` 按 `(domain, user, owner_app_id, sha256)` 去重，并通过 `kristal_item_blobs` 绑定母 `item_id` 继承权限与删除生命周期 |
 | `SegmentUnderstander` | `LlmUnderstander`（各 kind 共用） | 经 `Generator` 端口调模型（提示词 `domain/observation/understanding.py`，对所有素材通用）：输入纯文本（上限 40000 字）、素材说明（各层 `context` + 原文 `payload.title` / `context_info` 简要背景合并）、`context_for` 给的进展、人物表；输出标题、摘要（≤300 字）、标签，以及附加产出 `understanding`：场景、话题清单（最多 12 条，每条：一句话、方式、谁的事、篇幅、高影响领域、原话；用户自己的事和高影响的事一条不漏，[life-events.md](life-events.md)）、情绪。话题清单是归事件的原料，存在 `mem_segments.understanding`；存量用 `scripts/backfill_understanding.py` 只补这一列（不改段的身份和其他字段，不写 revision 日志）。`MockGenerator` 下：标题“kind/subtype HH:MM–HH:MM”、摘要取前两行、每行一个话题（最多 3 个） |
@@ -476,10 +476,10 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 | **批次 1** | `conversation/agent.session` | ✅ 已完成（支持主会话 QA、工具轮保真、内联 Base64/`Path` 自动落 `Blob`） | ✅ 已完成（`agent_session_profile`，60条+3万字双阈值且按完整 QA 边界切段、结合对话上下文自动补齐媒体 `description`） | ✅ `social_graph`（默认）、可选外部记忆 | **批次 1 已闭环**（JEV 准入过滤记 TODO） |
 | **批次 2** | `document/note` | ✅ 已完成（支持 `content` 快捷写入与内联多模态落 `Blob`） | ✅ 已完成（`note_profile`，按 `ContentBlock` 边界立即闭合切段 + 上下文多模态描述/退化） | ⏸ 仅至 `Segment` 层（JEV 准入留后续阶段） | **批次 2 已闭环** |
 | **批次 2** | `document/doc` | ✅ 已完成（同上，支持 `title`/`author`/`url`/`attachments`） | ✅ 已完成（`doc_profile`，复用按 `ContentBlock` 切段、保护代码块与表格、单条无 `speaker` `entries`） | ⏸ 仅至 `Segment` 层（JEV 准入留后续阶段） | **批次 2 已闭环** |
-| **批次 3** | `media/file` | ✅ 已就绪 | ⏳ 待开发（成熟开源库解析 PDF/Office/表格 → Markdown + 抠图存派生 `Blob`） | ⏳ 待评估信噪比后按需接入 | 当前 `segmenting = skipped`，批次 3 实现 |
-| **批次 4** | `media/image` | ✅ 已就绪（支持单图 `ref` 与组图 `files`） | ⏳ 待开发（多模态工具底座生成详述+OCR `description`） | ⏳ 待接入 | 当前 `segmenting = skipped`，批次 4 实现 |
-| **批次 4** | `media/audio` | ✅ 已就绪 | 🟡 自带 `transcript` 已打通（产出 `audio` 块 + `time_ms`）；无转写自动理解待批次 4 补齐 | ✅ `life_timeline`、`social_graph` | 无转写音频当前 `segmenting = skipped`，批次 4 补齐 |
-| **批次 4** | `media/video` | ✅ 已就绪 | ⏳ 待开发（多模态剧本理解 → 按分镜 `time_ms` 逻辑切段） | ⏳ 待接入 | 当前 `segmenting = skipped`，批次 4 实现 |
+| **P1（媒体类）** | `media/image` | ✅ 已完成（单图 `ref`/内联 `data` 与组图 `files`，≤20 MiB 前置校验） | ✅ 已完成（`image_profile`，支持自带 `description` 直通或 `SimpleMultimodalAnalyzer` 并发看图，无说话人单条 `entries`，写入即闭合） | ⏸ 仅至 `Segment` 层 | **P1 已闭环**（空壳零有效文本不产垃圾段） |
+| **P1（媒体类）** | `media/audio` | ✅ 已完成（支持自带 `transcript` 或裸音频内联/流式写入） | ✅ 已完成（`audio_profile`，自带 `transcript` 直通，无标签标 `unknown`；裸音频由 `[asr]` 说话人分离模型产出 `spk1/spk2` + `time_ms` 轮次，保留 `silence=600s` 闭合） | ✅ `life_timeline`、`social_graph` | **P1 已闭环**（见下方跨分片 `spk` 对齐 TODO） |
+| **P1（媒体类）** | `media/video` | ✅ 已完成（支持自带 `script` 分镜剧本或裸视频流式写入） | ✅ 已完成（`video_profile`，自带 `script` 直通或 `SimpleMultimodalAnalyzer` 分镜理解，按时间/字数逻辑切段，写入即闭合） | ⏸ 仅至 `Segment` 层 | **P1 已闭环**（大视频支持 `ffmpeg` 分窗降采样；失败标 `failed` 不造 `[视频]` 空壳段） |
+| **P2（文件类）** | `media/file` | ✅ 已就绪 | ⏳ 待开发（成熟开源库解析 PDF/Office/HTML/表格/代码 → `ContentBlock[]` + 抠图存派生 `Blob`） | ⏳ 待评估信噪比后按需接入 | 当前 `segmenting = skipped`，下一批实现 |
 
 #### （2）暂缓开放的 21 种细分 `kind/subtype`（内部演进 TODO）
 
@@ -491,6 +491,11 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 | `media`（6 种） | `recording.ambient`、`recording.meeting`、`recording.call`、`photo`、`screen.screenshot`、`screen.video` | 细分录音场景、生活相册与高频截屏/录屏去重降频 |
 | `document`（5 种） | `web.clip`、`web.article`、`paper`、`web.video_page`、`web.chat` | 浏览器剪藏、网页阅读、学术论文与网页对话 |
 | `event`（6 种） | `health.heart_rate`、`health.blood_pressure`、`health.workout`、`health.sleep`、`app.usage`、`location.visit` | 穿戴设备体征、运动睡眠、屏幕使用与位置驻留聚合 |
+
+#### （3）观察层已知演进待办（TODO）
+
+- **跨音频分片 / 跨长录音分窗的说话人分离代号（`spk1`、`spk2`）一致性对齐**：当前单次 `[asr]` 调用内部按声纹聚类输出一致的 `spk1`、`spk2`；但若同一场长录音被客户端拆成多个 `Item` 分片（共用 `thread_id`）上传，或单文件超 5 分钟在服务端分窗调用同步 ASR，第 1 段的 `spk1` 与第 2 段的 `spk1` 属于各自局部聚类，不保证指向同一自然人（当前渲染器已严格禁止跨 `Item` 与跨窗口把同名 `spk1` 误合并为单条 `entry`）。后续可通过声纹 Embedding 跨分片聚类对齐或接入整场异步长音频分离任务统一代号。
+- **JEV 切面准入打标与新来源记忆扩围**：`[jev]` 决策端口已就绪，待 P2 `media/file` 完成后统一设计各记忆切面的信噪比过滤问题集与阈值。
 
 ## 7. 记忆层：人生叙事 `LifeTimelineModel`
 

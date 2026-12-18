@@ -61,14 +61,19 @@ class ItemProcess(TaskHandler):
             return
         profile = rt.profiles.select(item)
         units = profile.units.extract(item) if profile else []
-        if not units:
-            reason = "没有匹配的清洗规则包" if profile is None else "没有可进入观察层的内容"
+        need_media = profile.units.pending_media(item) if (profile and not units) else []
+        analyzer = ctx.media_analyzer
+        can_analyze = bool(need_media and analyzer is not None
+                           and any(analyzer.enabled_for(m["media_type"]) for m in need_media))
+        if not units and not can_analyze:
+            reason = "没有匹配的清洗规则包" if profile is None else "没有可进入观察层的内容（且未启用对应多模态分析器）"
             ctx.items.set_segmenting(item, StageStatus.SKIPPED)
             step("2 选清洗规则包", f"不进入观察层：{reason}，segmenting 记为 skipped", item_id=item.item_id, scope=item.scope,
                  profile=profile.name if profile else None, reason=reason)
             return
-        step("2 选清洗规则包", f"用清洗规则包 {profile.name}，展开成 {len(units)} 个单元", item_id=item.item_id,
-             profile=profile.name, units=units)
+        step("2 选清洗规则包", f"用清洗规则包 {profile.name}，"
+             + (f"展开成 {len(units)} 个单元" if units else f"含 {len(need_media)} 个待多模态分析文件，交由 T2 解析"),
+             item_id=item.item_id, profile=profile.name, units=units, pending_media_count=len(need_media))
         thread = profile.threads.thread_of(item)
         oid = Observation.id_of(item.account_domain, item.user_id, item.owner_app_id, thread)
         if declared_speakers(str(item.kind), item.payload):

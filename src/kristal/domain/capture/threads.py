@@ -16,8 +16,8 @@ AUTO_PREFIX = "auto:"
 
 
 def default_thread_id(kind: str, subtype: str, external_id: str, payload: dict[str, Any]) -> str:
-    """conversation / document / custom / 音视频 media：一条 Item 就是一个标的物；event、图片 media：按 subtype 成线。"""
-    if kind == Kind.EVENT or (kind == Kind.MEDIA and payload.get("media_type") == "image"):
+    """conversation / document / media / custom：一条 Item 就是一个标的物；event：按 subtype 成线。"""
+    if kind == Kind.EVENT:
         return f"{AUTO_PREFIX}{subtype}"
     return external_id
 
