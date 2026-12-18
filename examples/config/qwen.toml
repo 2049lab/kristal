@@ -1,29 +1,51 @@
-# 通义千问（阿里云百炼 DashScope 的 OpenAI 兼容模式）：生成和向量都走 DashScope。
+# 通义千问（阿里云百炼 DashScope 全家桶：全部 6 大 [* 必填] 模块共用同一个 DASHSCOPE_API_KEY）
 # 用法：KRISTAL_CONFIG=examples/config/qwen.toml，并设置 DASHSCOPE_API_KEY。
-# 模型名以服务商当前提供的为准。
 llm_provider = "config"
 
+# [* 1/6 REQUIRED] 文本生成模型与阶段路由
 [models.main]
-base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-api_key_env = "DASHSCOPE_API_KEY"
-model = "qwen-plus"
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"                              # * 必填
+api_key_env = "DASHSCOPE_API_KEY"                                                           # * 必填
+model = "qwen-plus"                                                                         # * 必填
 extra_body = { enable_thinking = false }
 
 [models.writer]
 base = "main"
-model = "qwen-max"
+model = "qwen-max"                                                                          # * 必填
 
 [stages]
-default = { model = "main" }
+default = { model = "main" }                                                                # * 必填
 "life_timeline.write" = { model = "writer" }
 "life_timeline.revise" = { model = "writer" }
 "life_timeline.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
 
-[embedding]
-base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-api_key_env = "DASHSCOPE_API_KEY"
-model = "text-embedding-v3"
-dimensions = 1024
+# [* 2/6 REQUIRED] 视觉与视频多模态理解模型
+[multimodal]
+base = "main"
+model = "qwen-omni-turbo"                                                                   # * 必填
+stream = true
+extra_body = { modalities = ["text"] }
 
+# [* 3/6 REQUIRED] 语音转写与说话人分离模型
+[asr]
+protocol = "dashscope_asr"                                                                  # * 必填
+base_url = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation" # * 必填
+api_key_env = "DASHSCOPE_API_KEY"                                                           # * 必填
+model = "qwen-audio-3.1-asr-flash"                                                          # * 必填
+
+# [* 4/6 REQUIRED] 快速结构化决策模型
 [jev]
-provider = "mock"
+provider = "mock"                                                                           # * 必填
+
+# [* 5/6 REQUIRED] 文本向量化模型
+[embedding]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"                              # * 必填
+api_key_env = "DASHSCOPE_API_KEY"                                                           # * 必填
+model = "text-embedding-v3"                                                                 # * 必填
+dimensions = 1024                                                                           # * 必填
+
+# [* 6/6 REQUIRED] 语义精排模型
+[rerank]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"                              # * 必填
+api_key_env = "DASHSCOPE_API_KEY"                                                           # * 必填
+model = "gte-rerank-v2"                                                                     # * 必填

@@ -223,20 +223,60 @@ def build_decision(s: Settings):
 
 
 def build_multimodal(s: Settings):
-    """可选通用多模态理解器（[multimodal]）：未配置时返回 NoopMediaDescriber（回退 [图片] 等占位符，不报错）。"""
-    from kristal.domain.ports import NoopMediaDescriber
-    from kristal.infrastructure.llm.multimodal import build_media_describer
+    """组装视觉/视频多模态理解器与专用语音分离分析器（`llm_provider='mock'` 且无显式配置时返回 Noop）。"""
+    from kristal.domain.ports import NoopMediaAnalyzer, NoopMediaDescriber
+    from kristal.infrastructure.llm.asr import AsrConfigError, build_asr_analyzer
+    from kristal.infrastructure.llm.multimodal import CompositeMediaAnalyzer, build_multimodal_suite
     from kristal.infrastructure.llm.router import LlmConfigError
     if s.llm_provider == "mock" and not s.llm_config and not s.models_config:
-        return NoopMediaDescriber()
+        return NoopMediaDescriber(), NoopMediaAnalyzer()
     raw, source = model_config(s) if (s.llm_provider != "mock" or s.llm_config or s.models_config) else ({}, "none")
     try:
-        describer = build_media_describer(raw, env_value)
-    except LlmConfigError as e:
-        raise ConfigError(f"模型配置（{source}）的多模态理解器：{e}") from e
-    if not isinstance(describer, NoopMediaDescriber):
-        logger.info("多模态理解器已组装 source={} impl={}", source, type(describer).__name__)
-    return describer
+        describer, visual = build_multimodal_suite(raw, env_value)
+        audio = build_asr_analyzer(raw, env_value, required=bool(raw.get("asr") is not None))
+    except (LlmConfigError, AsrConfigError) as e:
+        raise ConfigError(f"模型配置（{source}）的多模态/ASR：{e}") from e
+    analyzer = CompositeMediaAnalyzer(visual=visual, audio=audio) if (
+        not isinstance(visual, NoopMediaAnalyzer) or not isinstance(audio, NoopMediaAnalyzer)
+    ) else NoopMediaAnalyzer()
+    return describer, analyzer
+
+
+def build_llm_preflight(s: Settings, stages: Iterable[str] | None = None):
+    """统一启动前模型预检（供 `kristal serve` / `kristal worker` 与 `Kristal(...)` SDK 共用）：
+    - `llm_provider == 'mock'`：返回全套进程内确定性 Mock 实现；
+    - `llm_provider in ('auto', 'config')`：强制一次性校验全部 6 大 `[* 必填]` 模块，任一缺失汇总抛 `ConfigError`。"""
+    from kristal.domain.ports import NoopMediaAnalyzer, NoopMediaDescriber
+    from kristal.infrastructure.llm.jev import MockDecisionModel
+    from kristal.infrastructure.llm.preflight import LlmBundle, LlmPreflightError, validate_and_build_llm_bundle
+    from kristal.infrastructure.llm.retrieval import MockEmbedder, MockReranker
+    if s.llm_provider == "mock":
+        return LlmBundle(
+            generator=MockGenerator(),
+            decision=MockDecisionModel(),
+            media_describer=NoopMediaDescriber(),
+            media_analyzer=NoopMediaAnalyzer(),
+            embedder=MockEmbedder(),
+            reranker=MockReranker(),
+        )
+    if s.llm_provider not in ("auto", "config"):
+        raise ConfigError(f"KRISTAL_LLM_PROVIDER 只能是 auto / config / mock：{s.llm_provider}")
+    raw, source = model_config(s)
+    try:
+        bundle = validate_and_build_llm_bundle(raw, source=source, secret=env_value, declared_stages=stages)
+    except LlmPreflightError as e:
+        raise ConfigError(str(e)) from e
+    logger.info(
+        "模型预检通过 [6/6 REQUIRED *] source={} stages={} multimodal={} asr={} jev={} embedding={} rerank={}",
+        source,
+        bundle.generator.describe() if hasattr(bundle.generator, "describe") else type(bundle.generator).__name__,
+        type(bundle.media_describer).__name__,
+        type(getattr(bundle.media_analyzer, "audio", bundle.media_analyzer)).__name__,
+        type(bundle.decision).__name__,
+        type(bundle.embedder).__name__,
+        type(bundle.reranker).__name__,
+    )
+    return bundle
 
 
 def resolve_plan(s: Settings, infra: Infra, *, has_external_queue: bool = False) -> Plan:
@@ -362,20 +402,22 @@ def _recognition(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generat
     attach_recognition(ctx, RedisIdentificationRepo(infra.redis), media, FfmpegClipper(), generator)
 
 
-def build_retrieval(plan: Plan, s: Settings, infra: Infra, generator: Generator, db=None) -> Retrieval:
+def build_retrieval(plan: Plan, s: Settings, infra: Infra, generator: Generator, db=None, *,
+                    embedder: Any = None, reranker: Any = None) -> Retrieval:
     """读取时的模型和向量索引：web 和 worker 都装（web 查、worker 写索引）。
     向量和精排的配置在模型配置的 embedding、rerank 两段；mock 模式用进程内的确定性实现。
     向量索引：内存存储用进程内的；配了 Milvus 用 Milvus；否则存在数据库里（按用户暴力检索）。"""
-    if s.llm_provider == "mock":
-        from kristal.infrastructure.llm.retrieval import MockEmbedder, MockReranker
-        embedder, reranker = MockEmbedder(), MockReranker()
-    else:
-        from kristal.infrastructure.llm.retrieval import RetrievalConfigError, build_embedder, build_reranker
-        raw, source = model_config(s)
-        try:
-            embedder, reranker = build_embedder(raw, env_value), build_reranker(raw, env_value)
-        except (ValueError, RetrievalConfigError) as e:
-            raise ConfigError(f"模型配置（{source}）的 embedding / rerank：{e}") from e
+    if embedder is None and reranker is None:
+        if s.llm_provider == "mock":
+            from kristal.infrastructure.llm.retrieval import MockEmbedder, MockReranker
+            embedder, reranker = MockEmbedder(), MockReranker()
+        else:
+            from kristal.infrastructure.llm.retrieval import RetrievalConfigError, build_embedder, build_reranker
+            raw, source = model_config(s)
+            try:
+                embedder, reranker = build_embedder(raw, env_value), build_reranker(raw, env_value)
+            except (ValueError, RetrievalConfigError) as e:
+                raise ConfigError(f"模型配置（{source}）的 embedding / rerank：{e}") from e
     if embedder is None:
         logger.warning("没有配置向量模型：带问题读取不走语义检索")
         vectors: Any = NoVectorIndex()
@@ -512,12 +554,15 @@ def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any
                                                life_events=v.life_events, social_graph=v.social_graph,
                                                user_offset=lambda d, u: v.segments.latest_offset(d, u, timeutil.now())
                                                or timeutil.DEFAULT_OFFSET)
-        # 生成器 web 和 worker 都建：worker 生产，web 读取时规划；配置有错（代码声明的阶段没配模型、密钥为空）启动即失败
-        generator = build_generator(s, declared_stages(s.recognition_enabled, s.interpretation_enabled,
-                                                       memory_type_overrides(s), extra_models(s)))
-        ctx.decision = build_decision(s)
-        ctx.media_describer = build_multimodal(s)
-        ctx.retrieval = build_retrieval(plan, s, infra, generator, db)
+        # 启动预检（web、worker 与嵌入式 Kristal SDK 同源）：一次性强校验全部 6 大 [* 必填] 模型模块，任一缺失汇总报错拒绝启动
+        llm = build_llm_preflight(s, declared_stages(s.recognition_enabled, s.interpretation_enabled,
+                                                     memory_type_overrides(s), extra_models(s)))
+        generator = llm.generator
+        ctx.decision = llm.decision
+        ctx.media_describer = llm.media_describer
+        ctx.media_analyzer = llm.media_analyzer
+        ctx.retrieval = build_retrieval(plan, s, infra, generator, db,
+                                        embedder=llm.embedder, reranker=llm.reranker)
         _recognition(plan, s, infra, ctx, generator)
         rt, queue = (None, None)
         if plan.pipeline != "off":

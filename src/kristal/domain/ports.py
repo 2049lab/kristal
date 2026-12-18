@@ -171,7 +171,7 @@ class DecisionModel(ABC):
 
 @dataclass(frozen=True)
 class MediaDescribeInput:
-    """多模态理解输入：支持原始字节或外部可读 URL，附带所在对话/文档的上下文文本。"""
+    """内嵌多模态块理解输入：支持原始字节或外部可读 URL，附带所在对话/文档的上下文文本。"""
 
     media_type: str     # "image" | "audio" | "video"
     mime_type: str
@@ -182,7 +182,7 @@ class MediaDescribeInput:
 
 
 class MediaDescriber(ABC):
-    """多模态内容理解抽象基类：结合上下文将图片/音频/视频转为客观文本说明；未启用或无法读取时返回 None。"""
+    """内嵌多模态单块描述抽象基类：结合上下文将图片/音频/视频块转为客观文本说明；未启用或无法读取时返回 None。"""
 
     @abstractmethod
     def describe(self, inp: MediaDescribeInput, *, trace: str = "-") -> str | None: ...
@@ -193,6 +193,90 @@ class NoopMediaDescriber(MediaDescriber):
 
     def describe(self, inp: MediaDescribeInput, *, trace: str = "-") -> str | None:
         return None
+
+
+DerivedBlobSaver = Callable[[bytes, str, str | None], str]
+
+
+@dataclass(frozen=True)
+class MediaClip:
+    """独立媒体文件经 MediaAnalyzer 解析产出的时间片/内容片：
+    - SimpleMultimodalAnalyzer：图片产出单块 image；音视频产出带 time_ms 的逻辑切片块（音频可选带 speaker_tag 区分未知说话人轮次）；
+    - 高级实现（如抽关键帧图文混排的视频理解器、带声纹分离的专业 ASR）可在 blocks 中组合多模态块或携带 speaker/role，下游切段零改动复用。"""
+
+    blocks: tuple[dict[str, Any], ...]
+    time_ms: tuple[int, int] | None = None
+    speaker: str | None = None
+    speaker_name: str | None = None
+    role: str | None = None
+    speaker_tag: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"blocks": [dict(b) for b in self.blocks]}
+        if self.time_ms is not None:
+            out["time_ms"] = [int(self.time_ms[0]), int(self.time_ms[1])]
+        if self.speaker is not None:
+            out["speaker"] = self.speaker
+        if self.speaker_name is not None:
+            out["speaker_name"] = self.speaker_name
+        if self.role is not None:
+            out["role"] = self.role
+        if self.speaker_tag is not None:
+            out["speaker_tag"] = self.speaker_tag
+        return out
+
+    @staticmethod
+    def from_dict(d: Mapping[str, Any]) -> "MediaClip":
+        tms = d.get("time_ms")
+        span = (int(tms[0]), int(tms[1])) if isinstance(tms, (list, tuple)) and len(tms) == 2 else None
+        blocks = tuple(dict(b) for b in (d.get("blocks") or []) if isinstance(b, Mapping))
+        return MediaClip(
+            blocks=blocks,
+            time_ms=span,
+            speaker=str(d["speaker"]) if d.get("speaker") is not None else None,
+            speaker_name=str(d["speaker_name"]) if d.get("speaker_name") is not None else None,
+            role=str(d["role"]) if d.get("role") is not None else None,
+            speaker_tag=str(d["speaker_tag"]) if d.get("speaker_tag") is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class MediaAnalyzeInput:
+    """独立媒体（media/{image,audio,video}）分析输入：支持内存字节、本地只读文件路径（供大文件流式分窗转码）或外网签名 URL。"""
+
+    media_type: str     # "image" | "audio" | "video"
+    mime_type: str
+    ref: dict[str, Any]
+    data: bytes | None = None
+    local_path: str | None = None
+    url: str | None = None
+    size_bytes: int | None = None
+    duration_ms: int | None = None
+    width: int | None = None
+    height: int | None = None
+    name: str = ""
+    context: str = ""
+    put_derived_blob: DerivedBlobSaver | None = None
+
+
+class MediaAnalyzer(ABC):
+    """独立媒体理解与切片抽象端口：将原始图片/音频/视频解析为一组自包含 MediaClip；失败或无有效内容返回 []。"""
+
+    @abstractmethod
+    def enabled_for(self, media_type: str) -> bool: ...
+
+    @abstractmethod
+    def analyze(self, inp: MediaAnalyzeInput, *, trace: str = "-") -> list[MediaClip]: ...
+
+
+class NoopMediaAnalyzer(MediaAnalyzer):
+    """默认空实现：未配置多模态能力时自动装配，无附加理解文本的裸媒体直接记为 skipped，绝不产出空壳占位段。"""
+
+    def enabled_for(self, media_type: str) -> bool:
+        return False
+
+    def analyze(self, inp: MediaAnalyzeInput, *, trace: str = "-") -> list[MediaClip]:
+        return []
 
 
 # ---------------- 检索（internals/pipeline.md §8） ----------------

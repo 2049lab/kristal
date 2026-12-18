@@ -81,7 +81,7 @@
 | `subtype` | `string` | 是 | 如 `health.heart_rate`；标准名字或 `x.<app_id>.<名字>`（[规则](concepts.md#subtype这是什么数据)） |
 | `type_version` | `string` | 否 | 按这个 subtype 注册的哪个版本（[TypeDefinition](#typedefinition) 的 `version`）写的；不传按这个类型的**默认版本**校验。默认版本只在兼容扩展时自动前移；不兼容的新版本要调用方显式声明才用，过渡期结束、平台提前通知后才切为默认 |
 | `external_id` | `string` | 是 | 调用方给这条数据的 ID，`(账号域, user_id, app, kind)` 下唯一，用于去重和更新 |
-| `thread_id` | `string` | 否 | 标的物归组，最长 128：同一写入方、同一 `thread_id` 的 Item 归入同一条 [Observation](#observation)，如一段长录音拆成的多个文件。同一 thread 内 kind 和 subtype 必须相同；写入后不能改。不传时 `conversation`、`document`、`custom`、音视频 `media` 为 `external_id`，`event` 和图片 `media` 由服务按 subtype 归成一条线（[规则](concepts.md#62-观察层item--segment--observation)） |
+| `thread_id` | `string` | 否 | 标的物归组，最长 128：同一写入方、同一 `thread_id` 的 Item 归入同一条 [Observation](#observation)，如一段长录音拆成的多个文件。同一 thread 内 kind 和 subtype 必须相同；写入后不能改。不传时 `conversation`、`document`、`media`、`custom` 为 `external_id`，`event` 由服务按 subtype 归成一条线（[规则](concepts.md#62-观察层item--segment--observation)） |
 | `source` | [Source](#source) | 否 | 数据最初产生在哪 |
 | `occurred_at` | `local_time` | 是 | 发生时间，决定它在时间线上的位置和算用户的哪一天，所有 kind 都必填。照片用拍摄时间，录音用录制开始时间（拆成多个文件时是这个文件的开始时间），会话用开始时间，文档用采集或编辑的时间 |
 | `visibility` | `enum` | 否 | 密级：`once` / `session` / `app` / `domain`，是这条数据的默认值（[规则](concepts.md#52-密级-visibility一条数据默认能传多远)）；不传由服务判定。`session` 只对 `conversation` 有效 |
@@ -248,19 +248,25 @@ Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant]
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `media_type` | `enum` | 是 | `audio` / `video` / `image` / `file`（`file` 用于未拆解正文的独立原始文件，如 PDF、表格、压缩包、二进制附件），决定校验与清洗规则 |
-| `ref` | [FileRef](#fileref) | 条件 | 单文件引用；与 `files` 二选一 |
-| `files` | `MediaFile[]` | 条件 | 多文件列表（单条最多 20 个 `【初值】`，如一组连拍图片或同一条记录的一组附件，共用同一个 `item_id`）；与 `ref` 二选一 |
-| `title` | `string` | 否 | 标题或展示文件名 |
-| `description` | `string` | 否 | 文件说明、图注或备注 |
-| `mime_type` | `string` | 否 | 如 `audio/mp4`、`video/mp4`、`application/pdf` |
+| `media_type` | `enum` | 是 | `audio` / `video` / `image` / `file`（必须与 `media/{image,audio,video,file}` 标准 `subtype` 一致；`file` 用于未拆解正文的独立原始文件，如 PDF、表格、压缩包、二进制附件），决定前置校验与清洗规则 |
+| `ref` | [FileRef](#fileref) | 条件 | 单文件引用；与 `files`（及内联 `data`）二选一 |
+| `data` | `string` | 否（仅写入输入） | 单文件免预传 `blob_id` 内联输入（Base64 或 `data:<mime>;base64,...`；Python SDK 同时支持直接传本机 `Path` / `bytes` / 文件流）；服务端落盘后原地替换为 `ref: {"blob_id": "..."}` |
+| `files` | `MediaFile[]` | 条件 | 多文件列表（单条最多 20 个 `【初值】`，如一组连拍图片、一套幻灯片或同一条记录的多段音视频，共用同一个 `item_id`）；与 `ref` / 顶层 `data` 二选一 |
+| `title` | `string` | 否 | 标题或展示名（观察层理解时作为场景背景） |
+| `description` | `string` | 否 | `media/image` 单图的画面理解/OCR 文本（已提供且非空时直接采信，跳过模型看图）；多文件列表或音视频时作为整条媒体的备注说明 |
+| `mime_type` | `string` | 否 | 如 `image/png`、`audio/mp4`、`video/mp4`、`application/pdf` |
 | `duration_ms` | `integer` | 否 | 时长，音频和视频 |
 | `width` | `integer` | 否 | 宽，图片和视频 |
 | `height` | `integer` | 否 | 高，图片和视频 |
 | `participants` | [Participant](#participant)`[]` | 否 | 参与的人，如会议录音。`transcript.segments` 的 `sender.id` 指向这里的 `id` |
-| `transcript` | [Transcript](#transcript) | 否 | 转写，可由调用方提供；`media/audio` 音频带它时直接进入观察层切段 |
+| `transcript` | [Transcript](#transcript) | 否 | `media/audio` 的语音转写（结构合法且非空时直接采信并跳过服务端 ASR；未提供时由服务端 `[asr]` 说话人分离模型自动转写并标出 `spk1`、`spk2` 等说话人代号） |
+| `script` | [VideoScript](#videoscript) | 否 | `media/video` 的分镜剧本（结构合法且非空时直接采信并跳过模型看视频；未提供时由 `[multimodal]` 模型自动生成时间段分镜） |
 
-**MediaFile**（`files` 列表里的单文件项）：包含必填的 `ref`（[FileRef](#fileref)），以及可选的 `mime_type`、`name`、`description`、`width`、`height`、`duration_ms`。
+**MediaFile**（`files` 列表里的单文件项）：包含 `ref`（[FileRef](#fileref)，或写入时的内联 `data`），以及可选的 `mime_type`、`name`、`description`（单张图片理解文本）、`transcript`（单段音频转写）、`script`（单段视频分镜剧本）、`width`、`height`、`duration_ms`。
+
+**媒体前置校验与空壳保护**：
+- 写入时强制校验 `subtype` 与 `media_type` 一致、托管文件非 0 字节、文件头/MIME 与模态族匹配，以及分模态单文件体积上限 `【初值】`（图片 `20 MiB`、音频 `200 MiB`、视频 `200 MiB`）。
+- 独立 `media/{image,audio,video}` 若未提供附加理解内容且服务端未配置多模态理解器，记 `segmenting = skipped`；若配置了理解器但因文件损坏或超限无法产出任何有效文本，记 `segmenting = failed`（发 `processing.failed` 变更），**绝不生成仅含 `[视频]` / `[音频]` / `[图片]` 占位符的空壳 `Segment`**。
 
 #### Participant
 
@@ -274,12 +280,14 @@ Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant]
 
 #### Transcript
 
+音频转写（`segments` 与 `text` 至少提供一个）。支持说话人分离代号与留空：已知本人填 `role: "user"`（成段显示 `"我"`），已知社交图谱人物填 `sender.person_id`（成段显示人物名字），带分离标签如 `sender: {"id": "spk1"}` 时成段保留 `"spk1"`、`"spk2"`，调用方未做说话人分离、完全留空 `sender` 时成段标记为 `"unknown"`。
+
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `text` | `string` | 是 | 全文 |
+| `text` | `string` | 条件 | 全文；未提供 `segments` 时必填 |
 | `language` | `string` | 否 | 语言 |
 | `source` | `string` | 否 | 转写来自哪里，如 `asr`、`feishu_minutes` |
-| `segments` | [TranscriptSegment](#transcriptsegment)`[]` | 否 | 分段，带时间和说话人 |
+| `segments` | [TranscriptSegment](#transcriptsegment)`[]` | 条件 | 分段，带时间和可选说话人；未提供 `text` 时必填且非空 |
 
 #### TranscriptSegment
 
@@ -287,10 +295,28 @@ Sender 用在对话消息的 `sender`、转写分段的 `sender`，[Participant]
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `time_ms` | `[integer, integer]` | 否 | 起止时间，毫秒，相对本文件开头。音频进入观察层时用它定位每句话的绝对时间；不给时整条 Item 当作一句 |
-| `sender` | [Sender](#sender) | 否 | 说话人。有 `participants` 时，`sender.id` 必须是其中某人的 `id`，`name` 可以省略 |
-| `role` | `enum` | 否 | `user` 用户本人 / `participant` 其他人。不填时取 `participants` 里对应的人的 `role` |
-| `text` | `string` | 是 | 这一段的文字 |
+| `time_ms` | `[integer, integer]` | 否 | 起止时间，毫秒，相对本文件开头。音频进入观察层时用它定位每句话的绝对时间；不给时整条文件当作一句 |
+| `sender` | [Sender](#sender) | 否 | 说话人（允许留空）。有 `participants` 时，`sender.id` 必须是其中某人的 `id`，`name` 可以省略 |
+| `role` | `enum` | 否 | `user` 用户本人 / `participant` 其他人（允许留空，不填时取 `participants` 里对应的人的 `role`，仍没有则默认 `participant`） |
+| `text` | `string` | 是 | 这一段的非空文字 |
+
+#### VideoScript
+
+视频分镜剧本（`segments` 与 `text` 至少提供一个），结构与 `Transcript` 对称。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 条件 | 整段视频说明；未提供 `segments` 时必填 |
+| `language` | `string` | 否 | 语言 |
+| `source` | `string` | 否 | 剧本来源，如 `client_vlm` |
+| `segments` | [VideoScriptSegment](#videoscriptsegment)`[]` | 条件 | 按时间顺序排列的分镜列表；未提供 `text` 时必填且非空 |
+
+#### VideoScriptSegment
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `time_ms` | `[integer, integer]` | 否 | 分镜起止时间 `[start_ms, end_ms]`，毫秒，相对本视频开头 |
+| `text` | `string` | 是 | 该时间段的画面场景、关键屏幕文字与语音内容说明 |
 
 ### event
 样例：[event-heart-rate.json](examples/items/event-heart-rate.json)（瞬时事件）、[event-workout.json](examples/items/event-workout.json)（持续事件）；批量上报见 [items-batch-events.json](examples/requests/items-batch-events.json)
@@ -762,6 +788,7 @@ Observation 切开的一个**自包含多模态切片**，是**和 kind、和记
 | `message_ids` | `[string, string]` | 条件 | 对话多条消息起止范围，如 `["m1", "m12"]` |
 | `time_ms` | `[integer, integer]` | 条件 | 音视频起止毫秒，如 `[120000, 135000]` |
 | `pages` | `[integer, integer]` | 条件 | 分页文件起止页码（从 1 开始），如 `[23, 24]`，单页为 `[3, 3]` |
+| `file_index` | `integer` | 条件 | 单条 `media` 含多文件 `files` 时指向第几个文件（从 0 开始） |
 
 ---
 

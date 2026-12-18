@@ -526,8 +526,8 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 
 | kind | 默认 `thread_id` |
 |---|---|
-| `conversation`、`document`、`custom`、音视频与文件 `media`（`audio` / `video` / `file`） | `external_id`：一个标的物就是一条 Item（大文件拆成多段仍属于同一个 `observation_id`） |
-| `event`、图片 `media`（`image`） | 服务按 subtype 归成一条线 |
+| `conversation`、`document`、`media`、`custom` | `external_id`：一个标的物就是一条 Item（大文件或组图拆成多段仍属于同一个 `observation_id`；跨多条 Item 归为同一连续录音或同一相册时显式传 `thread_id`） |
+| `event` | 服务按 subtype 归成一条线（`auto:<subtype>`） |
 
 - 长录音或超长会话拆成多条 Item 时，带同一个 `thread_id`，各自的 `occurred_at` 是该分片的开始时间。同一 thread 的 Item 按发生时间与单元顺序拼成一条线，**和到达顺序无关**。
 

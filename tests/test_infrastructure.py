@@ -356,10 +356,11 @@ def test_declared_stages_are_known():
     from kristal.domain.memory.types.life_timeline.prompts import DAY, MONTH, REVISE, STYLE_DAY, STYLE_YEAR
     from kristal.application.container import default_registries
     from kristal.infrastructure.llm.mock import MockGenerator
-    # 观察规则包已注册：audio / transcript / agent_session / note / doc
+    # 观察规则包已注册：audio / transcript / agent_session / note / doc / image / video
     assert _declared() == {"observation.understand.audio", "observation.understand.transcript",
                            "observation.understand.agent_session", "observation.understand.note",
-                           "observation.understand.doc", "life_timeline.style",
+                           "observation.understand.doc", "observation.understand.image",
+                           "observation.understand.video", "life_timeline.style",
                            "life_timeline.write", "life_timeline.revise", "life_timeline.plan", "life_timeline.assign",
                            "life_timeline.event", "life_timeline.story", "life_timeline.tidy",
                            "social_graph.extract", "social_graph.write", "social_graph.tidy", "social_graph.plan"}
@@ -369,9 +370,9 @@ def test_declared_stages_are_known():
 
 @pytest.mark.parametrize("name", ["openai", "deepseek", "gemini", "qwen", "ollama", "template"])
 def test_example_configs_cover_every_declared_stage(name, monkeypatch):
-    """kristal.toml.template 与 examples/config/ 的每份示例都能加载，覆盖代码声明的全部阶段，向量、jev 与记忆类型配置也合法。"""
+    """kristal.toml.template 与 examples/config/ 的每份示例均通过全部 6 大 [* 必填] 模型模块启动预检。"""
     from kristal.starter.config import Settings
-    from kristal.starter.runtime import Plan, build_decision, build_generator, build_retrieval, memory_type_overrides
+    from kristal.starter.runtime import Plan, build_llm_preflight, build_retrieval, memory_type_overrides
     from kristal.infrastructure.clients.connections import Infra
     path = ROOT / "kristal.toml.template" if name == "template" else ROOT / "examples" / "config" / f"{name}.toml"
     monkeypatch.setenv("KRISTAL_CONFIG", str(path))
@@ -381,12 +382,14 @@ def test_example_configs_cover_every_declared_stage(name, monkeypatch):
     s = Settings(_env_file=None)
     assert s.llm_provider == "config"  # 主配置文件的顶层键就是 Settings 的字段
     memory_type_overrides(s)
-    g = build_generator(s, _declared() | {"person.profile.user"})
-    assert g.stage("person.profile.user") is not None and g.stage("social_graph.write") is not None
-    d = build_decision(s)
-    assert d is not None
-    r = build_retrieval(Plan("memory", "off", "memory"), s, Infra(), g)
-    assert r.embedder is not None and r.embedder.dim > 0
+    bundle = build_llm_preflight(s, _declared() | {"person.profile.user"})
+    assert bundle.generator.stage("person.profile.user") is not None
+    assert bundle.media_analyzer.enabled_for("image") and bundle.media_analyzer.enabled_for("video")
+    assert bundle.media_analyzer.enabled_for("audio")
+    assert bundle.decision is not None and bundle.reranker is not None
+    r = build_retrieval(Plan("memory", "off", "memory"), s, Infra(), bundle.generator,
+                        embedder=bundle.embedder, reranker=bundle.reranker)
+    assert r.embedder is not None and r.embedder.dim > 0 and r.reranker is not None
 
 
 def test_jev_decision_model_protocol_and_required_config():
@@ -557,6 +560,212 @@ def test_multimodal_describer_optional_config_stage_override_and_sse_streaming()
     assert aud_part["type"] == "input_audio"
     assert aud_part["input_audio"]["format"] == "wav"
     assert aud_part["input_audio"]["data"].startswith("data:audio/wav;base64,")
+
+    # 3. SimpleMultimodalAnalyzer：时间段 JSON 解析容错（```json 包裹、MM:SS 换算、越界裁剪、短片段纯文本兜底）与三模态输出
+    from kristal.domain.ports import MediaAnalyzeInput, NoopMediaAnalyzer
+    from kristal.infrastructure.llm.multimodal import (SimpleMultimodalAnalyzer, SimpleMultimodalDescriber,
+                                                       build_multimodal_suite, parse_timed_media_response)
+
+    assert isinstance(describer, SimpleMultimodalDescriber)
+    noop_d, noop_a = build_multimodal_suite({"models": {}, "stages": {}}, {}.get)
+    assert isinstance(noop_d, NoopMediaDescriber) and isinstance(noop_a, NoopMediaAnalyzer)
+    assert noop_a.enabled_for("video") is False
+
+    parsed_json = parse_timed_media_response(
+        '```json\n{"segments": [{"time_ms": ["00:02", "00:15.5"], "speaker": "spk_1", "text": "第一句"}, '
+        '{"time_ms": [16000, 99000], "speaker": "spk_2", "text": "第二句"}]}\n```',
+        duration_ms=30000,
+        offset_ms=10000,
+    )
+    assert parsed_json == [
+        ((12000, 25500), "第一句", "spk_1"),
+        ((26000, 40000), "第二句", "spk_2"),
+    ]
+    assert parse_timed_media_response("短语音直接回纯文本", duration_ms=5000) == [((0, 5000), "短语音直接回纯文本", "")]
+    assert parse_timed_media_response('{"segments": []}', duration_ms=5000) == []
+
+    def analyze_handler(req: httpx.Request) -> httpx.Response:
+        body = _json.loads(req.content)
+        p0 = body["messages"][0]["content"][0]["type"]
+        if p0 == "input_audio":
+            content = '{"segments": [{"time_ms": [0, 12000], "speaker": "spk_1", "text": "先看主库延迟"}, {"time_ms": [12000, 24000], "speaker": "spk_2", "text": "已降到 6ms"}]}'
+        elif p0 == "video_url":
+            content = '{"segments": [{"time_ms": [0, 18000], "text": "打开监控看板查看 QPS 曲线"}, {"time_ms": [18000, 35000], "text": "切换终端执行回滚检查"}]}'
+        else:
+            content = "Grafana 监控面板：QPS 28,000，P99 7.8ms"
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}, "finish_reason": "stop"}]})
+
+    _, analyzer = build_multimodal_suite(
+        {
+            "multimodal": {
+                "base_url": "https://omni.example.com/v1",
+                "api_key_env": "MM_KEY",
+                "model": "qwen3.8-omni-flash",
+                "stream": False,
+            }
+        },
+        {"MM_KEY": "mm-secret"}.get,
+        client_factory=lambda ep: OpenAICompatClient(ep, client=httpx.Client(transport=httpx.MockTransport(analyze_handler))),
+    )
+    assert isinstance(analyzer, SimpleMultimodalAnalyzer)
+    assert analyzer.enabled_for("image") and analyzer.enabled_for("video")
+    assert analyzer.enabled_for("audio") is False, "独立音频单一职责归 [asr] 处理，SimpleMultimodalAnalyzer 不承接"
+
+    img_clips = analyzer.analyze(MediaAnalyzeInput("image", "image/png", {"blob_id": "blob_i"}, data=b"\x89PNG\r\n\x1a\nx", width=800, height=600))
+    assert len(img_clips) == 1 and img_clips[0].blocks[0]["description"] == "Grafana 监控面板：QPS 28,000，P99 7.8ms"
+
+    assert analyzer.analyze(MediaAnalyzeInput("audio", "audio/wav", {"blob_id": "blob_a"}, data=b"RIFF\x00\x00\x00\x00WAVE", duration_ms=24000)) == []
+
+    vid_clips = analyzer.analyze(MediaAnalyzeInput("video", "video/mp4", {"blob_id": "blob_v"}, data=b"\x00\x00\x00\x18ftypmp42", duration_ms=35000))
+    assert [(c.time_ms, c.blocks[0]["description"]) for c in vid_clips] == [
+        ((0, 18000), "打开监控看板查看 QPS 曲线"),
+        ((18000, 35000), "切换终端执行回滚检查"),
+    ]
+
+
+def test_dashscope_asr_diarization_word_grouping_and_strict_six_module_preflight(tmp_path):
+    """验证：
+    1) DashScopeAsrAnalyzer 词级 speaker_id -> spk1/spk2 聚合、停顿切分与 speaker_diarization_enabled 请求参数；
+    2) preflight 在服务端启动（create_app）与 Python SDK 初始化（Kristal）时严格一次性检查全部 6 大 [* 必填] 模型模块并汇总报错。"""
+    import httpx
+    import json as _json
+    from kristal import Kristal
+    from kristal.domain.ports import MediaAnalyzeInput
+    from kristal.infrastructure.llm.asr import build_asr_analyzer, parse_dashscope_asr_response
+    from kristal.starter.config import Settings
+    from kristal.starter.runtime import ConfigError
+    from kristal.starter.web.app import create_app
+
+    # 1. DashScope 原生词级说话人分离响应解析与 HTTP 契约校验
+    seen_bodies = []
+
+    def asr_mock_handler(req: httpx.Request) -> httpx.Response:
+        assert str(req.url) == "https://asr.example.com/api/v1/services/aigc/multimodal-generation/generation"
+        assert req.headers["Authorization"] == "Bearer asr-secret"
+        body = _json.loads(req.content)
+        seen_bodies.append(body)
+        return httpx.Response(200, json={
+            "output": {
+                "output": {
+                    "request_id": "req_1",
+                    "sentence": {
+                        "begin_time": 0,
+                        "end_time": 9800,
+                        "speaker_id": 1,
+                        "text": "订单网关超时了。Got it, switching now.",
+                        "words": [
+                            {"begin_time": 0, "end_time": 900, "text": "订单网关", "punctuation": "", "speaker_id": 0},
+                            {"begin_time": 900, "end_time": 2100, "text": "超时了", "punctuation": "。", "speaker_id": 0},
+                            {"begin_time": 3400, "end_time": 4200, "text": "Got", "punctuation": "", "speaker_id": 1},
+                            {"begin_time": 4200, "end_time": 5000, "text": "it", "punctuation": ",", "speaker_id": 1},
+                            {"begin_time": 5100, "end_time": 7500, "text": "switching", "punctuation": "", "speaker_id": 1},
+                            {"begin_time": 7500, "end_time": 9800, "text": "now", "punctuation": ".", "speaker_id": 1},
+                        ],
+                    },
+                }
+            }
+        })
+
+    asr_analyzer = build_asr_analyzer(
+        {
+            "asr": {
+                "protocol": "dashscope_asr",
+                "base_url": "https://asr.example.com/api/v1",
+                "api_key_env": "ASR_KEY",
+                "model": "qwen-audio-3.1-asr-flash",
+            }
+        },
+        {"ASR_KEY": "asr-secret"}.get,
+        client=httpx.Client(transport=httpx.MockTransport(asr_mock_handler)),
+        use_ffmpeg=False,
+    )
+    assert asr_analyzer.enabled_for("audio") and not asr_analyzer.enabled_for("video")
+    clips = asr_analyzer.analyze(MediaAnalyzeInput(
+        media_type="audio", mime_type="audio/wav", ref={"blob_id": "blob_aud_1"},
+        data=b"RIFF\x00\x00\x00\x00WAVE", duration_ms=9800, name="call.wav",
+    ))
+    assert seen_bodies[0]["parameters"]["speaker_diarization_enabled"] is True
+    assert seen_bodies[0]["parameters"]["sample_rate"] == "16000"
+    assert [(c.time_ms, c.speaker, c.role, c.blocks[0]["description"]) for c in clips] == [
+        ((0, 2100), "spk1", "participant", "订单网关超时了。"),
+        ((3400, 9800), "spk2", "participant", "Got it, switching now."),
+    ]
+    assert parse_dashscope_asr_response({"output": {"text": "单句无词表"}}, duration_ms=3000) == [
+        ((0, 3000), "单句无词表", "spk1")
+    ]
+
+    # 2. 服务端启动（create_app）与 Python SDK 初始化（Kristal）缺失多项 [* 必填] 模块时一次性汇总报错
+    incomplete_cfg = {
+        "models": {"m": {"provider": "mock"}},
+        "stages": {"default": {"model": "m"}},
+        # 故意漏配 multimodal、asr、jev、embedding、rerank 共 5 项
+    }
+    with pytest.raises(ConfigError) as exc_srv:
+        create_app(Settings(
+            _env_file=None, data_dir=tmp_path / "bad_srv", storage="memory", pipeline="off",
+            llm_provider="config", models_config=incomplete_cfg,
+        ))
+    err_msg = str(exc_srv.value)
+    for marker in ("[* multimodal]", "[* asr]", "[* jev]", "[* embedding]", "[* rerank]"):
+        assert marker in err_msg, err_msg
+
+    with pytest.raises(ConfigError) as exc_sdk:
+        Kristal(incomplete_cfg, data_dir=tmp_path / "bad_sdk", storage="memory", pipeline="off", llm_provider="config")
+    for marker in ("[* multimodal]", "[* asr]", "[* jev]", "[* embedding]", "[* rerank]"):
+        assert marker in str(exc_sdk.value)
+
+
+def test_simple_multimodal_analyzer_ffmpeg_window_transcode_and_offset_stitching(tmp_path, monkeypatch):
+    """当视频超过窗口阈值且本机装有 ffmpeg 时，验证零内存直读 local_path 按时间窗降采样转码、并发调模型并拼接毫秒偏移。"""
+    import httpx
+    import json as _json
+    import shutil
+    import subprocess
+    from kristal.domain.ports import MediaAnalyzeInput
+    import kristal.infrastructure.llm.multimodal as mm_mod
+    from kristal.infrastructure.llm.openai_compat import OpenAICompatClient
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        pytest.skip("ffmpeg not installed")
+
+    mp4_path = tmp_path / "screen_4s.mp4"
+    subprocess.run(
+        [ffmpeg_bin, "-nostdin", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "color=c=navy:s=640x360:d=4",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(mp4_path)],
+        check=True,
+    )
+    monkeypatch.setattr(mm_mod, "VIDEO_WINDOW_MS", 2000)
+
+    seen_prompts: list[str] = []
+
+    def win_handler(req: httpx.Request) -> httpx.Response:
+        body = _json.loads(req.content)
+        prompt_txt = body["messages"][0]["content"][1]["text"]
+        seen_prompts.append(prompt_txt)
+        part_label = "第1窗分镜" if "#part1" in prompt_txt else "第2窗分镜"
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": _json.dumps({
+                "segments": [{"time_ms": [0, 1800], "text": part_label}]
+            }, ensure_ascii=False)}, "finish_reason": "stop"}]
+        })
+
+    _, analyzer = mm_mod.build_multimodal_suite(
+        {"multimodal": {"base_url": "https://omni.example.com/v1", "api_key_env": "MM_KEY", "model": "omni"}},
+        {"MM_KEY": "k"}.get,
+        client_factory=lambda ep: OpenAICompatClient(ep, client=httpx.Client(transport=httpx.MockTransport(win_handler))),
+    )
+    clips = analyzer.analyze(MediaAnalyzeInput(
+        media_type="video", mime_type="video/mp4", ref={"blob_id": "blob_big_vid"},
+        local_path=str(mp4_path), size_bytes=mp4_path.stat().st_size, duration_ms=4000, name="screen_4s.mp4",
+    ))
+    assert len(seen_prompts) == 2
+    assert [(c.time_ms, c.blocks[0]["description"]) for c in clips] == [
+        ((0, 1800), "第1窗分镜"),
+        ((2000, 3800), "第2窗分镜"),
+    ]
 
 
 def test_config_precedence_and_model_tables(tmp_path, monkeypatch):

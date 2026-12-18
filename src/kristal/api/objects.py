@@ -71,8 +71,11 @@ class ItemOut(Out):
 
 class Locator(Out):
     message_id: str | None = None
+    message_ids: list[str] | None = None
     time_ms: list[int] | None = None
     page: int | None = None
+    pages: list[int] | None = None
+    file_index: int | None = None
     chars: list[int] | None = None
     field: str | None = None
 

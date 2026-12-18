@@ -14,16 +14,25 @@
 
 两层：`OpenAICompatClient` 只认地址、密钥、认证方式、请求体（重试、超时、429、日志都在这里）；模型特有的参数（模型名、温度、思考开关……）写在配置里，由 `ModelRouter` 拼进请求体。新增一个模型只是多一条配置，只有接口和 OpenAI 协议不兼容时才写新的客户端。
 
-## 2. 配置
+## 2. 配置与启动强校验（6 大 `[* 必填]` 模型模块）
 
-模型配置写在 `kristal.toml` 的 `[models.*]`、`[stages]`、`[embedding]`、`[rerank]` 几段里（当前目录或 `KRISTAL_CONFIG` 指向的文件；库调用时也可以直接传）。`KRISTAL_LLM_PROVIDER`：`auto`（默认，有模型配置就用，没有启动报错）/ `config` / `mock`（确定性输出，单测用）。只设了 `OPENAI_API_KEY` 时用 OpenAI 的默认配置（`KRISTAL_OPENAI_MODEL`，默认 `gpt-4o-mini`）。密钥在文件里只写环境变量名（`api_key_env`），值从进程环境或 `.env` 读，不进文件。
+当 `KRISTAL_LLM_PROVIDER` 为 `config` / `auto`（非离线单测 `mock`）时，**HTTP 服务端启动（`kristal serve` / `kristal worker`）与嵌入式 Python 库初始化（`Kristal(...)`）共用 `infrastructure/llm/preflight.py` 执行一次性全量预检**，强制要求以下 **6 大模块** 全部显式配置且环境变量密钥非空（任一缺失或无效即一次性输出完整汇总缺失清单并拒绝启动；配置模板 `kristal.toml.template` 中以未注释行 + `# * 必填` 明确标识）：
+
+1. **`[models.*]` + `[stages]`**：文本生成模型连接池与各阶段路由（`stages.default` 必填）；
+2. **`[multimodal]`**：视觉与视频多模态理解模型（专门负责 `image` 与 `video`，`infrastructure/llm/multimodal.py`）；
+3. **`[asr]`**：语音转写与说话人分离模型（专门负责 `media/audio` 裸音频产出 `spk1`、`spk2` 时间段转写，**不降级到 MLLM**，`infrastructure/llm/asr.py`）；
+4. **`[jev]`**：快速结构化决策模型（`infrastructure/llm/jev.py`）；
+5. **`[embedding]`**：文本向量化模型（`infrastructure/llm/retrieval.py`）；
+6. **`[rerank]`**：语义精排模型（`infrastructure/llm/retrieval.py`）。
+
+密钥在文件里一律只写环境变量名（`api_key_env`），真实值从进程环境或 `.env` 读取，绝不入库。
 
 ### 2.1 阶段由代码声明
 
 | 谁声明 | 怎么声明 | 现有的阶段 |
 |---|---|---|
 | 每种记忆类型 | `MemoryModel.stages`（类属性），自己定义有哪些步骤，约定以记忆类型开头 | 人生叙事：`life_timeline.style`（立意）、`life_timeline.write`（落笔，日和月、年上卷共用）、`life_timeline.revise`（修正）、`life_timeline.plan`（读取时的检索规划，web 进程调用）、`life_timeline.assign`（归事件）、`life_timeline.event`（事件梗概）、`life_timeline.story`（事件叙事）、`life_timeline.tidy`（整理）；<br>社交图谱记忆：`social_graph.extract`（线索提取与角色消歧）、`social_graph.write`（角色社交记忆卡）、`social_graph.tidy`（跨角色合并整理）、`social_graph.plan`（读取时的检索规划） |
-| 每个清洗规则包 | 规则包里调模型的策略带 `stages`；理解是 `LlmUnderstander(generator, "observation.understand.<规则包>")` | `observation.understand.audio`、`observation.understand.transcript`、`observation.understand.chat`、`observation.understand.agent_session` |
+| 每个清洗规则包 | 规则包里调模型的策略带 `stages`；理解是 `LlmUnderstander(generator, "observation.understand.<规则包>")` | `observation.understand.audio`、`observation.understand.transcript`、`observation.understand.agent_session`、`observation.understand.note`、`observation.understand.doc`、`observation.understand.image`、`observation.understand.video` |
 | 人物 | `domain/graph/identify_prompts.STAGES`、`profile_prompts.STAGES` | `person.identify`（比对和复核共用）、`person.describe`（外貌、声音）、`person.profile.user`（本人的深度心理画像）；`domain/graph/interpretation/registry.STAGES`：`person.interpret.growth`、`.parallel`、`.letter`（画像的第二层）|
 
 加一种记忆类型：在 `stages` 里声明它的步骤，在模型配置的 `stages` 里给每个步骤配模型。
@@ -94,9 +103,18 @@ concurrency = 32
   - **`score`（分档连续打分，0 至 N-1）**：请求 `{ "type": "score", "instructions": "...", "criteria": ["<0档说明>", ..., "<N-1档说明>"] }` → 返回 `{ "type": "score", "score": 2.98, "confidence": 0.98, "legend": { "0": "...", ... }, "probabilities": { ... } }`。
 - **可观测与容错**：与 `OpenAICompatClient` 一致记录脱敏后的耗时、状态码及 Langfuse generation 埋点，超时/5xx 退避重试，429 抛 `RateLimited` 交由任务队列延迟重投。
 
-### 2.6 可选通用多模态理解模型（`multimodal` 段）
+### 2.6 视觉与视频多模态理解模型（`multimodal` 段，`* 必填`）
 
-代码：`domain/ports.py`（`MediaDescribeInput`、`MediaDescriber`、`NoopMediaDescriber`）、`infrastructure/llm/multimodal.py`（`LlmMediaDescriber`、`MockMediaDescriber`）。作为全局可选项为各批次多模态块（对话内嵌图/音/视、文档配图、PDF 抠图、独立媒体）结合上下文生成 `description`：
+代码：`domain/ports.py`（`MediaDescribeInput`、`MediaDescriber`、`MediaClip`、`MediaAnalyzeInput`、`MediaAnalyzer`）、`infrastructure/llm/multimodal.py`（`SimpleMultimodalDescriber`、`SimpleMultimodalAnalyzer`、`CompositeMediaAnalyzer`）。专门承接**图片与视频**理解（单一职责，音频独立交由 §2.7 `[asr]` 处理）：
+- **`SimpleMultimodalDescriber`**：为对话、文档内嵌的图片/视频块结合上下文补齐 `description`（单块异常记 `WARNING` 退化占位符，不中断正文成段）；
+- **`SimpleMultimodalAnalyzer`**：将独立 `media/image` 与 `media/video` 解析为 `MediaClip[]`（图片输出紧凑视觉/OCR 文本；视频输出 `[start_ms, end_ms]` + 分镜内容 JSON；大视频在具备 `ffmpeg` 时从本地路径流式分窗降采样并发理解，原高清文件零损保留）。
+
+### 2.7 语音转写与说话人分离模型（`asr` 段，`* 必填`）
+
+代码：`infrastructure/llm/asr.py`（`DashScopeAsrAnalyzer`、`MockAsrAnalyzer`、`build_asr_analyzer`）。专门承接 **`media/audio` 裸音频转写与声纹级说话人分离**（不回退 MLLM）：
+- 支持 `protocol = "dashscope_asr"`（百炼 `multimodal-generation/generation` 协议，如 `qwen-audio-3.1-asr-flash`）；
+- 本机具备 `ffmpeg` 时自动将任意输入音频流式规整为 `16kHz 单声道 wav`（超 4.5 分钟自动分窗并发请求），默认传入 `speaker_diarization_enabled = true`；
+- 解析词级时间戳与 `speaker_id`，按说话人切换点与自然停顿聚合为带精确 `[start_ms, end_ms]` 和 **`spk1`、`spk2`...** 代号的 `MediaClip[]`。
 
 - **一处配置、全局复用 + 支持阶段精细覆盖**：
   - 未配置 `[multimodal]` 且未单配 `observation.describe.*` 阶段时，自动装配 `NoopMediaDescriber`（返回 `None`，观察层渲染 `Segment.text` 时自动回退为 `[图片]` / `[音频]` / `[视频]` 占位符，启动不报错）；

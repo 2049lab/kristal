@@ -1,44 +1,51 @@
-# OpenAI：一个模型跑所有阶段，向量用 text-embedding-3-small，不精排。
-# 用法：KRISTAL_CONFIG=examples/config/openai.toml，并设置 OPENAI_API_KEY。
-# 模型名以服务商当前提供的为准。
+# OpenAI + DashScope ASR + Jina Rerank 示例配置（包含全部 6 大 [* 必填] 模型模块）
+# 用法：KRISTAL_CONFIG=examples/config/openai.toml，并设置 OPENAI_API_KEY、DASHSCOPE_API_KEY、JINA_API_KEY。
 llm_provider = "config"
 
+# [* 1/6 REQUIRED] 文本生成模型与阶段路由
 [models.main]
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-model = "gpt-4o-mini"
+base_url = "https://api.openai.com/v1"                                                      # * 必填
+api_key_env = "OPENAI_API_KEY"                                                              # * 必填
+model = "gpt-4o-mini"                                                                       # * 必填
 
-# 写给人读的阶段（叙事、画像）可以单独换强一些的模型
 [models.writer]
 base = "main"
-model = "gpt-4o"
+model = "gpt-4o"                                                                            # * 必填
 
 [stages]
-default = { model = "main" }
+default = { model = "main" }                                                                # * 必填
 "life_timeline.write" = { model = "writer" }
 "life_timeline.revise" = { model = "writer" }
 "social_graph.write" = { model = "writer" }
 "person.profile.user" = { model = "writer" }
-# 读取时的规划要快速失败：超时短、不重试
 "life_timeline.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
 "social_graph.plan" = { model = "main", timeout_seconds = 6, max_retries = 0 }
 
-[embedding]
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-model = "text-embedding-3-small"
-dimensions = 1536
+# [* 2/6 REQUIRED] 视觉与视频多模态理解模型
+[multimodal]
+base = "main"
+model = "gpt-4o-mini"                                                                       # * 必填
 
-# 快速结构化决策模型（接入支持 questions 响应格式的网关时改为 base_url + api_key_env + model = "jev"）
+# [* 3/6 REQUIRED] 语音转写与说话人分离模型
+[asr]
+protocol = "dashscope_asr"                                                                  # * 必填
+base_url = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation" # * 必填
+api_key_env = "DASHSCOPE_API_KEY"                                                           # * 必填
+model = "qwen-audio-3.1-asr-flash"                                                          # * 必填
+
+# [* 4/6 REQUIRED] 快速结构化决策模型（未部署独立服务时可暂设 provider = "mock"）
 [jev]
-provider = "mock"
+provider = "mock"                                                                           # * 必填
 
-# 记忆类型的路由（docs/concepts.md §6.3）：不写时内置的 life_timeline 与 social_graph 默认均启用。
-# 完整的全量基建 + 全阶段配置模板见仓库根目录 kristal.toml.template。
-# [memory_types.life_timeline]
-# enabled = true
-# sources = ["conversation/transcript.ambient", "media/audio"]
-#
-# [memory_types.social_graph]
-# enabled = true
-# sources = ["conversation/*", "media/audio"]
+# [* 5/6 REQUIRED] 文本向量化模型
+[embedding]
+base_url = "https://api.openai.com/v1"                                                      # * 必填
+api_key_env = "OPENAI_API_KEY"                                                              # * 必填
+model = "text-embedding-3-small"                                                            # * 必填
+dimensions = 1536                                                                           # * 必填
+
+# [* 6/6 REQUIRED] 语义精排模型
+[rerank]
+base_url = "https://api.jina.ai/v1"                                                         # * 必填
+api_key_env = "JINA_API_KEY"                                                                # * 必填
+model = "jina-reranker-v2-base-multilingual"                                                # * 必填

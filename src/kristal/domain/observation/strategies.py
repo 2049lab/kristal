@@ -9,10 +9,11 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 from ..graph.directory import PersonCard
 from ..models import ItemRecord
+from ..ports import MediaClip
 from .model import ObservationState, RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, Understanding, \
     Unit
 
@@ -25,10 +26,19 @@ class ThreadResolver(ABC):
 
 
 class UnitExtractor(ABC):
-    """Item → 时间轴上的最小单元。返回空表示这条原文没有能进入观察层的内容（如没有转写的音频）。"""
+    """Item → 时间轴上的最小单元。返回空表示这条原文没有能进入观察层的内容（如没有转写且未配理解器的裸媒体）。"""
 
     @abstractmethod
     def extract(self, item: ItemRecord) -> list[Unit]: ...
+
+    def pending_media(self, item: ItemRecord) -> list[dict[str, Any]]:
+        """返回该原文中尚未附带调用方理解内容、需交由 MediaAnalyzer 解析的媒体文件描述符；默认为空。"""
+        return []
+
+    def extract_with_media(self, item: ItemRecord,
+                           analyzed: Mapping[int, Sequence[MediaClip]] | None = None) -> list[Unit]:
+        """结合 MediaAnalyzer 解析出的分片展开 Unit；未重写时退回纯规则 extract(item)。"""
+        return self.extract(item)
 
 
 class SegmentationPolicy(ABC):

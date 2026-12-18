@@ -47,45 +47,64 @@ def _file_chunks(path: Path) -> Iterator[bytes]:
             yield part
 
 
-def _prepare_sdk_media_blocks(items: list[dict[str, Any]],
-                              upload_fn: Any) -> list[dict[str, Any]]:
-    """SDK 客户端侧预处理（Kristal 与 KristalClient 共用）：允许在内容块 `data` 中直接传本机 `Path` 或 `bytes`，
-    先在客户端本机流式调 `put_blob` 换取 `blob_id`，再走统一的写入请求。"""
+def _is_sdk_binary(val: Any) -> bool:
+    return isinstance(val, (Path, bytes, bytearray, memoryview)) or hasattr(val, "read")
+
+
+def _infer_entry_meta(data: Any, media_kind: str, explicit_mime: str | None,
+                      explicit_name: str | None) -> tuple[str, str | None]:
     import mimetypes
     from kristal.application.capture.inline_media import sniff_mime
+    if isinstance(data, Path):
+        p = data.expanduser()
+        guessed = explicit_mime or mimetypes.guess_type(p.name)[0]
+        if not guessed and p.is_file():
+            with open(p, "rb") as fh:
+                head = fh.read(32)
+            guessed = sniff_mime(head, media_kind)
+        return guessed or sniff_mime(b"", media_kind), explicit_name or p.name
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        raw = bytes(data)
+        return sniff_mime(raw[:32], media_kind, explicit_mime), explicit_name
+    stream_name = explicit_name or (Path(str(getattr(data, "name"))).name if isinstance(getattr(data, "name", None), str) else None)
+    guessed = explicit_mime or (mimetypes.guess_type(stream_name)[0] if stream_name else None)
+    return guessed or sniff_mime(b"", media_kind), stream_name
+
+
+def _prepare_sdk_media_blocks(items: list[dict[str, Any]], upload_fn: Any,
+                              upload_batch_fn: Any = None) -> list[dict[str, Any]]:
+    """SDK 客户端侧预处理（Kristal 与 KristalClient 共用）：允许在对话块、文档块或 media 原文的 `data` 中
+    直接传本机 `Path`、`bytes` 或 `BinaryIO` 流，在客户端本地按 1 MiB 流式哈希并批量上传换取 `blob_id`，零大文件 Base64 膨胀。"""
+    from kristal.application.capture.blobs import MAX_BATCH_BLOBS
+
+    pending_uploads: list[dict[str, Any]] = []
+
+    def queue_upload(target: dict[str, Any], media_kind: str) -> dict[str, Any]:
+        data = target.get("data")
+        if not _is_sdk_binary(data):
+            return target
+        out = dict(target)
+        out.pop("data", None)
+        mime, name = _infer_entry_meta(data, media_kind, out.get("mime_type"), out.get("name"))
+        slot_idx = len(pending_uploads)
+        pending_uploads.append({"data": data, "mime_type": mime, **({"name": name} if name else {})})
+        out["_sdk_upload_slot"] = slot_idx
+        out.setdefault("mime_type", mime)
+        if name and media_kind != "__media_root__":
+            out.setdefault("name", name)
+        return out
 
     def convert_block(b: Any) -> Any:
         if not isinstance(b, Mapping) or b.get("type") not in ("image", "audio", "video", "file"):
             return b
-        data = b.get("data")
-        if not isinstance(data, (Path, bytes, bytearray, memoryview)):
-            return b
-        out = dict(b)
-        out.pop("data", None)
-        explicit_mime = out.get("mime_type")
-        if isinstance(data, Path):
-            guessed = explicit_mime or mimetypes.guess_type(data.name)[0]
-            if not guessed:
-                with open(data, "rb") as fh:
-                    head = fh.read(32)
-                guessed = sniff_mime(head, str(out["type"]))
-            name = out.get("name") or data.name
-            uploaded = upload_fn(data, mime_type=guessed, name=name)
-            out["ref"] = {"blob_id": uploaded["blob_id"]}
-            out.setdefault("mime_type", guessed)
-            out.setdefault("name", name)
-            return out
-        raw = bytes(data)
-        mime = sniff_mime(raw, str(out["type"]), explicit_mime)
-        uploaded = upload_fn(raw, mime_type=mime, name=out.get("name"))
-        out["ref"] = {"blob_id": uploaded["blob_id"]}
-        out.setdefault("mime_type", mime)
-        return out
+        return queue_upload(dict(b), str(b["type"])) if _is_sdk_binary(b.get("data")) else b
 
-    def convert_item(it: dict[str, Any]) -> dict[str, Any]:
+    staged_items: list[dict[str, Any]] = []
+    for it in items:
         payload = it.get("payload")
         if not isinstance(payload, Mapping):
-            return it
+            staged_items.append(it)
+            continue
         kind = str(it.get("kind") or "")
         if kind == "conversation" and isinstance(payload.get("messages"), list):
             new_msgs = []
@@ -97,8 +116,8 @@ def _prepare_sdk_media_blocks(items: list[dict[str, Any]],
                         changed = True
                         m = {**m, "content": nc}
                 new_msgs.append(m)
-            return {**it, "payload": {**payload, "messages": new_msgs}} if changed else it
-        if kind == "document":
+            staged_items.append({**it, "payload": {**payload, "messages": new_msgs}} if changed else it)
+        elif kind == "document":
             new_p = dict(payload)
             changed = False
             for field in ("content", "attachments"):
@@ -107,10 +126,83 @@ def _prepare_sdk_media_blocks(items: list[dict[str, Any]],
                     if nc != new_p[field]:
                         changed = True
                         new_p[field] = nc
-            return {**it, "payload": new_p} if changed else it
-        return it
+            staged_items.append({**it, "payload": new_p} if changed else it)
+        elif kind == "media":
+            mtype = str(payload.get("media_type") or it.get("subtype") or "file")
+            new_p = dict(payload)
+            changed = False
+            if _is_sdk_binary(new_p.get("data")):
+                _, inferred_name = _infer_entry_meta(new_p["data"], mtype, new_p.get("mime_type"), new_p.get("title"))
+                new_p = queue_upload(new_p, "__media_root__")
+                # 修正 __media_root__ 的真实媒体类型用于 MIME 推断
+                pending_uploads[new_p["_sdk_upload_slot"]]["mime_type"] = _infer_entry_meta(
+                    pending_uploads[new_p["_sdk_upload_slot"]]["data"], mtype, payload.get("mime_type"), inferred_name
+                )[0]
+                new_p["mime_type"] = pending_uploads[new_p["_sdk_upload_slot"]]["mime_type"]
+                if inferred_name and not new_p.get("title"):
+                    new_p["title"] = inferred_name
+                changed = True
+            if isinstance(new_p.get("files"), list):
+                nf = []
+                for f in new_p["files"]:
+                    if isinstance(f, Mapping) and _is_sdk_binary(f.get("data")):
+                        nf.append(queue_upload(dict(f), mtype))
+                        changed = True
+                    else:
+                        nf.append(f)
+                new_p["files"] = nf
+            staged_items.append({**it, "payload": new_p} if changed else it)
+        else:
+            staged_items.append(it)
 
-    return [convert_item(it) for it in items]
+    if not pending_uploads:
+        return staged_items
+
+    uploaded_results: list[dict[str, Any]] = []
+    if upload_batch_fn is not None and len(pending_uploads) > 1:
+        for start in range(0, len(pending_uploads), MAX_BATCH_BLOBS):
+            chunk = pending_uploads[start:start + MAX_BATCH_BLOBS]
+            uploaded_results.extend(upload_batch_fn(chunk))
+    else:
+        for entry in pending_uploads:
+            uploaded_results.append(upload_fn(entry["data"], mime_type=entry["mime_type"], name=entry.get("name")))
+
+    def fill_slot(d: Any) -> Any:
+        if not isinstance(d, Mapping):
+            return d
+        if "_sdk_upload_slot" in d:
+            out = dict(d)
+            slot = out.pop("_sdk_upload_slot")
+            out["ref"] = {"blob_id": uploaded_results[slot]["blob_id"]}
+            return out
+        return d
+
+    final_items: list[dict[str, Any]] = []
+    for it in staged_items:
+        p = it.get("payload")
+        if not isinstance(p, Mapping):
+            final_items.append(it)
+            continue
+        k = str(it.get("kind") or "")
+        if k == "conversation" and isinstance(p.get("messages"), list):
+            msgs = [{**m, "content": [fill_slot(b) for b in m["content"]]}
+                    if isinstance(m, Mapping) and isinstance(m.get("content"), list) else m
+                    for m in p["messages"]]
+            final_items.append({**it, "payload": {**p, "messages": msgs}})
+        elif k == "document":
+            np = dict(p)
+            for field in ("content", "attachments"):
+                if isinstance(np.get(field), list):
+                    np[field] = [fill_slot(b) for b in np[field]]
+            final_items.append({**it, "payload": np})
+        elif k == "media":
+            np = dict(fill_slot(p))
+            if isinstance(np.get("files"), list):
+                np["files"] = [fill_slot(f) for f in np["files"]]
+            final_items.append({**it, "payload": np})
+        else:
+            final_items.append(it)
+    return final_items
 
 # 库形态默认不加载演示 mock 数据；生产流水线的静默期（默认 10 分钟）与记忆级防抖（默认 30 分钟）与服务端完全一致
 LIBRARY_DEFAULTS = dict(mock_data_dir=None)
@@ -155,7 +247,7 @@ class Kristal:
         from .log_setup import setup_library_logging
         from .runtime import build_runtime
         values = {**(dict(config) if isinstance(config, Mapping) else {}), **settings}
-        _model_sections = ("models", "stages", "embedding", "rerank", "jev", "multimodal")
+        _model_sections = ("models", "stages", "multimodal", "asr", "jev", "embedding", "rerank")
         if isinstance(config, Mapping) and any(k in config for k in _model_sections):
             values["models_config"] = {k: config[k] for k in _model_sections if k in config}
             for k in _model_sections:
@@ -204,18 +296,24 @@ class Kristal:
 
     def add(self, messages: Iterable[Mapping[str, Any]] | None = None, *, user_id: str,
             content: str | Sequence[Mapping[str, Any]] | None = None,
+            media: Any | None = None,
             items: Iterable[Mapping[str, Any]] | None = None, defaults: Mapping[str, Any] | None = None,
             external_id: str | None = None, thread_id: str | None = None, subtype: str | None = None,
-            visibility: str | None = None, title: str | None = None, author: str | None = None,
+            visibility: str | None = None, title: str | None = None, description: str | None = None,
+            transcript: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | None = None,
+            script: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | None = None,
+            participants: Sequence[Mapping[str, Any]] | None = None, duration_ms: int | None = None,
+            mime_type: str | None = None, author: str | None = None,
             url: str | None = None, attachments: Sequence[Mapping[str, Any]] | None = None,
             occurred_at: str | None = None, context_info: Mapping[str, Any] | None = None,
             source: Mapping[str, Any] | None = None, metadata: Mapping[str, Any] | None = None,
             _app: str | None = None) -> list[dict[str, Any]]:
-        """写入一段对话（messages）、一篇笔记/文档（content）或协议格式的原文（items，见 docs/data-model.md Item），返回每条的写入结果。
+        """写入一段对话（messages）、一篇笔记/文档（content）、单/多文件媒体（media）或协议原文列表（items），返回每条写入结果。
 
         - messages：对话消息列表，默认 subtype="transcript.ambient"，助手会话传 subtype="agent.session"；
         - content：笔记或文档正文（Markdown 字符串或 ContentBlock 列表，默认 subtype="note"，结构化文档传 subtype="doc"）；
-        - 内容块中可直接传本机 Path / bytes / Base64，自动秒传去重落入 Blob。"""
+        - media：单个媒体（Path / bytes / 二进制流 / blob_id）或同类型多文件列表（最多 20 个），支持附带 description / transcript / script；
+        - 本地 Path / bytes / 二进制流均按 1 MiB 流式分块与 SHA256 秒传去重落入 Blob，零 Base64 内存膨胀。"""
         from kristal.api.capture.items import ItemsBatchRequest
         batch = [dict(x) for x in items or []]
         if messages is not None:
@@ -226,17 +324,139 @@ class Kristal:
             batch.append(self._document(content, external_id, thread_id, subtype or "note", visibility,
                                         title=title, author=author, url=url, attachments=attachments,
                                         occurred_at=occurred_at, source=source, metadata=metadata))
+        if media is not None:
+            batch.append(self._media(
+                media, external_id, thread_id, subtype, visibility,
+                title=title, description=description, transcript=transcript, script=script,
+                participants=participants, duration_ms=duration_ms, mime_type=mime_type,
+                occurred_at=occurred_at, source=source, metadata=metadata,
+            ))
         if not batch:
-            raise ValueError("messages、content 和 items 至少给一个")
+            raise ValueError("messages、content、media 和 items 至少给一个")
         batch = _prepare_sdk_media_blocks(
             batch,
             lambda d, *, mime_type, name=None: self.put_blob(d, user_id=user_id, mime_type=mime_type, name=name, _app=_app),
+            lambda files: self.put_blobs(files, user_id=user_id, _app=_app),
         )
         req_kw: dict[str, Any] = {"items": batch}
         if defaults is not None:
             req_kw["defaults"] = dict(defaults)
         out = self.services.items.write_batch(self._caller(user_id, _app), _req(ItemsBatchRequest, **req_kw))
         return out["results"]
+
+    @staticmethod
+    def _norm_timed_doc(val: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | None) -> dict[str, Any] | None:
+        if val is None:
+            return None
+        if isinstance(val, str):
+            return {"text": val}
+        if isinstance(val, Mapping):
+            return dict(val)
+        return {"segments": [dict(s) for s in val]}
+
+    @staticmethod
+    def _coerce_media_entry(entry: Any) -> dict[str, Any]:
+        if _is_sdk_binary(entry):
+            return {"data": entry}
+        if isinstance(entry, str):
+            s = entry.strip()
+            if s.startswith("blob_"):
+                return {"ref": {"blob_id": s}}
+            if s.startswith(("http://", "https://")):
+                return {"ref": {"url": s}}
+            if s.startswith("data:"):
+                return {"data": s}
+            p = Path(s).expanduser()
+            if p.exists() or s.startswith(("/", "./", "../", "~/")):
+                return {"data": p}
+            return {"data": s}
+        if isinstance(entry, Mapping):
+            d = dict(entry)
+            if "blob_id" in d and "ref" not in d:
+                d["ref"] = {"blob_id": d.pop("blob_id")}
+            elif "url" in d and "ref" not in d and "data" not in d:
+                d["ref"] = {"url": d.pop("url")}
+            if isinstance(d.get("data"), str):
+                ds = d["data"].strip()
+                p = Path(ds).expanduser()
+                if not ds.startswith("data:") and (p.exists() or ds.startswith(("/", "./", "../", "~/"))):
+                    d["data"] = p
+            if "transcript" in d and d["transcript"] is not None:
+                d["transcript"] = Kristal._norm_timed_doc(d["transcript"])
+            if "script" in d and d["script"] is not None:
+                d["script"] = Kristal._norm_timed_doc(d["script"])
+            return d
+        raise TypeError("media 项必须是 Path、bytes、二进制可读流、blob_id 字符串或字典")
+
+    @staticmethod
+    def _infer_media_subtype(first_entry: Mapping[str, Any], explicit_subtype: str | None,
+                             explicit_mime: str | None) -> str:
+        if explicit_subtype:
+            return explicit_subtype
+        mime = str(explicit_mime or first_entry.get("mime_type") or "").lower()
+        if not mime and isinstance(first_entry.get("data"), Path):
+            import mimetypes
+            mime = (mimetypes.guess_type(first_entry["data"].name)[0] or "").lower()
+        if mime.startswith("image/"):
+            return "image"
+        if mime.startswith("audio/"):
+            return "audio"
+        if mime.startswith("video/"):
+            return "video"
+        return "file"
+
+    @staticmethod
+    def _media(media: Any, external_id: str | None, thread_id: str | None,
+               subtype: str | None, visibility: str | None, *, title: str | None = None,
+               description: str | None = None,
+               transcript: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | None = None,
+               script: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | None = None,
+               participants: Sequence[Mapping[str, Any]] | None = None,
+               duration_ms: int | None = None, mime_type: str | None = None,
+               occurred_at: str | None = None, source: Mapping[str, Any] | None = None,
+               metadata: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        is_multi = isinstance(media, (list, tuple))
+        if is_multi:
+            if not media:
+                raise ValueError("media 列表不能为空")
+            entries = [Kristal._coerce_media_entry(x) for x in media]
+            resolved_sub = Kristal._infer_media_subtype(entries[0], subtype, mime_type)
+            payload: dict[str, Any] = {"media_type": resolved_sub, "files": entries}
+        else:
+            single = Kristal._coerce_media_entry(media)
+            resolved_sub = Kristal._infer_media_subtype(single, subtype, mime_type)
+            payload = {"media_type": resolved_sub, **single}
+
+        if mime_type is not None:
+            payload["mime_type"] = mime_type
+        if title is not None:
+            payload["title"] = title
+        if description is not None:
+            payload["description"] = description
+        if duration_ms is not None:
+            payload["duration_ms"] = duration_ms
+        if participants is not None:
+            payload["participants"] = [dict(p) for p in participants]
+        if transcript is not None:
+            payload["transcript"] = Kristal._norm_timed_doc(transcript)
+        if script is not None:
+            payload["script"] = Kristal._norm_timed_doc(script)
+
+        item: dict[str, Any] = {
+            "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": resolved_sub,
+            "external_id": external_id or f"med-{uuid.uuid4().hex[:12]}",
+            "occurred_at": occurred_at or _now_local(),
+            "payload": payload,
+        }
+        if thread_id:
+            item["thread_id"] = thread_id
+        if visibility:
+            item["visibility"] = visibility
+        if source is not None:
+            item["source"] = dict(source)
+        if metadata is not None:
+            item["metadata"] = dict(metadata)
+        return item
 
     @staticmethod
     def _document(content: str | Sequence[Mapping[str, Any]], external_id: str | None, thread_id: str | None,

@@ -112,8 +112,12 @@ def declared_speakers(kind: str, payload: dict) -> dict[str, object]:
                 note(m.get("sender") or {}, m.get("role", ""))
     elif kind == "media":
         parts = {p.get("id"): p for p in payload.get("participants", []) or [] if isinstance(p, dict)}
-        for seg in (payload.get("transcript") or {}).get("segments", []) or []:
-            s = seg.get("sender") or {}
-            info = {**parts.get(s.get("id"), {}), **s}
-            note(info, seg.get("role") or parts.get(s.get("id"), {}).get("role") or "participant")
+        all_transcripts = [payload.get("transcript")] + [
+            f.get("transcript") for f in (payload.get("files") or []) if isinstance(f, dict)
+        ]
+        for tr in all_transcripts:
+            for seg in (tr or {}).get("segments", []) or []:
+                s = seg.get("sender") or {}
+                info = {**parts.get(s.get("id"), {}), **s}
+                note(info, seg.get("role") or parts.get(s.get("id"), {}).get("role") or "participant")
     return out

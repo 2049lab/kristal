@@ -605,6 +605,7 @@ def test_exact_roundtrip_fidelity_for_items_and_segments_with_multimodal(tmp_pat
             "type": "audio",
             "ref": {"blob_id": b_aud["blob_id"]},
             "mime_type": "audio/mp4",
+            "duration_ms": 15000,
             "time_ms": [1000, 6000],
             "description": "确认上线窗口。",
         }
@@ -856,14 +857,14 @@ def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_er
         assert all(r["status"] == "rejected" and r["error"]["code"] == 42201 for r in def_res)
 
         # 8. Segment 层查询未配置切段规则的 kind/subtype 或未切段原文的 thread_id → 42203 segmenting_not_supported
+        assert k.segments("u_uni", subtypes=["video"])["segments"] == []
         for bad_kw, expected_unsup in (
             ({"kinds": ["event"]}, ["event/*"]),
             ({"kinds": ["custom"]}, ["custom/*"]),
-            ({"subtypes": ["video"]}, ["video"]),
             ({"subtypes": ["file"]}, ["file"]),
             ({"subtypes": ["support.ticket"]}, ["support.ticket"]),
-            ({"kinds": ["media"], "subtypes": ["audio", "video"]}, ["media/video"]),
-            ({"thread_ids": ["vid-walkthrough"]}, ["media/video"]),
+            ({"kinds": ["media"], "subtypes": ["audio", "file"]}, ["media/file"]),
+            ({"thread_ids": ["raw-spec-pdf"]}, ["media/file"]),
         ):
             with pytest.raises(KristalError) as exc_seg:
                 k.segments("u_uni", **bad_kw)
@@ -965,12 +966,12 @@ def test_http_server_strict_blobs_batch_foundational_types_and_segment_guard(tmp
 
         tok = kc._call("POST", "/v1/tokens", "u_web", {"scopes": ["segments:read"]})["token"]
         raw_resp = tc.post("/v1/segments:list", headers={"Authorization": f"Bearer {tok}"},
-                           json={"subtypes": ["video"]})
+                           json={"subtypes": ["file"]})
         assert raw_resp.status_code == 422
         body = raw_resp.json()
         assert body["code"] == 42203
         assert body["data"]["error"] == "segmenting_not_supported"
-        assert body["data"]["details"]["unsupported"] == ["video"]
+        assert body["data"]["details"]["unsupported"] == ["file"]
 
 
 @pytest.mark.parametrize("storage_mode", ["memory", "sqlite"])
@@ -1088,8 +1089,11 @@ def test_batch1_inline_multimodal_auto_blob_optional_describer_and_http_sdk_symm
     mm_cfg = {
         "models": {"m": {"provider": "mock"}},
         "stages": {"default": {"model": "m"}},
-        "jev": {"provider": "mock"},
         "multimodal": {"provider": "mock"},
+        "asr": {"provider": "mock"},
+        "jev": {"provider": "mock"},
+        "embedding": {"provider": "mock", "dimensions": 64},
+        "rerank": {"provider": "mock"},
     }
     srv_settings = Settings(
         _env_file=None,
@@ -1261,8 +1265,11 @@ def test_batch2_document_note_and_doc_block_segmentation_multimodal_and_graceful
     mm_cfg = {
         "models": {"m": {"provider": "mock"}},
         "stages": {"default": {"model": "m"}},
-        "jev": {"provider": "mock"},
         "multimodal": {"provider": "mock", "max_media_mb": 1},  # 设 1 MiB 软上限以触发 2 MiB 视频自动退化
+        "asr": {"provider": "mock"},
+        "jev": {"provider": "mock"},
+        "embedding": {"provider": "mock", "dimensions": 64},
+        "rerank": {"provider": "mock"},
     }
     app = create_app(Settings(
         _env_file=None, storage="sqlite", pipeline="local",
@@ -1417,4 +1424,297 @@ def test_batch2_document_note_and_doc_block_segmentation_multimodal_and_graceful
         assert [s["seq"] for s in par_segs] == [0, 1, 2, 3]
         obs_rec = app.state.runtime.pipeline.observations.get("prod", "u_par", par_segs[0]["observation_id"])
         assert obs_rec.pending == [] and obs_rec.tail_days == []
+
+
+def test_p1_media_image_audio_video_validation_attached_mllm_and_sdk_symmetry(tmp_path):
+    """P1 独立媒体（media/image、media/audio、media/video）全链路专项验证：
+    1) 写入前置强校验：subtype 与 media_type 错配、0 字节文件、MIME/文件头错配、单张图超 20MiB、非法 transcript/script 全部拦截；
+    2) 附加理解内容直通（图片 description、音频留空说话人 transcript、视频分镜 script）：结构合法即直接采信，0 次 MLLM 调用；
+    3) 音频说话人语义：与 conversation/transcript.ambient 一致支持留空 sender/role（归“其他人”），且不同未知 sender.id / speaker_tag 不误合并；
+    4) SimpleMultimodalAnalyzer 裸媒体理解：单图/组图 files 并发理解、裸音频时间段+说话人轮次转写（及改密级重切免重算缓存）、长视频分镜逻辑切段；
+    5) 空壳段防护：未配多模态时裸媒体记 skipped；配了多模态但损坏视频返回空切片时记 failed 并发 processing.failed，绝不生成 [视频] 空壳段；
+    6) 可扩展 MediaAnalyzer 契约：自定义关键帧图文精加工实现可调 put_derived_blob 产出图文混排块并自动继承母 Item 权限；
+    7) Kristal 库模式与 KristalClient HTTP 模式对称支持 add(media=Path / BinaryIO / blob_id / [Path, ...]) 批量流式上传。
+    """
+    import io
+    import time as _t
+    from fastapi.testclient import TestClient
+    from kristal import KristalClient
+    from kristal.domain.ports import MediaAnalyzer, MediaClip
+    from kristal.starter.web.app import create_app
+
+    png_1 = b"\x89PNG\r\n\x1a\nslide-arch-1"
+    png_2 = b"\x89PNG\r\n\x1a\nslide-arch-2"
+    wav_raw = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
+    mp4_ok = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom-ok-video"
+    mp4_bad = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00corrupted-unreadable"
+
+    f_img1 = tmp_path / "arch-1.png"
+    f_img2 = tmp_path / "arch-2.png"
+    f_wav = tmp_path / "standup.wav"
+    f_mp4 = tmp_path / "deploy-demo.mp4"
+    f_img1.write_bytes(png_1)
+    f_img2.write_bytes(png_2)
+    f_wav.write_bytes(wav_raw)
+    f_mp4.write_bytes(mp4_ok)
+
+    # ---------- A. 库模式验证：前置拦截 + 附加理解 0 MLLM 调用 + 自定义图文精加工 MediaAnalyzer ----------
+    with Kristal(
+        data_dir=tmp_path / "p1_lib",
+        storage="sqlite",
+        pipeline="local",
+        app="media-app",
+        llm_provider="mock",
+        pipeline_silence_seconds=1,
+        pipeline_debounce_seconds=1,
+    ) as k:
+        # 1. 前置校验拦截测试
+        b_mp4 = k.put_blob(mp4_ok, user_id="u_val", mime_type="video/mp4", name="v.mp4")
+        b_empty = k.put_blob(b"", user_id="u_val", mime_type="image/png", name="empty.png")
+        bad_cases = [
+            # subtype 与 media_type 不一致
+            {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "image",
+             "external_id": "bad-mtype", "occurred_at": "2026-12-20T10:00:00+08:00",
+             "payload": {"media_type": "video", "ref": {"blob_id": b_mp4["blob_id"]}}},
+            # 0 字节空文件
+            {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "image",
+             "external_id": "bad-zero", "occurred_at": "2026-12-20T10:01:00+08:00",
+             "payload": {"media_type": "image", "ref": {"blob_id": b_empty["blob_id"]}}},
+            # media/image 却引用 video/mp4（MIME 与文件头均错配）
+            {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "image",
+             "external_id": "bad-mime", "occurred_at": "2026-12-20T10:02:00+08:00",
+             "payload": {"media_type": "image", "ref": {"blob_id": b_mp4["blob_id"]}}},
+            # media/video 非法空 script
+            {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "video",
+             "external_id": "bad-script", "occurred_at": "2026-12-20T10:03:00+08:00",
+             "payload": {"media_type": "video", "ref": {"blob_id": b_mp4["blob_id"]}, "script": {"segments": []}}},
+            # media/audio 非法 transcript role
+            {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
+             "external_id": "bad-tr", "occurred_at": "2026-12-20T10:04:00+08:00",
+             "payload": {"media_type": "audio", "data": "UklGRiQAAABXQVZFZm10IBAAAAABAAEA",
+                         "transcript": {"segments": [{"text": "hi", "role": "assistant"}]}}},
+        ]
+        val_res = k.add(items=bad_cases, user_id="u_val")
+        assert all(r["status"] == "rejected" and r["error"]["code"] == 42201 for r in val_res)
+
+        # 单张图片超过 20 MiB 前置拒收 41301
+        b_huge_img = k.put_blob(b"\x89PNG\r\n\x1a\n" + b"0" * (20 * 1024 * 1024 + 64),
+                                user_id="u_val", mime_type="image/png", name="huge.png")
+        [huge_res] = k.add(media=b_huge_img["blob_id"], subtype="image", user_id="u_val", external_id="huge-img")
+        assert huge_res["status"] == "rejected" and huge_res["error"]["code"] == 41301
+
+        # 2. 未启用多模态分析器时：附带理解内容的三模态全部直接成段；未附带的裸视频记 skipped（绝无空壳 [视频] 段）
+        [r_img_att] = k.add(
+            media=f_img1, subtype="image", title="核心拓扑图",
+            description="客户端经网关哈希路由至 16 个分片节点",
+            occurred_at="2026-12-20T11:00:00+08:00", user_id="u_att", external_id="img-with-desc",
+        )
+        [r_aud_att] = k.add(
+            media=io.BytesIO(wav_raw), subtype="audio", mime_type="audio/wav", title="晨会同步",
+            occurred_at="2026-12-20T11:10:00+08:00", user_id="u_att", external_id="aud-with-tr",
+            transcript=[
+                # 说话人完全留空（外部转写未做说话人分离）-> 标 "unknown"
+                {"time_ms": [0, 5000], "text": "监控告警已经恢复了。"},
+                # 带分离标签 sender.id="spk2" 但无 person_id -> 保留分离代号 "spk2"
+                {"time_ms": [5500, 10000], "sender": {"id": "spk2"}, "text": "压测报告下午发出来。"},
+                # 明确本人 role="user"，留空 sender -> 归“我”
+                {"time_ms": [10500, 15000], "role": "user", "text": "好，我下班前确认回滚预案。"},
+            ],
+        )
+        [r_vid_att] = k.add(
+            media=f_mp4, subtype="video", title="灰度切换录屏", duration_ms=40000,
+            occurred_at="2026-12-20T11:20:00+08:00", user_id="u_att", external_id="vid-with-script",
+            script=[
+                {"time_ms": [0, 18000], "text": "切入 1% 灰度读流量，观察错误率为 0。"},
+                {"time_ms": [18000, 40000], "text": "推进至 100% 流量并关闭旧库双写开关。"},
+            ],
+        )
+        [r_vid_raw_noop] = k.add(
+            media=f_mp4, subtype="video", title="无剧本裸视频",
+            occurred_at="2026-12-20T11:30:00+08:00", user_id="u_att", external_id="vid-raw-noop",
+        )
+        assert k.flush(timeout=20)
+
+        assert k.item("u_att", r_vid_raw_noop["item_id"])["item"]["processing"]["segmenting"] == "skipped"
+        att_segs = {s["subtype"]: s for s in k.segments("u_att", page_size=20)["segments"]}
+        assert set(att_segs) == {"image", "audio", "video"}
+        assert "客户端经网关哈希路由" in att_segs["image"]["text"]
+        assert "speaker" not in att_segs["image"]["entries"][0]
+
+        aud_entries = att_segs["audio"]["entries"]
+        assert len(aud_entries) == 3
+        assert [(e["speaker"], e["role"]) for e in aud_entries] == [
+            ("unknown", "participant"),
+            ("spk2", "participant"),
+            ("我", "user"),
+        ]
+        assert "[00:00-00:18：" in att_segs["video"]["text"] or "00:00-00:18" in att_segs["video"]["text"]
+        assert [b["time_ms"] for b in att_segs["video"]["entries"][0]["content"]] == [[0, 18000], [18000, 40000]]
+
+        # 3. 验证自定义高级 MediaAnalyzer（如视频抽帧精加工变成图文混排 + 派生图片 Blob 继承母 Item 权限）
+        class KeyframeRichVideoAnalyzer(MediaAnalyzer):
+            def enabled_for(self, media_type: str) -> bool:
+                return media_type == "video"
+
+            def analyze(self, inp, *, trace="-"):
+                assert inp.put_derived_blob is not None
+                kf_id = inp.put_derived_blob(png_1, "image/png", "keyframe-01.png")
+                return [MediaClip(
+                    time_ms=(0, 15000),
+                    blocks=(
+                        {"type": "text", "format": "markdown", "text": "**关键帧场景**：展示分片路由拓扑"},
+                        {"type": "image", "ref": {"blob_id": kf_id}, "mime_type": "image/png",
+                         "description": "抽帧画面：16 实例哈希环"},
+                        {"type": "video", "ref": dict(inp.ref), "mime_type": inp.mime_type,
+                         "time_ms": [0, 15000], "description": "讲解一致性哈希迁移步骤"},
+                    ),
+                )]
+
+        k.services.ctx.media_analyzer = KeyframeRichVideoAnalyzer()
+        [r_rich_vid] = k.add(media=f_mp4, subtype="video", title="架构精加工视频", visibility="app",
+                             occurred_at="2026-12-20T12:00:00+08:00", user_id="u_rich", external_id="vid-rich-kf")
+        assert k.flush(timeout=20)
+        rich_segs = k.segments("u_rich", subtypes=["video"])["segments"]
+        assert len(rich_segs) == 1
+        rich_blocks = rich_segs[0]["entries"][0]["content"]
+        assert [b["type"] for b in rich_blocks] == ["text", "image", "video"]
+        kf_blob_id = rich_blocks[1]["ref"]["blob_id"]
+        assert k.read_blob("u_rich", kf_blob_id) == png_1
+
+    # ---------- B. HTTP 服务端 + KristalClient 对称联调（CompositeMediaAnalyzer: [multimodal] + [asr]） ----------
+    mm_srv_cfg = {
+        "models": {"m": {"provider": "mock"}},
+        "stages": {"default": {"model": "m"}},
+        "multimodal": {"provider": "mock", "max_media_mb": 10},
+        "asr": {"provider": "mock"},
+        "jev": {"provider": "mock"},
+        "embedding": {"provider": "mock", "dimensions": 64},
+        "rerank": {"provider": "mock"},
+    }
+    app = create_app(Settings(
+        _env_file=None,
+        data_dir=tmp_path / "p1_srv",
+        log_dir=tmp_path / "p1_srv_logs",
+        storage="sqlite",
+        pipeline="local",
+        auth_mode="strict",
+        admin_token="adm-p1",
+        mock_data_dir=None,
+        llm_provider="config",
+        models_config=mm_srv_cfg,
+        pipeline_silence_seconds=1,
+        pipeline_debounce_seconds=1,
+    ))
+    with TestClient(app) as http:
+        reg = http.post("/admin/v1/apps", headers={"X-Admin-Token": "adm-p1"}, json={
+            "app_id": "media-cli", "name": "媒体客户端", "owner": "qa",
+            "account_domain": "prod", "trust": "first_party", "read_scopes": ["*/*"],
+        }).json()["data"]
+        analyzer = app.state.runtime.services.ctx.media_analyzer
+        analyze_calls: list[tuple[str, str]] = []
+        orig_analyze = analyzer.analyze
+
+        def tracked_analyze(inp, *, trace="-"):
+            analyze_calls.append((inp.media_type, inp.name))
+            # 模拟损坏视频理解返回空切片 []
+            if inp.name == "corrupted.mp4":
+                return []
+            if inp.media_type == "video" and inp.duration_ms and inp.duration_ms >= 400_000:
+                return [
+                    MediaClip(
+                        time_ms=(0, 320_000),
+                        blocks=({"type": "video", "ref": dict(inp.ref), "mime_type": inp.mime_type,
+                                 "time_ms": [0, 320_000], "description": "上半场：压测环境搭建与流量预热"},),
+                    ),
+                    MediaClip(
+                        time_ms=(320_000, 620_000),
+                        blocks=({"type": "video", "ref": dict(inp.ref), "mime_type": inp.mime_type,
+                                 "time_ms": [320_000, 620_000], "description": "下半场：全量切换与回滚演练"},),
+                    ),
+                ]
+            return orig_analyze(inp, trace=trace)
+
+        analyzer.analyze = tracked_analyze
+        kc = KristalClient("http://testserver", reg["ak"], reg["sk"], client=http)
+        init_cursor = kc._call("GET", "/v1/changes", "u_http_mm")["next_cursor"]
+
+        # 1. 组图列表批量流式上传 + 并发图像理解（写入即闭合）
+        [w_album] = kc.add(
+            media=[f_img1, {"data": f_img2, "description": "人工精修图注：分片双写对账表"}],
+            subtype="image", title="上线评审组图",
+            occurred_at="2026-12-21T10:00:00+08:00", user_id="u_http_mm", external_id="album-2",
+        )
+        # 2. 裸音频流式上传 -> SimpleMultimodalAnalyzer 自动转写为 spk_1 / spk_2 两条独立“其他人”轮次
+        [w_raw_aud] = kc.add(
+            media=f_wav, subtype="audio", title="走廊讨论录音", duration_ms=16000,
+            occurred_at="2026-12-21T10:15:00+08:00", user_id="u_http_mm", external_id="raw-aud-1",
+        )
+        # 3. 长视频（>5 分钟）-> 自动按分镜边界切分为 seq=0, 1 两段且原视频零拷贝
+        [w_long_vid] = kc.add(
+            media=f_mp4, subtype="video", title="全链路压测完整录屏", duration_ms=620_000,
+            occurred_at="2026-12-21T10:30:00+08:00", user_id="u_http_mm", external_id="long-vid-1",
+        )
+        # 4. 损坏裸视频 -> 理解返回 []，必须标 failed 并发 processing.failed，绝不产出 [视频] 空壳段
+        f_bad_mp4 = tmp_path / "corrupted.mp4"
+        f_bad_mp4.write_bytes(mp4_bad)
+        [w_bad_vid] = kc.add(
+            media=f_bad_mp4, subtype="video", title="损坏视频",
+            occurred_at="2026-12-21T10:45:00+08:00", user_id="u_http_mm", external_id="corrupted-vid",
+        )
+
+        fl = kc._call("POST", "/v1/memories:flush", "u_http_mm", {})
+        deadline = _t.time() + 20
+        while fl["status"] == "running" and _t.time() < deadline:
+            _t.sleep(0.05)
+            fl = kc._call("GET", f"/v1/memories/flushes/{fl['flush_id']}", "u_http_mm")
+        assert fl["status"] == "done"
+
+        # 组图第 2 张带了人工 description，验证只对第 1 张调了图像分析器
+        img_calls = [name for mt, name in analyze_calls if mt == "image"]
+        assert img_calls == ["arch-1.png"]
+        img_segs = kc.segments("u_http_mm", subtypes=["image"])["segments"]
+        assert len(img_segs) == 1
+        assert "模拟图像理解：arch-1.png" in img_segs[0]["text"]
+        assert "人工精修图注：分片双写对账表" in img_segs[0]["text"]
+
+        # 裸音频验证 [asr] 产出 spk1 / spk2 两条独立说话人代号轮次
+        aud_segs = kc.segments("u_http_mm", subtypes=["audio"])["segments"]
+        assert len(aud_segs) == 1
+        assert [(e["speaker"], e["role"]) for e in aud_segs[0]["entries"]] == [
+            ("spk1", "participant"),
+            ("spk2", "participant"),
+        ]
+        assert "[10:15:00] spk1：" in aud_segs[0]["text"] and "[10:15:08] spk2：" in aud_segs[0]["text"]
+
+        # 修改裸音频密级触发重切：验证命中 ObservationState.media_cache，0 重复音频分析调用
+        aud_calls_before = sum(1 for mt, _ in analyze_calls if mt == "audio")
+        kc._call("POST", f"/v1/items/{w_raw_aud['item_id']}:set-visibility", "u_http_mm", {"visibility": "domain"})
+        fl_vis = kc._call("POST", "/v1/memories:flush", "u_http_mm", {})
+        deadline = _t.time() + 15
+        while fl_vis["status"] == "running" and _t.time() < deadline:
+            _t.sleep(0.05)
+            fl_vis = kc._call("GET", f"/v1/memories/flushes/{fl_vis['flush_id']}", "u_http_mm")
+        assert fl_vis["status"] == "done"
+        assert sum(1 for mt, _ in analyze_calls if mt == "audio") == aud_calls_before
+
+        # 长视频拆成 seq=0, 1 两段，均指向同一原视频 blob_id；损坏视频标 failed 且无对应 Segment
+        vid_segs = kc.segments("u_http_mm", subtypes=["video"], order="asc")["segments"]
+        assert [s["seq"] for s in vid_segs] == [0, 1]
+        orig_vid_blob = kc.item("u_http_mm", w_long_vid["item_id"])["item"]["payload"]["ref"]["blob_id"]
+        assert vid_segs[0]["entries"][0]["content"][0]["ref"]["blob_id"] == orig_vid_blob
+        assert vid_segs[1]["entries"][0]["content"][0]["ref"]["blob_id"] == orig_vid_blob
+
+        bad_item = kc.item("u_http_mm", w_bad_vid["item_id"])["item"]
+        assert bad_item["processing"]["segmenting"] == "failed"
+        assert all(w_bad_vid["item_id"] not in {src["item_id"] for src in s["sources"]} for s in vid_segs)
+        changes = kc._call("GET", "/v1/changes", "u_http_mm", params={"cursor": init_cursor})["changes"]
+        assert any(c["type"] == "processing.failed" and c.get("item_id") == w_bad_vid["item_id"] for c in changes)
+
+        # 验证 media/image 与 media/video 当前仅止步于 Segment 层，不进入下游记忆
+        assert w_album["status"] == "accepted"
+        tl_mems = kc.memories("u_http_mm")["memories"]
+        for m in tl_mems:
+            used_seg_ids = {s["segment_id"] for s in m.get("sources", [])}
+            assert not (used_seg_ids & {img_segs[0]["segment_id"], vid_segs[0]["segment_id"], vid_segs[1]["segment_id"]})
+
 

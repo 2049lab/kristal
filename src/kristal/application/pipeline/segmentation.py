@@ -23,9 +23,11 @@ from kristal.domain.observation.kinds.common import describe_material
 from kristal.domain.observation.model import Segment, SegmentDraft, TailState, Unit, UnitRef
 from kristal.domain.observation.repositories import CommitBatch, ItemProgress
 from kristal.domain.observation.strategies import UnderstandContext
-from kristal.domain.ports import MediaDescribeInput, MediaDescriber, NoopMediaDescriber, Task
+from kristal.domain.ports import (MediaAnalyzeInput, MediaAnalyzer, MediaClip, MediaDescribeInput, MediaDescriber,
+                                  NoopMediaAnalyzer, NoopMediaDescriber, Task)
 from kristal.infrastructure.telemetry.logs import step
 
+from ..capture.blobs import store_blob_bytes
 from .tasks import TaskHandler, TaskName
 
 MAX_DRAFTS_PER_RUN = 20  # 一次 T2 最多生成几段【初值】：存量导入时任务时长有上界，其余放回尾部、立即再排一次
@@ -73,12 +75,29 @@ class SegmentObservation(TaskHandler):
         fresh = [i for i in unsettled if i.received_version < i.version]
         fresh_ids = {i.item_id for i in fresh}
         items: dict[str, ItemRecord] = {i.item_id: i for i in fresh}
-        new_units = [x for i in fresh for x in profile.units.extract(i)]
+        analyzer: MediaAnalyzer | None = ctx.media_analyzer
+        analyzed_map = _analyze_items_media(ctx, d, u, obs, profile, items, analyzer, task.trace)
+        new_units: list[Unit] = []
+        failed_empty_ids: set[str] = set()
+        skipped_empty_ids: set[str] = set()
+        for i in fresh:
+            extracted = profile.units.extract_with_media(i, analyzed_map.get(i.item_id))
+            if extracted:
+                new_units.extend(extracted)
+                continue
+            pend_m = profile.units.pending_media(i)
+            if pend_m and analyzer is not None and not isinstance(analyzer, NoopMediaAnalyzer) \
+                    and any(analyzer.enabled_for(m["media_type"]) for m in pend_m):
+                failed_empty_ids.add(i.item_id)
+                step("1 独立媒体理解", f"原文 {i.item_id} 未能提取出任何有效文本内容，拒绝生成空壳段，标记为 failed",
+                     _level="WARNING", item_id=i.item_id, version=i.version, kind=i.kind, subtype=i.subtype)
+            else:
+                skipped_empty_ids.add(i.item_id)
         step("1 收新素材", f"素材线 {oid}（清洗规则包 {obs.profile}）：{len(unsettled)} 条原文还没收尾，其中 {len(fresh)} 条有新版本，"
              f"展开成 {len(new_units)} 个新单元", observation=obs,
              unsettled=[{"item_id": i.item_id, "version": i.version, "received_version": i.received_version,
                          "processing": i.processing} for i in unsettled],
-             fresh_items=fresh, new_units=new_units)
+             fresh_items=fresh, new_units=new_units, failed_empty=sorted(failed_empty_ids))
 
         # 2. 被覆盖 / 重新生成的原文：来自它的旧段作废，旧段里别的原文的单元拉回工作集
         superseded: dict[str, Segment] = {s.segment_id: s for s in rt.segments.using_items(d, u, list(fresh_ids))}
@@ -97,7 +116,10 @@ class SegmentObservation(TaskHandler):
         keep_refs = [r for r in obs.pending if r.item_id not in fresh_ids]
         keep_refs += [r for s in superseded.values() for r in s.unit_refs if r.item_id not in fresh_ids]
         need = {r.item_id for r in keep_refs} - set(items)
-        items.update(ctx.items.get_many(d, u, list(need)))
+        if need:
+            fetched = ctx.items.get_many(d, u, list(need))
+            items.update(fetched)
+            analyzed_map.update(_analyze_items_media(ctx, d, u, obs, profile, fetched, analyzer, task.trace))
         work: dict[UnitRef, Unit] = {x.ref: x for x in new_units}
         # 按（原文, 位置）找回：这些原文没有新版本，展开的就是它当前的内容；对话续写后保留下来的段，
         # 引用里记的还是续写前的版本号（消息没变，段的身份按内容算，见 Unit.content_rev）
@@ -106,7 +128,7 @@ class SegmentObservation(TaskHandler):
             it = items.get(iid)
             if it is None:
                 continue  # 原文被删了（没进入观察层的才能删），它的单元自然消失
-            for x in profile.units.extract(it):
+            for x in profile.units.extract_with_media(it, analyzed_map.get(iid)):
                 if (x.item_id, x.ref.locator, x.ref.seq) in wanted:
                     work[x.ref] = x
         # 说话人以归属表为准（唯一事实来源）；用户订正过的单元身份带上新说话人，所在的段才会重写（一次批量查询）。
@@ -118,7 +140,7 @@ class SegmentObservation(TaskHandler):
             codes = {x.speaker for x in work.values() if x.speaker and x.speaker.startswith("p_")}
             bogus = {c for c, p in ctx.people.lookup(d, u, codes).items() if p is None} if codes else set()
             if bogus:
-                work = {r: replace(x, speaker=OTHERS, speaker_name=None) if x.speaker in bogus else x
+                work = {r: replace(x, speaker=(x.speaker_tag or OTHERS), speaker_name=None) if x.speaker in bogus else x
                         for r, x in work.items()}
             step("4 工作集", f"工作集 {len(work)} 个单元：尾部缓冲和被拉回的引用 {len(keep_refs)} 个、新单元 {len(new_units)} 个；"
                  f"说话人按归属表改写 {len(attrs) if attrs else 0} 条，不存在的人物代号 {sorted(bogus)} 写成“其他人”",
@@ -161,7 +183,11 @@ class SegmentObservation(TaskHandler):
         # 6. 渲染、多模态描述与理解（事务外：跨草稿媒体并发描述；静态文档类各章节并发理解，流式对话类串行承接滚动进展）
         kept_segs = [s for s in rt.segments.of_observation(d, u, oid, now - timedelta(days=36500), now + timedelta(days=36500))
                      if s.segment_id not in superseded]
-        state = obs.state if not superseded else profile.builder.rebuild(kept_segs)
+        if not superseded:
+            state = obs.state
+        else:
+            state = profile.builder.rebuild(kept_segs)
+            state.media_cache = dict(obs.state.media_cache)
         material = rt.material_of(items.get(next(iter(items))) if items else None, obs)
         sup_seqs = sorted(s.seq for s in superseded.values())
         base_seq = (max(s.seq for s in kept_segs) + 1) if kept_segs else 0
@@ -232,8 +258,16 @@ class SegmentObservation(TaskHandler):
         tail_items = {r.item_id for r in obs.pending}
         for i in unsettled:
             items.setdefault(i.item_id, i)
-        progress, done_now = [], []
+        progress, done_now, failed_now = [], [], []
         for iid, it in items.items():
+            if iid in failed_empty_ids:
+                progress.append(ItemProgress(iid, it.version, StageStatus.FAILED, oid))
+                if it.processing.get(Stage.SEGMENTING) is not StageStatus.FAILED:
+                    failed_now.append(it)
+                continue
+            if iid in skipped_empty_ids:
+                progress.append(ItemProgress(iid, it.version, StageStatus.SKIPPED, oid))
+                continue
             if iid not in fresh_ids and iid not in tail_items and it.processing.get(Stage.SEGMENTING) is StageStatus.DONE:
                 continue
             status = StageStatus.RUNNING if iid in tail_items else StageStatus.DONE
@@ -248,6 +282,9 @@ class SegmentObservation(TaskHandler):
                                          if code.startswith("p_")], superseded)
         for it in done_now:
             ctx.add_change(d, u, {it.owner_app_id}, {"type": "processing.completed", "item_id": it.item_id,
+                                                     "version": it.version, "stage": Stage.SEGMENTING}, "items")
+        for it in failed_now:
+            ctx.add_change(d, u, {it.owner_app_id}, {"type": "processing.failed", "item_id": it.item_id,
                                                      "version": it.version, "stage": Stage.SEGMENTING}, "items")
         step("7 提交", f"提交：新段 {len(new_segments)}、作废 {len(superseded)}、原文进度 {len(progress)} 条（其中 {len(done_now)} 条完成），"
              f"revision {[c.revision for c in changes]}；尾部 {len(obs.pending)} 个单元",
@@ -440,6 +477,126 @@ def _enrich_drafts_media(ctx, domain: str, user: str, drafts: Sequence[SegmentDr
                 updated_units.append(u)
         out_drafts.append(SegmentDraft(tuple(updated_units)) if changed else dr)
     return out_drafts
+
+
+def _resolve_media_for_analyze(ctx, domain: str, user: str, ref: dict[str, Any],
+                               max_bytes: int) -> tuple[bytes | None, str | None, str | None, int | None, str, str]:
+    """为独立媒体分析准备输入，返回 `(data_bytes, local_path, external_url, size_bytes, mime_type, blob_name)`：
+    - 本地文件存储直接返回 `local_path`（0 字节进 Python 内存，供大视频/长音频走 ffmpeg 流式分窗读取）；
+    - 对象存储 S3 返回签名只读 URL（小体积可直接读入字节）；
+    - 内存存储直接返回内存字节。"""
+    bid = ref.get("blob_id")
+    if not isinstance(bid, str) or not bid:
+        ext = ref.get("url")
+        return None, None, (ext if isinstance(ext, str) and ext.strip() else None), None, "", ""
+    blob = ctx.blobs.get(bid)
+    if blob is None or blob.status != "ready" or (blob.account_domain, blob.user_id) != (domain, user):
+        return None, None, None, None, "", ""
+    bname = blob.name or ""
+    lp = ctx.blob_storage.local_path(blob)
+    if lp is not None and lp.is_file():
+        return None, str(lp), None, blob.size, blob.mime_type, bname
+    is_remote_store = lp is None and not hasattr(ctx.blob_storage, "verify")
+    if is_remote_store:
+        if blob.size <= min(max_bytes, 10 * 1024 * 1024):
+            raw = ctx.blob_storage.read(blob)
+            if raw is not None:
+                return raw, None, ctx.blob_storage.download_url(blob), blob.size, blob.mime_type, bname
+        return None, None, ctx.blob_storage.download_url(blob), blob.size, blob.mime_type, bname
+    if blob.size > max_bytes:
+        step("1 独立媒体理解", f"媒体文件 {bid} 体积 {blob.size} 字节超过内存软上限 {max_bytes} 字节且无本地磁盘路径",
+             _level="WARNING", blob_id=bid, size=blob.size, max_media_bytes=max_bytes)
+        return None, None, None, blob.size, blob.mime_type, bname
+    raw = ctx.blob_storage.read(blob)
+    return raw, None, None, blob.size, blob.mime_type, bname
+
+
+def _analyze_items_media(ctx, domain: str, user: str, obs, profile, items: dict[str, ItemRecord],
+                         analyzer: MediaAnalyzer | None, trace: str) -> dict[str, dict[int, list[MediaClip]]]:
+    """对尚未缓存的独立媒体文件有界并发调用 MediaAnalyzer，并将有效结果按 (item_id, version) 缓存在 obs.state.media_cache。"""
+    out: dict[str, dict[int, list[MediaClip]]] = {}
+    if not items:
+        return out
+
+    max_bytes = getattr(analyzer, "max_media_bytes", MAX_INLINE_DESCRIBE_BYTES) if analyzer else MAX_INLINE_DESCRIBE_BYTES
+    jobs: list[tuple[str, int, str, dict[str, Any]]] = []
+
+    for iid, it in items.items():
+        cached_entry = obs.state.media_cache.get(iid)
+        if isinstance(cached_entry, dict) and cached_entry.get("version") != it.version:
+            obs.state.media_cache.pop(iid, None)
+            cached_entry = None
+        cached_files: dict[int, list[MediaClip]] = {}
+        if isinstance(cached_entry, dict) and isinstance(cached_entry.get("files"), dict):
+            for fk, raw_clips in cached_entry["files"].items():
+                if isinstance(raw_clips, list):
+                    cached_files[int(fk)] = [MediaClip.from_dict(c) for c in raw_clips if isinstance(c, dict)]
+        if cached_files:
+            out[iid] = dict(cached_files)
+
+        reqs = profile.units.pending_media(it)
+        if not reqs or analyzer is None or isinstance(analyzer, NoopMediaAnalyzer):
+            continue
+        for req in reqs:
+            f_idx = int(req.get("file_index", 0))
+            if f_idx in cached_files or not analyzer.enabled_for(req["media_type"]):
+                continue
+            jobs.append((iid, it.version, it.owner_app_id, req))
+
+    if not jobs:
+        return out
+
+    def _run_analyze(job: tuple[str, int, str, dict[str, Any]]) -> tuple[str, int, int, list[MediaClip]]:
+        iid, ver, owner_app_id, req = job
+        f_idx = int(req.get("file_index", 0))
+        ref = dict(req.get("ref") or {})
+        raw_bytes, local_path, ext_url, size_bytes, blob_mime, blob_name = _resolve_media_for_analyze(
+            ctx, domain, user, ref, max_bytes
+        )
+        mime = str(req.get("mime_type") or blob_mime or "application/octet-stream")
+        resolved_name = str(req.get("name") or blob_name or "")
+        if raw_bytes is None and not local_path and not ext_url:
+            return iid, ver, f_idx, []
+
+        def _put_derived(data: bytes, d_mime: str, d_name: str | None = None) -> str:
+            b_rec = store_blob_bytes(ctx, domain, user, owner_app_id, data, d_mime, d_name)
+            ctx.items.link_blobs(domain, user, iid, [b_rec.blob_id])
+            return b_rec.blob_id
+
+        try:
+            clips = analyzer.analyze(
+                MediaAnalyzeInput(
+                    media_type=str(req["media_type"]),
+                    mime_type=mime,
+                    ref=ref,
+                    data=raw_bytes,
+                    local_path=local_path,
+                    url=ext_url,
+                    size_bytes=size_bytes,
+                    duration_ms=req.get("duration_ms"),
+                    width=req.get("width"),
+                    height=req.get("height"),
+                    name=resolved_name,
+                    context=str(req.get("context") or ""),
+                    put_derived_blob=_put_derived,
+                ),
+                trace=trace,
+            )
+            return iid, ver, f_idx, clips
+        except Exception as exc:  # noqa: BLE001
+            step("1 独立媒体理解", f"媒体原文 {iid}[{f_idx}] 分析异常：{exc}", _level="WARNING",
+                 item_id=iid, file_index=f_idx, media_type=req.get("media_type"), error=f"{type(exc).__name__}: {exc}")
+            return iid, ver, f_idx, []
+
+    results = _parallel_map(_run_analyze, jobs)
+    for iid, ver, f_idx, clips in results:
+        if not clips:
+            continue
+        out.setdefault(iid, {})[f_idx] = clips
+        entry = obs.state.media_cache.setdefault(iid, {"version": ver, "files": {}})
+        entry["version"] = ver
+        entry.setdefault("files", {})[str(f_idx)] = [c.to_dict() for c in clips]
+    return out
 
 
 def _payload_meta_context(item: ItemRecord | None) -> dict[str, Any] | None:

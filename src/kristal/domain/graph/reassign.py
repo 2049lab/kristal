@@ -47,8 +47,9 @@ def apply_attributions(units: Iterable[Unit], attributions: Iterable[Attribution
                 break
         if hit is None:
             if x.role == "participant" and x.speaker and x.speaker.startswith("p_"):
-                # 原文里写着人物、归属表里没有：说话人映射改成了“认不出”（concepts §8.3）→ 其他人，段的身份随之改变
-                out.append(replace(x, speaker=OTHERS, speaker_name=None, corrected_speaker=OTHERS))
+                # 原文里写着人物、归属表里没有：说话人映射改成了“认不出”（concepts §8.3）→ 退回分离标签（音频）或“其他人”（对话）
+                fallback = x.speaker_tag or OTHERS
+                out.append(replace(x, speaker=fallback, speaker_name=None, corrected_speaker=fallback))
             else:
                 out.append(x)
             continue
