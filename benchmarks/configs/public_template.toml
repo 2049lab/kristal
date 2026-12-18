@@ -27,6 +27,8 @@ concurrency = 3
 [stages]
 default = { model = "fast", max_tokens = 8192 }
 "observation.understand.transcript" = { model = "fast", max_tokens = 8192 }
+"observation.understand.chat" = { model = "fast", max_tokens = 8192 }
+"observation.understand.agent_session" = { model = "fast", max_tokens = 8192 }
 "mem0.extract" = { model = "fast", max_tokens = 8192 }
 "graphiti.extract" = { model = "fast", max_tokens = 8192 }
 "bench.answer" = { model = "fast", max_tokens = 2500 }
