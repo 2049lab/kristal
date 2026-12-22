@@ -12,6 +12,8 @@ import httpx
 import pytest
 
 from kristal.domain.ports import GenerationError, RateLimited
+from kristal.infrastructure.llm.gemini import (GEMINI_DEFAULT_BASE_URL, GeminiClient, gemini_generate_url,
+                                               parse_gemini_response, to_gemini_payload)
 from kristal.infrastructure.llm.openai_compat import Endpoint, OpenAICompatClient, Rejected
 
 
@@ -85,6 +87,149 @@ def test_llm_client_rejects_bad_endpoints():
         OpenAICompatClient(Endpoint(base_url="", api_key="k"))
     with pytest.raises(ValueError):
         OpenAICompatClient(Endpoint(base_url="http://x", api_key="k", auth_header="basic"))
+    with pytest.raises(ValueError):
+        GeminiClient(Endpoint(base_url="", api_key="k"))
+    with pytest.raises(ValueError):
+        GeminiClient(Endpoint(base_url="http://x", api_key="k", auth_header="basic"))
+
+
+# ---------------------------------------------------------------- Google GenAI 原生客户端
+
+def _gemini_client(handler, base_url=GEMINI_DEFAULT_BASE_URL, auth_header="x-goog-api-key", **ep):
+    e = Endpoint(base_url=base_url, api_key="gk", auth_header=auth_header, max_retries=2, timeout_seconds=5, **ep)
+    return GeminiClient(e, client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def _gemini_ok(text='{"a": 1}', thought=None, finish="STOP", cand_tokens=4, thought_tokens=None):
+    parts = ([] if thought is None else [{"text": thought, "thought": True}]) + [
+        {"text": text, "thoughtSignature": "sig-1"}
+    ]
+    usage = {"promptTokenCount": 5, "totalTokenCount": 5 + (cand_tokens or 0) + (thought_tokens or 0)}
+    if cand_tokens is not None:
+        usage["candidatesTokenCount"] = cand_tokens
+    if thought_tokens is not None:
+        usage["thoughtsTokenCount"] = thought_tokens
+    return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": parts},
+                                                     "finishReason": finish}],
+                                     "usageMetadata": usage})
+
+
+def test_gemini_url_and_payload_conversion_align_with_official_spec():
+    assert gemini_generate_url(GEMINI_DEFAULT_BASE_URL, "gemini-2.5-flash") == (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    )
+    assert gemini_generate_url("https://gateway.example.com/genai/v1beta/", "models/gemini-2.5-pro") == (
+        "https://gateway.example.com/genai/v1beta/models/gemini-2.5-pro:generateContent"
+    )
+    assert gemini_generate_url("https://aiplatform.googleapis.com/v1beta1/publishers/google/models", "gemini-2.5-pro") == (
+        "https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-2.5-pro:generateContent"
+    )
+    with pytest.raises(ValueError):
+        gemini_generate_url("", "gemini-2.5-flash")
+
+    payload = to_gemini_payload({
+        "model": "gemini-2.5-flash",
+        "stream": False,
+        "temperature": 0.4,
+        "max_tokens": 4096,
+        "top_p": 0.9,
+        "response_mime_type": "application/json",
+        "reasoning_effort": "low",
+        "include_thoughts": True,
+        "safety_settings": [{"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_ONLY_HIGH"}],
+        "cached_content": "cachedContents/abc",
+        "messages": [
+            {"role": "system", "content": "只输出 JSON"},
+            {"role": "user", "content": [
+                {"type": "text", "text": "第一段"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}},
+                {"type": "image_url", "image_url": {"url": "https://storage.example.com/pic.webp?sig=1"}},
+                {"type": "video_url", "video_url": {"url": "https://storage.example.com/clip.mp4?sig=2"}},
+                {"type": "input_audio", "input_audio": {"data": "https://storage.example.com/voice.m4a?sig=3", "format": "m4a"}},
+                {"type": "input_audio", "input_audio": {"data": b"wavbytes", "format": "wav"}},
+            ]},
+            {"role": "user", "content": "补充一句"},
+            {"role": "assistant", "content": '{"bad": 1}'},
+            {"role": "user", "content": "请修正"},
+        ],
+    })
+    assert set(payload) == {"contents", "systemInstruction", "generationConfig", "safetySettings", "cachedContent"}
+    assert payload["systemInstruction"] == {"parts": [{"text": "只输出 JSON"}]}
+    assert [c["role"] for c in payload["contents"]] == ["user", "model", "user"]  # 连续 user 自动合并，保持严格交替
+    u0 = payload["contents"][0]["parts"]
+    assert u0[0] == {"text": "第一段"} and u0[-1] == {"text": "补充一句"}
+    assert u0[1] == {"inlineData": {"mimeType": "image/png", "data": "QUJD"}}
+    assert u0[2] == {"fileData": {"mimeType": "image/webp", "fileUri": "https://storage.example.com/pic.webp?sig=1"}}
+    assert u0[3] == {"fileData": {"mimeType": "video/mp4", "fileUri": "https://storage.example.com/clip.mp4?sig=2"}}
+    assert u0[4] == {"fileData": {"mimeType": "audio/mp4", "fileUri": "https://storage.example.com/voice.m4a?sig=3"}}
+    assert u0[5]["inlineData"]["mimeType"] == "audio/wav"
+    assert payload["generationConfig"] == {
+        "temperature": 0.4,
+        "maxOutputTokens": 4096,
+        "topP": 0.9,
+        "responseMimeType": "application/json",
+        "thinkingConfig": {"thinkingLevel": "LOW", "includeThoughts": True},
+    }
+    assert payload["cachedContent"] == "cachedContents/abc"
+
+    # 显式 thinkingConfig 优先于简写；thinking disabled / reasoning_effort=none 映射为 thinkingBudget=0
+    p_explicit = to_gemini_payload({
+        "messages": [{"role": "user", "content": "hi"}],
+        "reasoning_effort": "high",
+        "thinking_config": {"thinking_budget": 1024, "include_thoughts": False},
+    })
+    assert p_explicit["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 1024, "includeThoughts": False}
+    for off_cfg in ({"reasoning_effort": "none"}, {"thinking": {"type": "disabled"}}):
+        p_off = to_gemini_payload({"messages": [{"role": "user", "content": "hi"}], **off_cfg})
+        assert p_off["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+def test_gemini_client_auth_thoughts_retries_and_safety_blocks(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    seen = []
+
+    def ok_handler(req):
+        seen.append(req)
+        return _gemini_ok('{"x": 42}', thought="先想一下", thought_tokens=9)
+
+    body = {"model": "gemini-2.5-flash", "temperature": 0.2, "max_tokens": 512, "messages": BODY["messages"]}
+    assert _gemini_client(ok_handler, extra_headers=(("x-app", "demo"),)).complete(body, **KW) == '{"x": 42}'
+    req = seen[0]
+    assert str(req.url) == "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    assert req.headers["x-goog-api-key"] == "gk" and req.headers["x-app"] == "demo"
+    assert "authorization" not in req.headers and "model" not in json.loads(req.content)
+
+    # 网关要求 Bearer 认证头时可显式切换
+    bearer_seen = []
+    _gemini_client(lambda r: bearer_seen.append(r) or _gemini_ok(), auth_header="bearer").complete(body, **KW)
+    assert bearer_seen[0].headers["authorization"] == "Bearer gk" and "x-goog-api-key" not in bearer_seen[0].headers
+
+    # 思考中途耗尽 maxOutputTokens（无 candidatesTokenCount）仍能准确核算 completion_tokens 与 length
+    txt, reason, finish, usage, thought_tok = parse_gemini_response(
+        _gemini_ok("", thought="思考未完", finish="MAX_TOKENS", cand_tokens=None, thought_tokens=512).json()
+    )
+    assert (txt, reason, finish, usage["completion_tokens"], thought_tok) == ("", "思考未完", "length", 512, 512)
+
+    # 503 与空 candidates 退避重试后成功；429 抛 RateLimited；400 与安全策略阻断抛 Rejected 不重试
+    calls = []
+    flaky = _gemini_client(lambda r: calls.append(1) or (
+        httpx.Response(503) if len(calls) == 1 else
+        httpx.Response(200, json={"candidates": []}) if len(calls) == 2 else _gemini_ok()
+    ))
+    assert flaky.complete(body, **KW) == '{"a": 1}' and len(calls) == 3
+
+    with pytest.raises(RateLimited):
+        _gemini_client(lambda r: httpx.Response(429)).complete(body, **KW)
+
+    for bad_resp in (
+        httpx.Response(400, json={"error": {"message": "bad"}}),
+        httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}}),
+        httpx.Response(200, json={"candidates": [{"content": {"parts": []}, "finishReason": "SAFETY"}]}),
+    ):
+        attempts = []
+        with pytest.raises(Rejected):
+            _gemini_client(lambda r, resp=bad_resp: attempts.append(1) or resp).complete(body, **KW)
+        assert len(attempts) == 1
 
 
 # ---------------------------------------------------------------- Redis 上的短期状态

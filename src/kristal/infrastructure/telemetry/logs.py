@@ -28,8 +28,8 @@ LINE_MAX_CHARS = 16000  # 【初值】按全中文约 48 KB，低于日志中心
 _SECRET_KEYS = frozenset({
     "authorization", "proxy_authorization", "cookie", "set_cookie", "x_signature", "signature", "x_admin_token",
     "admin_token", "sk", "secret", "secret_key", "secretkey", "client_secret", "access_key_secret", "accesskeysecret",
-    "secret_access_key", "secretaccesskey", "password", "passwd", "api_key", "apikey", "x_api_key", "token",
-    "access_token", "refresh_token", "id_token", "session_token", "security_token", "private_key",
+    "secret_access_key", "secretaccesskey", "password", "passwd", "api_key", "apikey", "x_api_key", "x_goog_api_key",
+    "token", "access_token", "refresh_token", "id_token", "session_token", "security_token", "private_key",
 })
 _SIGNED_PARAM = re.compile(
     r"(?i)([?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-oss-signature|x-oss-credential|"
