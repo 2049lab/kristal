@@ -133,7 +133,8 @@ sources = ["conversation/*", "media/recording.*"]
 
 
 # ==================== 8. 模型连接池定义 [models.<别名>] ====================
-# 所有兼容 OpenAI Chat Completions 协议的网关均可接入；密钥只写环境变量名（api_key_env）。
+# 支持 provider = "openai"（默认，/chat/completions）与 provider = "gemini"（Google GenAI 原生 :generateContent）；
+# 密钥只写环境变量名（api_key_env）。
 
 [models.fast]
 base_url = "https://api.openai.com/v1"
@@ -151,6 +152,12 @@ timeout_seconds = 300
 # 若网关支持额外请求头或推理档位参数，可按需开启：
 # extra_headers = { "x-custom-app-id" = "your-app" }
 # extra_body = { reasoning_effort = "high" }
+
+# Google Gemini 原生协议示例（base_url 默认官方 https://generativelanguage.googleapis.com/v1beta，auth_header 默认 x-goog-api-key）：
+# [models.gemini]
+# provider = "gemini"
+# api_key_env = "GEMINI_API_KEY"
+# model = "gemini-2.5-flash"
 
 # 若开启了 recognition_enabled = true，可配一个支持音频/图片 URL 的多模态模型：
 # [models.multimodal]

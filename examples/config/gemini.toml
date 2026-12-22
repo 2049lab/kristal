@@ -1,10 +1,10 @@
-# Gemini（OpenAI 兼容接口）：生成和向量都走 Gemini。
+# Gemini：生成走 Google GenAI 官方原生协议（v1beta :generateContent，默认 x-goog-api-key），向量走兼容接口。
 # 用法：KRISTAL_CONFIG=examples/config/gemini.toml，并设置 GEMINI_API_KEY。
-# 模型名以服务商当前提供的为准。
+# 若经自定义网关转发，可在 [models.main] 下显式填写 base_url、auth_header 或 extra_headers。
 llm_provider = "config"
 
 [models.main]
-base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+provider = "gemini"
 api_key_env = "GEMINI_API_KEY"
 model = "gemini-2.5-flash"
 
