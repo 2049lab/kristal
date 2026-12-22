@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kristal"
-version = "0.1.13"
+version = "0.1.14"
 description = "A multi-faceted memory framework for AI: pluggable memory facets on a shared multi-source substrate, unified consumption, auditable across apps."
 readme = "README.md"
 license = "MIT"
