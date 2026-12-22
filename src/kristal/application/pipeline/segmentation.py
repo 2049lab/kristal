@@ -16,7 +16,7 @@ from kristal.domain import timeutil
 from kristal.domain.graph.directory import OTHERS
 from kristal.domain.graph.reassign import apply_attributions
 from kristal.domain.graph.repositories import SegmentPerson
-from kristal.domain.models import ItemRecord, Stage, StageStatus
+from kristal.domain.models import ItemRecord, Pool, Stage, StageStatus
 from kristal.domain.observation.kinds.common import describe_material
 from kristal.domain.observation.model import Segment, SegmentDraft, TailState, Unit, UnitRef
 from kristal.domain.observation.repositories import CommitBatch, ItemProgress
@@ -31,6 +31,7 @@ MAX_DRAFTS_PER_RUN = 20  # 一次 T2 最多生成几段【初值】：存量导�
 
 class SegmentObservation(TaskHandler):
     name = TaskName.SEGMENT
+    pool = Pool.HEAVY  # 逐段理解需调用生成模型（单次最多 MAX_DRAFTS_PER_RUN 段）：进耗时池，不阻塞 T1/T3 与写索引
 
     def __init__(self, rt):
         self.rt = rt

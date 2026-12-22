@@ -48,8 +48,8 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 
 - 前四个任务的处理代码对所有 kind、所有记忆类型通用，具体做什么由策略和记忆模型决定（§5）。
 - **车道**：看 Item **最新内容**的发生时间，距今超过 `KRISTAL_PIPELINE_BULK_AFTER_HOURS`（默认 24 小时）`【初值】` 的（存量导入、补传）走批量车道 `task-bulk`，其余走实时车道 `task-rt`；后续任务继承车道，巡检补发和重新生成固定走批量车道。“最新内容的发生时间”按 kind 取（`domain/capture/timing.py`）：会话取最后一条消息的 `at`，音视频取 `occurred_at` + `duration_ms`，持续型事件取 `ended_at`，其他取 `occurred_at`。这样几个月前的会话今天接着聊，新消息仍走实时车道。两条车道是独立的消费组，各自配并发。
-- **池**：按任务的耗时分两个池。`main` 放 T1–T3、`memory.index` 这类秒级任务；`heavy` 放要调大模型、一次几分钟的任务：全部的 T4（所有记忆类型、日 / 月 / 年、不论谁触发），
-以及人物的三个任务（`person.identify`、`person.describe`、`person.profile`）。池由任务的处理器声明（`TaskHandler.pool`），投递时 `Dispatcher` 盖到任务上，业务代码不用管。池 × 车道 = 四个队列：`rt`、`bulk`、`heavy-rt`、`heavy-bulk`，各一个 topic 和消费组，由不同的 kristal worker 组消费（§4.1）。T4 整个任务进 heavy，不把“调模型”一步拆出去：锁从头持有到写完、消息做完才确认，进程崩溃时消息队列会重投。没配置 heavy 的 topic 时，heavy 的任务退回同车道的 `rt` / `bulk`，行为和不分池一样。
+- **池**：按任务的耗时分两个池。`main` 放 T1、T3、`memory.index` 这类秒级任务；`heavy` 放要调大模型、一次几十秒到几分钟的任务：T2 切段理解（`observation.segment`）、全部的 T4（所有记忆类型、日 / 月 / 年、不论谁触发）、归事件与整理（`life_timeline.assign` / `tidy`）、社交图谱提取与整理（`social_graph.extract` / `tidy`），
+以及人物的四个任务（`person.identify`、`person.describe`、`person.profile`、`person.interpret`）。池由任务的处理器声明（`TaskHandler.pool`），投递时 `Dispatcher` 盖到任务上，业务代码不用管。池 × 车道 = 四个队列：`rt`、`bulk`、`heavy-rt`、`heavy-bulk`，各一个 topic 和消费组，由不同的 kristal worker 组消费（§4.1）。T2 / T4 整个任务进 heavy，不把“调模型”一步拆出去：锁从头持有到写完、消息做完才确认，进程崩溃时消息队列会重投。没配置 heavy 的 topic 时，heavy 的任务退回同车道的 `rt` / `bulk`，行为和不分池一样。
 - 任务体只有任务名、对象 ID、车道，不放用户内容（[infrastructure.md · 消息队列](infrastructure.md#消息队列events--pulsar)）。
 
 ### 2.1 一次完整的流程
@@ -58,7 +58,7 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 |---|---|---|---|---|
 | ⓪ 写入 | web，同步 | 一批原文 | 验签 → 校验 → 原文存库（`segmenting = pending`）→ 每条原文贴一张 T1 → 返回。不挂素材线、不做任何慢操作 | — |
 | T1 | worker | 一条原文的一个版本 | 查版本（过期就作废）→ 选清洗规则包（没有匹配或音频没转写 → `skipped`）→ 判定密级 → 挂到素材线（upsert）→ `running` → 贴 T2（按素材线去重）。**只改原文的状态字段，不改内容、不复制**。以后 ASR、图片描述这类单文件的重活也放这里，结果按“原文 + 版本”另存 | 按原文并行 |
-| T2 | worker | 一条素材线 | 收新素材 + 尾部缓冲 → 铺时间轴 → 切段 → 逐段清洗、认人（规则包配了才做，现在都不配，§6.4）、理解、提交（每段一个 revision）→ 更新素材线摘要 → 贴 T3；尾部非空时贴延迟 T2（§6.3） | 同一素材线串行 |
+| T2 | worker（heavy） | 一条素材线 | 收新素材 + 尾部缓冲 → 铺时间轴 → 切段 → 逐段清洗、认人（规则包配了才做，现在都不配，§6.4）、理解、提交（每段一个 revision）→ 更新素材线摘要 → 贴 T3；尾部非空时贴延迟 T2（§6.3） | 同一素材线串行 |
 | T3 | worker | 用户 × 记忆类型 | 读 revision > 游标 的段 → 去掉这种记忆不读的素材（`sources`）→ 记忆模型判断影响了哪些工作单元（人生叙事：哪几天）→ 标脏 → 推进游标 → 贴延迟 T4（防抖） | 同一用户 × 类型串行 |
 | T4 | worker | 用户 × 记忆类型 × 工作单元 | 用这个单元的**全部**输入从头重写（不是追加），条件写入 → 发 `memory.*` → 标脏上一级（日 → 月 → 年，只往上，不往后） | 同一单元串行 |
 | 归事件 `life_timeline.assign` | worker（heavy） | 用户 | 人生叙事声明的后续任务（`MemoryModel.followups`）：T3 消费完投递，延迟 30 分钟 `【初值】`、按用户去重。读自己的游标（`consumer_cursors.consumer = life_timeline.assign`）之后的变化，一次最多 8 段新段：作废段的记录、候补、它发现的关系删掉；已归过的段跳过（重跑幂等）；新段的话题清单 + 候选事件（最近 60 天活跃的 + 向量最像的 10 个）调一次模型 → 一个事务写记录、新事件、状态、关系、候补 → 推进游标 → 标脏 `event:<id>`；读满了立即再投；跑完检查要不要整理。巡检只补发“落后的段闭合超过 30 分钟延迟 + 10 分钟宽限还没被归”的（等待期间游标落后是正常的，不提前跑） | 同一用户串行（锁 `lt-assign:{域}:{用户}`） |
