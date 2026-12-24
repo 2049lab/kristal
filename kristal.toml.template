@@ -88,6 +88,8 @@ auth_mode = "strict"            # 可选：strict（默认，强制 AK/SK HMAC �
 # ======================================================================================
 # PART 1: 必需模型配置 [* REQUIRED]（共 6 大模块，服务启动与 SDK 初始化均强制校验，缺一不可）
 # ======================================================================================
+# 支持 provider = "openai"（默认，/chat/completions）与 provider = "gemini"（Google GenAI 原生 :generateContent）；
+# 密钥只写环境变量名（api_key_env）。
 
 # ---------- [* 1/6 REQUIRED] 文本生成模型连接池 [models.<别名>] 与阶段路由 [stages] ----------
 [models.fast]
@@ -103,6 +105,16 @@ model = "gpt-4o-mini"                                                           
 [models.writer]
 base = "fast"                                                                               # 可选：继承 fast 的网关与密钥配置
 model = "gpt-4o"                                                                            # * 必填：写叙事/社交记忆/画像的强模型
+# concurrency = 16                                                                          # 可选
+# timeout_seconds = 300                                                                     # 可选
+# extra_headers = { "x-custom-app-id" = "your-app" }                                        # 可选
+# extra_body = { reasoning_effort = "high" }                                                # 可选
+
+# Google Gemini 原生协议示例（base_url 默认官方 https://generativelanguage.googleapis.com/v1beta，auth_header 默认 x-goog-api-key）：
+# [models.gemini]
+# provider = "gemini"
+# api_key_env = "GEMINI_API_KEY"
+# model = "gemini-2.5-flash"
 
 [stages]
 default = { model = "fast" }                                                                # * 必填：默认兜底阶段路由（覆盖全部未单列阶段）
@@ -195,8 +207,18 @@ sources = ["conversation/transcript.ambient", "media/audio"]
 enabled = true
 sources = ["conversation/*", "media/audio"]
 
-# 外部记忆框架插件（可选，默认关闭）：
+# 外部记忆框架插件（默认关闭；按需开启，分为本地库模式与远端 HTTP 服务模式）：
 # [memory_types.mem0]
 # enabled = true
 # sources = ["conversation/agent.session"]
 # options = { mode = "local", top_k = 20, use_kristal_models = true }
+#
+# [memory_types.hindsight]
+# enabled = true
+# sources = ["conversation/*", "media/audio"]
+# options = { base_url = "http://127.0.0.1:8888", budget = "mid" }
+#
+# [memory_types.graphiti]
+# enabled = true
+# sources = ["conversation/*", "media/audio"]
+# options = { provider = "falkordb", host = "127.0.0.1", port = 6379, use_kristal_models = true }

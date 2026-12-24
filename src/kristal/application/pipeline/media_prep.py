@@ -250,8 +250,14 @@ def unpack_items_files(ctx, domain: str, user: str, obs, profile, items: dict[st
             if not tok:
                 continue
             if tok in unpack_store and isinstance(unpack_store[tok], list):
-                out.setdefault(iid, {})[f_idx] = [UnpackedBlock.from_dict(x) for x in unpack_store[tok] if isinstance(x, dict)]
-                continue
+                cached_blocks = [UnpackedBlock.from_dict(x) for x in unpack_store[tok] if isinstance(x, dict)]
+                derived_bids = [b["ref"]["blob_id"] for ub in cached_blocks for b in ub.blocks
+                                if isinstance(b.get("ref"), dict) and b["ref"].get("blob_id")]
+                if all(ctx.blobs.get(bid) is not None for bid in derived_bids):
+                    if derived_bids:
+                        ctx.items.link_blobs(domain, user, iid, derived_bids)
+                    out.setdefault(iid, {})[f_idx] = cached_blocks
+                    continue
             if unpacker is None or isinstance(unpacker, NoopFileUnpacker):
                 continue
             pending_bindings.append((iid, f_idx, tok))

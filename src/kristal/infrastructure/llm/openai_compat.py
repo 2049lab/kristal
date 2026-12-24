@@ -40,11 +40,14 @@ def header_pairs(value: Any, where: str) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(value.items()))
 
 
+AUTH_HEADERS = ("bearer", "api-key", "x-goog-api-key")
+
+
 @dataclass(frozen=True)
 class Endpoint:
     base_url: str
     api_key: str
-    auth_header: str = "bearer"    # bearer / api-key
+    auth_header: str = "bearer"    # bearer / api-key / x-goog-api-key
     extra_headers: tuple[tuple[str, str], ...] = ()   # 服务商要求的额外请求头（配置里写成对象），每次调用都带上
     timeout_seconds: float = 120
     max_retries: int = 3
@@ -52,9 +55,13 @@ class Endpoint:
 
 
 def auth_headers(ep: Endpoint) -> dict[str, str]:
+    if ep.auth_header not in AUTH_HEADERS:
+        raise ValueError(f"auth_header 只能是 {' / '.join(AUTH_HEADERS)}：{ep.auth_header}")
     h = {"Content-Type": "application/json", **dict(ep.extra_headers)}
     if ep.auth_header == "bearer":
         h["Authorization"] = f"Bearer {ep.api_key}"
+    elif ep.auth_header == "x-goog-api-key":
+        h["x-goog-api-key"] = ep.api_key
     else:
         h["api-key"] = ep.api_key
     return h
@@ -131,8 +138,8 @@ class OpenAICompatClient:
     def __init__(self, ep: Endpoint, client: httpx.Client | None = None):
         if not ep.base_url or not ep.api_key:
             raise ValueError("OpenAI 兼容客户端需要 base_url 和 api_key")
-        if ep.auth_header not in ("bearer", "api-key"):
-            raise ValueError(f"auth_header 只能是 bearer / api-key：{ep.auth_header}")
+        if ep.auth_header not in AUTH_HEADERS:
+            raise ValueError(f"auth_header 只能是 {' / '.join(AUTH_HEADERS)}：{ep.auth_header}")
         self.ep = ep
         self._client = client or httpx.Client(timeout=httpx.Timeout(ep.timeout_seconds, connect=10), trust_env=False)
         self._slots = threading.BoundedSemaphore(max(1, ep.concurrency))

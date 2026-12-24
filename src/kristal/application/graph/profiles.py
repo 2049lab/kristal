@@ -155,7 +155,9 @@ class PersonProfiles:
         is_user = p.person_type == "user"
         subject = ProfileSubject(p.person_id, frozenset(codes | ({ME} if is_user else set())), is_user)
         material = model.profile_material(UserKey(d, u), unit, subject, self.rt.reader)
-        return material, model.profile_guide, (model.profile_sections(subject) if material else []), subject
+        all_sections = model.profile_sections(subject)
+        sections = all_sections if material else [s for s in all_sections if s.by == "code"]
+        return material, model.profile_guide, sections, subject
 
     def _update(self, d: str, u: str, p: PersonRecord, source: str, unit: str, trace: str) -> bool:
         origin = (source, unit) if source else None

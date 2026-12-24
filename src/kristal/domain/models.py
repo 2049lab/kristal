@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, ClassVar
 
@@ -272,6 +272,7 @@ class ItemRecord(_EnumFields):
     thread_id: str = ""                # 标的物归组（concepts §6.2）；写入时补上默认值，之后不变
     observation_id: str | None = None  # 进入观察层后归入的 Observation
     received_version: int = 0          # T2 已经收进素材线的版本（internals/pipeline.md §6.3）
+    deleted_ms: int | None = None      # 删除墓碑：已入素材线的原文被删除、等 T2 作废重切后物理删除（concepts §6.7）
 
     def __setattr__(self, name: str, value: Any) -> None:
         super().__setattr__(name, _processing(value) if name == "processing" else value)
@@ -282,9 +283,19 @@ class ItemRecord(_EnumFields):
 
     @property
     def in_observation(self) -> bool:
-        """进入观察层的原文是证据，不能单独删除：pending、skipped 之外的都算进入了。"""
+        """已经进入观察层：pending、skipped 之外的都算进入了。"""
         return self.processing.get(Stage.SEGMENTING, StageStatus.PENDING) not in (StageStatus.PENDING,
                                                                                     StageStatus.SKIPPED)
+
+    @property
+    def deleted(self) -> bool:
+        return self.deleted_ms is not None
+
+    def tombstone(self, at_ms: int, updated_at: str) -> ItemRecord:
+        """删除 = 覆盖成空：版本加 1、重新等 T2 收进来（它参与的段作废重切），内容立即清掉（文件引用随之解除），
+        external_id 改为按 item_id 唯一的内部占位符立即释放幂等键（删后马上重写同一 external_id 时直接按新数据插入）。"""
+        return replace(self, external_id=f"~deleted:{self.item_id}", payload={}, version=self.version + 1,
+                       updated_at=updated_at, deleted_ms=at_ms, processing={s: StageStatus.PENDING for s in Stage})
 
     def caller_fields(self) -> dict[str, Any]:
         """调用方字段（不含 visibility），用于判断内容是否变化。"""

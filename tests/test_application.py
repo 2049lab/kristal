@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from kristal.api.access.authorization import ApproveRequest, PermissionPutRequest, TicketGrant, TicketReadRequest
 from kristal.api.common import Access, Caller
-from kristal.api.capture.items import ItemsBatchRequest, ReprocessRequest
+from kristal.api.capture.items import ItemsBatchRequest, ItemsGetRequest, ReprocessRequest
 from kristal.api.objects import PermissionTarget
 from kristal.api.graph.persons import (AssignRequest, MergeRequest, PersonCreateRequest, PersonPatchRequest,
                                           RelationCreateRequest)
@@ -299,33 +299,46 @@ def test_delete_filter_time_range_is_instant(svc):
             DataDeleteRequest.model_validate({"filter": {"occurred_at": bad}})
 
 
-def test_delete_refused_once_in_observation(svc):
-    """进入观察层的原文（segmenting 不是 pending / skipped）不能删，按条件删时跳过。"""
+def test_delete_attached_item_leaves_tombstone_and_hides_it(svc):
+    """已归入素材线的原文也能删（concepts §6.7）：立即对所有读取“不存在”，库里留墓碑（版本 +1、内容清空、pending）
+    等 T2 撤回；按条件删除不再跳过它。"""
+    from kristal.api.capture.items import DataDeleteRequest
     from kristal.domain.models import Stage, StageStatus
     rec = svc.ctx.items.get("demo", "u_alice", "itm_101")
-    rec.processing[Stage.SEGMENTING] = StageStatus.RUNNING
+    rec.processing[Stage.SEGMENTING], rec.observation_id = StageStatus.RUNNING, "obs_1"
     svc.ctx.items.update(rec, rec.version)
-    with pytest.raises(DomainError) as e:
-        svc.items.delete(REC, "itm_101")
-    assert e.value.http_status == 409 and "segment_count" in e.value.details
-    from kristal.api.capture.items import DataDeleteRequest
+    svc.items.delete(REC, "itm_101")
+    tomb = svc.ctx.items.get("demo", "u_alice", "itm_101", with_deleted=True)
+    assert tomb.deleted and tomb.version == rec.version + 1 and tomb.payload == {}
+    assert tomb.processing[Stage.SEGMENTING] is StageStatus.PENDING
+    for read in (lambda: svc.items.get(AS, "itm_101", Access()), lambda: svc.items.delete(REC, "itm_101"),
+                 lambda: svc.items.lookup(REC, "media", rec.external_id)):
+        with pytest.raises(DomainError) as e:
+            read()
+        assert e.value.http_status == 404
+    assert svc.items.get_many(AS, ItemsGetRequest(item_ids=["itm_101"]))["not_found"] == ["itm_101"]
     did = svc.items.delete_by_filter(REC, DataDeleteRequest())["deletion_id"]
     st = svc.items.deletion_status(REC, did)
-    assert st["skipped"] == 1 and st["deleted"] == 2
+    assert st["skipped"] == 0 and st["deleted"] == 2   # 墓碑不再出现在列表里，其余两条照常删
 
 
-def test_delete_refused_when_requeued_item_already_has_segments(svc):
-    """重新处理、订正、覆盖后状态回到 pending，但已经成段的原文仍是证据，不能趁这个空档删掉。"""
+def test_delete_falls_back_to_tombstone_when_t1_attaches_concurrently(svc):
+    """读到时还没归入素材线、物理删除前 T1 刚把它挂上：条件删除失败，重读后改打墓碑，不会漏掉已经成段的内容。"""
     from kristal.domain.models import Stage, StageStatus
-    rec = svc.ctx.items.get("demo", "u_alice", "itm_101")
-    rec.processing[Stage.SEGMENTING], rec.observation_id = StageStatus.PENDING, "obs_1"
-    svc.ctx.items.update(rec, rec.version)
-    svc.ctx.segment_count = lambda item: 2 if item.item_id == "itm_101" else 0
-    with pytest.raises(DomainError) as e:
-        svc.items.delete(REC, "itm_101")
-    assert e.value.http_status == 409 and e.value.details["segment_count"] == 2
-    svc.ctx.segment_count = lambda item: 0   # 还没成段的 pending 原文照常能删
+    repo = svc.ctx.items
+    orig = repo.delete_unattached
+
+    def t1_first(rec):
+        cur = repo.get(rec.account_domain, rec.user_id, rec.item_id)
+        cur.processing[Stage.SEGMENTING], cur.observation_id = StageStatus.RUNNING, "obs_1"
+        repo.update(cur, cur.version)
+        repo.delete_unattached = orig
+        return orig(rec)
+
+    repo.delete_unattached = t1_first
     svc.items.delete(REC, "itm_101")
+    tomb = repo.get("demo", "u_alice", "itm_101", with_deleted=True)
+    assert tomb is not None and tomb.deleted and tomb.observation_id == "obs_1"
 
 
 def test_identify_runs_in_place_without_pipeline(svc):

@@ -265,6 +265,31 @@ class PipelineRuntime:
     def reprocess(self, item: ItemRecord, stages: Sequence[Stage], trace: str) -> None:
         self._regenerate(item, trace, "reprocess")
 
+    def item_deleted(self, tomb: ItemRecord, trace: str, before: ItemRecord | None = None) -> None:
+        self.items_deleted([(tomb, before or tomb)], trace)
+
+    def items_deleted(self, deleted: Sequence[tuple[ItemRecord, ItemRecord]], trace: str) -> None:
+        """已归入素材线的原文被删除（打了墓碑，concepts §6.7）：按素材线合并唤醒 T2（车道按删除前的内容时间选，
+        同一条素材线里有实时车道的就走实时车道），作废它们参与的段、重切其余内容。
+        便签丢了，巡检按“pending 太久”补发 T1，T1 见到墓碑同样只唤醒 T2。"""
+        if not deleted:
+            return
+        by_obs: dict[tuple[str, str, str], Lane] = {}
+        for tomb, before in deleted:
+            if not tomb.observation_id:
+                continue
+            key = (tomb.account_domain, tomb.user_id, tomb.observation_id)
+            lane = self._lane(before)
+            if by_obs.get(key) is not Lane.RT:
+                by_obs[key] = lane
+        tasks = [Task(TaskName.SEGMENT, {"account_domain": d, "user_id": u, "observation_id": oid},
+                      f"obs:{oid}", lane, trace) for (d, u, oid), lane in by_obs.items()]
+        step("原文删除", f"{len(deleted)} 条已入素材线的原文删除：合并唤醒 {len(tasks)} 条素材线的 T2 作废重切",
+             tombstones=[(t.item_id, t.version, t.observation_id) for t, _ in deleted],
+             observations=[oid for _, _, oid in by_obs])
+        if tasks:
+            self.dispatcher.submit_many(tasks)
+
     def visibility_changed(self, item: ItemRecord, tightened: bool, trace: str = "-") -> None:
         """变严：立即沿血缘把新的组并进下游配料表（只改配料表），保证不多给任何人；然后异步重新生成恢复可读性。
         变宽：配料表暂时还是严的，最多少给一些人，重新生成后再放宽（concepts §6.7）。"""

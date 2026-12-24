@@ -12,6 +12,7 @@
 | `test_domain.py`、`test_domain_pipeline.py` | 读取判定、权限设置、写入校验、时区与周期、Unit 展开、切段、配料表、提示词的输出解析 |
 | `test_application.py` | 各用例：写入、thread、发生时间、删除规则、身份比对、读取与授权 |
 | `test_pipeline.py`、`test_idempotent_tasks.py` | 生产链路端到端（假时钟手动驱动）：多文件合段、重复投递、覆盖、尾部静默、密级变严、注销、上下文包、扩展不改编排 |
+| `test_item_deletion.py` | 删除原文的级联：过去的日子 / 正在录音时删除、删除后读不到、删后再写、和 T2 / 覆盖 / 并发删除 / 并发写入交错、巡检兜底、flush、社交图谱撤回；墓碑的仓储契约（内存、SQLite、MySQL）和没有墓碑列时的兼容 |
 | `test_life_events.py`、`test_persons.py`、`test_profiles.py`、`test_speaker_bindings.py`、`test_interpretation.py` | 人生事件、人物、画像、说话人绑定、画像解读 |
 | `test_api_e2e.py`、`test_platform_chains.py` | HTTP 层：信封、错误码、签名、根路径、令牌；管理、配置、文件（签名地址）、票据、权限设置、审计 |
 | `test_pipeline_repo.py`、`test_person_repo.py`、`test_life_events.py` | 仓储契约：内存、SQLite、MySQL 跑同一套 |

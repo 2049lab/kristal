@@ -53,17 +53,18 @@ def get_item(item_id: str, access: Access = Depends(access_query), c: Caller = C
     return s.items.get(c, item_id, access)
 
 
-@router.delete("/v1/items/{item_id}", tags=["删除"], status_code=204, summary="删除一条（进入观察层的证据不能删）")
-def delete_item(item_id: str, c: Caller = CallerDep, s: Services = ServicesDep):
-    s.items.delete(c, item_id)
-    return Response(status_code=204)
+@router.delete("/v1/items/{item_id}", tags=["删除"], status_code=202,
+               summary="删除一条（立即读不到；已进入观察层的，段和记忆随后异步更新）")
+def delete_item(item_id: str, request: Request, c: Caller = CallerDep, s: Services = ServicesDep):
+    s.items.delete(c, item_id, trace=request.state.trace_id)
+    return Response(status_code=202)
 
 
 @router.post("/v1/data:delete", tags=["删除"], status_code=202, responses={202: {"model": DeletionResponse}},
              summary="按条件删除")
-def delete_by_filter(body: DataDeleteRequest, c: Caller = CallerDep, s: Services = ServicesDep):
+def delete_by_filter(body: DataDeleteRequest, request: Request, c: Caller = CallerDep, s: Services = ServicesDep):
     from fastapi.responses import JSONResponse
-    return JSONResponse(s.items.delete_by_filter(c, body), status_code=202)
+    return JSONResponse(s.items.delete_by_filter(c, body, trace=request.state.trace_id), status_code=202)
 
 
 @router.get("/v1/data/deletions/{deletion_id}", tags=["删除"], responses={200: {"model": DeletionStatus}},

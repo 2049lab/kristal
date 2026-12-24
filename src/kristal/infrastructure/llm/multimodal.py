@@ -25,9 +25,10 @@ from loguru import logger
 from kristal.domain.ports import (MediaAnalyzeInput, MediaAnalyzer, MediaClip, MediaDescribeInput, MediaDescriber,
                                   NoopMediaAnalyzer, NoopMediaDescriber)
 
-from .openai_compat import Endpoint, OpenAICompatClient, header_pairs
-from .router import (LlmConfigError, ModelEntry, PROVIDERS, StageEntry, _ENDPOINT_KEYS, _MODEL_KEYS, _obj,
-                     _resolve_models, _resolve_stages)
+from .gemini import GEMINI_DEFAULT_AUTH_HEADER, GEMINI_DEFAULT_BASE_URL
+from .openai_compat import AUTH_HEADERS, Endpoint, OpenAICompatClient, header_pairs
+from .router import (_CLIENT_BY_PROVIDER, LlmConfigError, ModelEntry, PROVIDERS, StageEntry, _ENDPOINT_KEYS,
+                     _MODEL_KEYS, _obj, _resolve_models, _resolve_stages)
 
 MULTIMODAL_STAGES: dict[str, str] = {
     "image": "observation.describe.image",
@@ -683,6 +684,14 @@ def _resolve_multimodal_entry(cfg: Mapping[str, Any], models: dict[str, ModelEnt
     model_name = cfg_dict.get("model") or (base_entry.model if base_entry else "")
     if provider == "openai" and not (ep.get("base_url") and ep.get("api_key_env") and model_name):
         raise LlmConfigError("multimodal 需要 base_url、api_key_env、model（或经 base 继承）")
+    if provider == "gemini":
+        if not (ep.get("api_key_env") and model_name):
+            raise LlmConfigError("multimodal 需要 api_key_env、model（base_url 可省，默认官方 Gemini v1beta）")
+        if not ep.get("base_url"):
+            ep["base_url"] = GEMINI_DEFAULT_BASE_URL
+        ep.setdefault("auth_header", GEMINI_DEFAULT_AUTH_HEADER)
+    if "auth_header" in ep and ep["auth_header"] not in AUTH_HEADERS:
+        raise LlmConfigError(f"multimodal.auth_header 只能是 {AUTH_HEADERS}：{ep['auth_header']}")
     extra_body = {**(base_entry.extra_body if base_entry else {}),
                   **_obj(cfg_dict.get("extra_body", {}), "multimodal.extra_body")}
     stream = bool(cfg_dict["stream"]) if cfg_dict.get("stream") is not None else (
@@ -695,7 +704,7 @@ def _resolve_multimodal_entry(cfg: Mapping[str, Any], models: dict[str, ModelEnt
 
 
 def build_multimodal_suite(raw: Mapping[str, Any], secret: Callable[[str], str | None], *,
-                           client_factory: Callable[[Endpoint], Any] = OpenAICompatClient) -> tuple[MediaDescriber, MediaAnalyzer]:
+                           client_factory: Callable[[Endpoint], Any] | None = None) -> tuple[MediaDescriber, MediaAnalyzer]:
     """按配置同时组装内嵌块 `MediaDescriber` 与独立媒体 `MediaAnalyzer`（共享同一组底层 HTTP 客户端与限流信号量）。"""
     mm_raw = raw.get("multimodal")
     stages_raw = _obj(raw.get("stages", {}), "stages") if raw.get("stages") else {}
@@ -721,29 +730,30 @@ def build_multimodal_suite(raw: Mapping[str, Any], secret: Callable[[str], str |
     if not targets:
         return NoopMediaDescriber(), NoopMediaAnalyzer()
 
-    clients: dict[str, OpenAICompatClient] = {}
-    shared: dict[tuple, OpenAICompatClient] = {}
+    clients: dict[str, Any] = {}
+    shared: dict[tuple, Any] = {}
     for m, _ in targets.values():
-        if m.provider != "openai" or m.name in clients:
+        if m.provider == "mock" or m.name in clients:
             continue
         env = m.endpoint["api_key_env"]
         key = secret(env)
         if not key:
             raise LlmConfigError(f"多模态模型 {m.name} 的密钥环境变量 {env} 为空")
         ep = Endpoint(**{k: v for k, v in m.endpoint.items() if k != "api_key_env"}, api_key=key)
-        ident = (ep, m.model)
-        clients[m.name] = shared.get(ident) or shared.setdefault(ident, client_factory(ep))
+        factory = client_factory or _CLIENT_BY_PROVIDER[m.provider]
+        ident = (m.provider, ep, m.model)
+        clients[m.name] = shared.get(ident) or shared.setdefault(ident, factory(ep))
     describer = SimpleMultimodalDescriber(targets, clients, max_media_bytes=max_bytes)
     return describer, SimpleMultimodalAnalyzer(describer)
 
 
 def build_media_describer(raw: Mapping[str, Any], secret: Callable[[str], str | None], *,
-                          client_factory: Callable[[Endpoint], Any] = OpenAICompatClient) -> MediaDescriber:
+                          client_factory: Callable[[Endpoint], Any] | None = None) -> MediaDescriber:
     describer, _ = build_multimodal_suite(raw, secret, client_factory=client_factory)
     return describer
 
 
 def build_media_analyzer(raw: Mapping[str, Any], secret: Callable[[str], str | None], *,
-                         client_factory: Callable[[Endpoint], Any] = OpenAICompatClient) -> MediaAnalyzer:
+                         client_factory: Callable[[Endpoint], Any] | None = None) -> MediaAnalyzer:
     _, analyzer = build_multimodal_suite(raw, secret, client_factory=client_factory)
     return analyzer

@@ -65,7 +65,7 @@ python -m benchmarks.locomo.runner --preset fusion_segments --config local/krist
 python -m benchmarks.longmemeval.runner --preset fusion_segments --config local/kristal_eval.toml --max-cases 2 --max-sessions 3
 python -m benchmarks.meetingqa.runner --preset fusion_segments --config local/kristal_eval.toml --max-sessions 3 --max-questions 3
 python -m benchmarks.groupmembench.runner --preset fusion_segments --config local/kristal_eval.toml --max-sessions 1 --max-questions 3
-python -m benchmarks.perltqa.runner --preset full_zh --config local/kristal_eval.toml --max-cases 1 --max-sessions 2 --max-questions 4
+python -m benchmarks.perltqa.runner --preset zh_fast_fusion_segments --config local/kristal_eval.toml --max-cases 1 --max-sessions 2 --max-questions 4
 ```
 
 To re-evaluate a different retrieval preset against an already-ingested SQLite database without re-running ingestion, pass `--out-dir <existing_run_dir> --skip-ingest`. To cap client-side request rates against provider quotas, pass `--max-rpm <N> --max-tpm <M>`.
@@ -169,26 +169,42 @@ To re-evaluate a different retrieval preset against an already-ingested SQLite d
 
 ## 6. Reproducing PerLTQA (ZH, 8,593 Questions, ACL SIGHAN 2024)
 
-`benchmarks.perltqa.runner` evaluates all **8,593 Chinese personal memory questions** across **32 isolated protagonists** (`357` `profile`, `897` `social_relationship`, `4,501` `events`, and `2,838` `dialogues`) from the official [`Elvin-Yiming-Du/PerLTQA`](https://github.com/Elvin-Yiming-Du/PerLTQA) dataset (`Dataset/zh/perltmem.json` SHA-256 `5869ee39e944cf835af5c163c5213723bd2d30c44eb6705271031a644ee0ab7b`, `Dataset/zh/perltqa.json` SHA-256 `aa19a0623312b5ffe1153ee5d04e20e0d054ba27eccc4f35baa9710a6e8ca9bd`).
+`benchmarks.perltqa.runner` evaluates all **8,593 Chinese personal memory questions** across **32 isolated protagonists** (`357` `profile`, `897` `social_relationship`, `4,501` `events`, and `2,838` `dialogues`; `302` social relationships, `721` dated personal events, and `695` historical dialogues) from the official [`Elvin-Yiming-Du/PerLTQA`](https://github.com/Elvin-Yiming-Du/PerLTQA) dataset (`Dataset/zh/perltmem.json` SHA-256 `5869ee39e944cf835af5c163c5213723bd2d30c44eb6705271031a644ee0ab7b`, `Dataset/zh/perltqa.json` SHA-256 `aa19a0623312b5ffe1153ee5d04e20e0d054ba27eccc4f35baa9710a6e8ca9bd`).
 
 ### Protocol & Anti-Leakage Guarantees
 
-1. **Zero ground-truth leakage**: `perltqa.json` (`Question`, `Answer`, `Reference Memory`, `Memory Anchors`) and internal link codes (`Characters`, `Last Accessed Time`, dialogue `events` IDs) are stripped prior to `EvalCase.payload` construction.
-2. **Isolated protagonist workspaces**: Each protagonist is ingested under an isolated `user_id` (`perlt_u_<idx>`) mapping `profile` to `Person("me")`, `social_relationship` to `Person` entries, `events` to `conversation/transcript.ambient`, and `dialogues` to `conversation/agent.session` / `conversation/chat.im`.
-3. **Dual metrics & upstream export**: Reports LLM-as-a-Judge Accuracy (overall micro, 4-category macro, and per-protagonist), ACL SIGHAN 2024 Eq. (5) Memory Anchor MAP (`anchor_map`), character-level Token F1, and `hypotheses.jsonl`.
+1. **Zero ground-truth leakage**: `perltqa.json` (`Question`, `Answer`, `Reference Memory`, `Memory Anchors`) and internal link codes (`Characters`, `Last Accessed Time`, dialogue `events` IDs) are stripped prior to `EvalCase.payload` construction. `Reference Memory` and `Memory Anchors` remain in `QuestionItem.extra` solely for post-hoc recall metrics and wrong-case auditing.
+2. **Isolated protagonist workspaces**: Each protagonist is ingested under an isolated `user_id` (`perlt_u_<idx>`) mapping `profile` to `Person("me")`, `social_relationship` to `Person` entries plus relationship summary dossiers, `events` to `conversation/transcript.ambient` (sorted chronologically with exact month-end and partial-year date handling), and `dialogues` to `conversation/agent.session` / `conversation/chat.im`, while enforcing Chinese fact extraction so Chinese entity names and relationship labels are preserved verbatim.
+3. **Official metrics & upstream export**: Reports LLM-as-a-Judge Accuracy (overall micro across all `8,593` questions, unweighted 4-category macro across `profile` / `social_relationship` / `events` / `dialogues`, and per-protagonist breakdowns), ACL SIGHAN 2024 Eq. (5) Memory Anchor MAP (`anchor_map`), character-level Token F1, and `hypotheses.jsonl` (`{"question_id", "case_id", "category", "question", "golden_answer", "hypothesis"}`).
 
-### Step-by-Step Full Evaluation (`zh_fast_fusion_segments`)
+### Full 8,593-Question Results (`zh_fast_fusion_segments`)
 
-```bash
-python -m pip install -e ".[mem0,zh]"
-export HINDSIGHT_BASE_URL="http://127.0.0.1:8888"
-# Optional for air-gapped environments: export KRISTAL_PERLTQA_DIR="/path/to/perltqa_dir"
+| Category | Questions | Raw LLM Judge | Audited Accuracy | Memory Anchor MAP |
+|---|---:|---:|---:|---:|
+| `profile` | 357 | **100.00%** (357/357) | **100.00%** (357/357) | 79.83% |
+| `social_relationship` | 897 | 93.87% (842/897) | **99.78%** (895/897) | 73.81% |
+| `dialogues` | 2,838 | 92.49% (2,625/2,838) | **97.39%** (2,764/2,838) | 75.92% |
+| `events` | 4,501 | 89.47% (4,027/4,501) | **92.91%** (4,182/4,501) | 72.70% |
+| **Overall (Micro, 8,593 QA)** | **8,593** | **91.37%** (7,851/8,593) | **95.40%** (8,198/8,593) | **74.17%** |
+| **4-Category Macro Mean** | — | **93.96%** | **97.52%** | — |
 
-python -m benchmarks.perltqa.runner \
-  --preset zh_fast_fusion_segments \
-  --config local/kristal_eval.toml \
-  --out-dir benchmarks/results/perltqa/reproduction_full \
-  --case-workers 3 \
-  --workers 2 \
-  --cleanup-remote
-```
+### Step-by-Step Full 8,593-Question Run (`zh_fast_fusion_segments`)
+
+1. Install Kristal with Mem0 and Chinese tokenization support in a Python 3.11+ environment:
+   ```bash
+   python -m pip install -e ".[mem0,zh]"
+   ```
+2. Start a dedicated open-source Hindsight HTTP service (`hindsight-api==1.3.2` with embedded `pg0-embedded==0.18.1`, see Section 4 Step 2) on port `8888`.
+3. Copy `benchmarks/configs/public_template.toml` to `local/kristal_eval.toml`, configure your OpenAI-compatible generation, embedding, and rerank endpoints, and run all 32 protagonists (`8,593` questions) across isolated concurrent case workers (`--cleanup-remote` deletes temporary per-protagonist Hindsight banks upon completion):
+   ```bash
+   export HINDSIGHT_BASE_URL="http://127.0.0.1:8888"
+   # Optional for air-gapped environments: export KRISTAL_PERLTQA_DIR="/path/to/perltqa_dir"
+
+   python -m benchmarks.perltqa.runner \
+     --preset zh_fast_fusion_segments \
+     --config local/kristal_eval.toml \
+     --out-dir benchmarks/results/perltqa/reproduction_full \
+     --case-workers 3 \
+     --workers 2 \
+     --cleanup-remote
+   ```

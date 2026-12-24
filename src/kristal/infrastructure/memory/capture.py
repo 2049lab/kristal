@@ -21,6 +21,8 @@ from kristal.domain.models import BlobRecord, ItemRecord, Stage, StageStatus
 
 
 class MemoryItemRepo:
+    """读取方法默认过滤删除墓碑（ItemRepo 的约定）；_mine 含墓碑，_live 不含。"""
+
     def __init__(self) -> None:
         self._items: dict[str, ItemRecord] = {}
         self._derived_blobs: dict[str, set[str]] = defaultdict(set)
@@ -29,10 +31,18 @@ class MemoryItemRepo:
     def _mine(self, domain: str, user: str):
         return [i for i in self._items.values() if (i.account_domain, i.user_id) == (domain, user)]
 
-    def get(self, domain: str, user: str, item_id: str) -> ItemRecord | None:
+    def _live(self, domain: str, user: str):
+        return [i for i in self._mine(domain, user) if not i.deleted]
+
+    def supports_tombstones(self) -> bool:
+        return True
+
+    def get(self, domain: str, user: str, item_id: str, with_deleted: bool = False) -> ItemRecord | None:
         with self._lock:
             i = self._items.get(item_id)
-            return copy.deepcopy(i) if i and (i.account_domain, i.user_id) == (domain, user) else None
+            if i is None or (i.account_domain, i.user_id) != (domain, user) or (i.deleted and not with_deleted):
+                return None
+            return copy.deepcopy(i)
 
     def get_many(self, domain: str, user: str, item_ids: Sequence[str]) -> dict[str, ItemRecord]:
         out = {}
@@ -42,22 +52,24 @@ class MemoryItemRepo:
                 out[iid] = rec
         return out
 
-    def find(self, domain: str, user: str, app_id: str, kind: str, external_id: str) -> ItemRecord | None:
+    def find(self, domain: str, user: str, app_id: str, kind: str, external_id: str,
+             with_deleted: bool = False) -> ItemRecord | None:
         with self._lock:
-            hit = next((i for i in self._mine(domain, user)
+            hit = next((i for i in (self._mine if with_deleted else self._live)(domain, user)
                         if (i.owner_app_id, i.kind, i.external_id) == (app_id, kind, external_id)), None)
             return copy.deepcopy(hit) if hit else None
 
     def thread_sibling(self, domain: str, user: str, app_id: str, thread_id: str,
                        exclude: str | None) -> ItemRecord | None:
         with self._lock:
-            hit = next((i for i in self._mine(domain, user) if i.owner_app_id == app_id and i.thread_id == thread_id
+            hit = next((i for i in self._live(domain, user) if i.owner_app_id == app_id and i.thread_id == thread_id
                         and i.item_id != exclude), None)
             return copy.deepcopy(hit) if hit else None
 
     def insert(self, rec: ItemRecord) -> bool:
         with self._lock:
-            if self.find(rec.account_domain, rec.user_id, rec.owner_app_id, rec.kind, rec.external_id) is not None:
+            if self.find(rec.account_domain, rec.user_id, rec.owner_app_id, rec.kind, rec.external_id,
+                         with_deleted=True) is not None:
                 return False
             self._items[rec.item_id] = copy.deepcopy(rec)
             return True
@@ -68,6 +80,8 @@ class MemoryItemRepo:
             if cur is None or cur.version != expected_version:
                 return False
             self._items[rec.item_id] = copy.deepcopy(rec)
+            if rec.deleted:
+                self._derived_blobs.pop(rec.item_id, None)
             return True
 
     def put(self, rec: ItemRecord) -> None:
@@ -75,21 +89,24 @@ class MemoryItemRepo:
         with self._lock:
             self._items[rec.item_id] = copy.deepcopy(rec)
 
-    def delete(self, domain: str, user: str, item_id: str) -> None:
+    def delete_unattached(self, rec: ItemRecord) -> bool:
         with self._lock:
-            i = self._items.get(item_id)
-            if i and (i.account_domain, i.user_id) == (domain, user):
-                del self._items[item_id]
-                self._derived_blobs.pop(item_id, None)
+            cur = self._items.get(rec.item_id)
+            if cur is None or (cur.account_domain, cur.user_id) != (rec.account_domain, rec.user_id) \
+                    or cur.version != rec.version or cur.observation_id is not None:
+                return False
+            del self._items[rec.item_id]
+            self._derived_blobs.pop(rec.item_id, None)
+            return True
 
     def of_user(self, domain: str, user: str, owner_app_id: str | None = None) -> list[ItemRecord]:
         with self._lock:
-            return [copy.deepcopy(i) for i in self._mine(domain, user)
+            return [copy.deepcopy(i) for i in self._live(domain, user)
                     if owner_app_id is None or i.owner_app_id == owner_app_id]
 
     def page_of_owner(self, domain, user, owner_app_id, after_item_id, limit, kinds=(), external_ids=()):
         with self._lock:
-            rows = sorted((i for i in self._mine(domain, user) if i.owner_app_id == owner_app_id
+            rows = sorted((i for i in self._live(domain, user) if i.owner_app_id == owner_app_id
                            and i.item_id > after_item_id and (not kinds or i.kind in kinds)
                            and (not external_ids or i.external_id in external_ids)), key=lambda i: i.item_id)
             return [copy.deepcopy(i) for i in rows[:limit]]
@@ -97,7 +114,7 @@ class MemoryItemRepo:
     def list_light(self, domain: str, user: str, *, owner_app_ids: Sequence[str] = (), kinds: Sequence[str] = (),
                    thread_ids: Sequence[str] = (), external_ids: Sequence[str] = ()) -> list[ItemRecord]:
         with self._lock:
-            return [replace(copy.deepcopy(i), payload={}) for i in self._mine(domain, user)
+            return [replace(copy.deepcopy(i), payload={}) for i in self._live(domain, user)
                     if (not owner_app_ids or i.owner_app_id in owner_app_ids)
                     and (not kinds or str(i.kind) in kinds or i.kind in kinds)
                     and (not thread_ids or i.thread_id in thread_ids)
@@ -105,26 +122,26 @@ class MemoryItemRepo:
 
     def referencing_blob(self, domain: str, user: str, blob_id: str) -> list[ItemRecord]:
         with self._lock:
-            return [copy.deepcopy(i) for i in self._mine(domain, user)
+            return [copy.deepcopy(i) for i in self._live(domain, user)
                     if blob_id in blob_refs(i.payload) or blob_id in self._derived_blobs.get(i.item_id, ())]
 
     def link_blobs(self, domain: str, user: str, item_id: str, blob_ids: Sequence[str]) -> None:
         with self._lock:
             i = self._items.get(item_id)
-            if i is not None and (i.account_domain, i.user_id) == (domain, user):
+            if i is not None and not i.deleted and (i.account_domain, i.user_id) == (domain, user):
                 self._derived_blobs[item_id].update(b for b in blob_ids if b)
 
     def blobs_of_item(self, domain: str, user: str, item_id: str) -> list[str]:
         with self._lock:
             i = self._items.get(item_id)
-            if i is None or (i.account_domain, i.user_id) != (domain, user):
+            if i is None or i.deleted or (i.account_domain, i.user_id) != (domain, user):
                 return []
             return list(dict.fromkeys([*blob_refs(i.payload), *sorted(self._derived_blobs.get(item_id, ()))]))
 
     def catalog(self, domain: str, user: str) -> list[CatalogRow]:
         with self._lock:
             groups: dict[tuple, list[ItemRecord]] = defaultdict(list)
-            for i in self._mine(domain, user):
+            for i in self._live(domain, user):
                 groups[(i.owner_app_id, i.kind, i.subtype, i.visibility)].append(i)
             return [CatalogRow(o, str(k), s, str(v), len(xs), min((x.occurred_at for x in xs), key=timeutil.ts_key),
                                max((x.occurred_at for x in xs), key=timeutil.ts_key))
@@ -156,7 +173,7 @@ class MemoryItemRepo:
 
     def of_observation(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
         with self._lock:
-            return [copy.deepcopy(i) for i in self._mine(domain, user) if i.observation_id == observation_id]
+            return [copy.deepcopy(i) for i in self._live(domain, user) if i.observation_id == observation_id]
 
     def unsettled(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
         with self._lock:

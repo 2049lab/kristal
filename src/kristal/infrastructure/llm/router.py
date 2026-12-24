@@ -24,10 +24,15 @@ from loguru import logger
 from kristal.domain.ports import GenerationError, Generator, PromptSpec
 from kristal.infrastructure.telemetry.logs import step
 
+from .gemini import GEMINI_DEFAULT_AUTH_HEADER, GEMINI_DEFAULT_BASE_URL, GeminiClient
 from .mock import MockGenerator
-from .openai_compat import Endpoint, OpenAICompatClient, Rejected, extract_json, header_pairs
+from .openai_compat import AUTH_HEADERS, Endpoint, OpenAICompatClient, Rejected, extract_json, header_pairs
 
-PROVIDERS = ("openai", "mock")
+PROVIDERS = ("openai", "gemini", "mock")
+_CLIENT_BY_PROVIDER: dict[str, Callable[[Endpoint], Any]] = {
+    "openai": OpenAICompatClient,
+    "gemini": GeminiClient,
+}
 _MODEL_KEYS = {"base", "provider", "base_url", "api_key_env", "auth_header", "extra_headers", "model",
                "stream", "temperature", "max_tokens", "extra_body", "timeout_seconds", "max_retries", "concurrency"}
 _ENDPOINT_KEYS = ("base_url", "api_key_env", "auth_header", "extra_headers", "timeout_seconds", "max_retries",
@@ -119,7 +124,15 @@ def _resolve_models(raw: dict[str, Any]) -> dict[str, ModelEntry]:
             raise LlmConfigError(f"models.{name}.provider 只能是 {PROVIDERS}：{provider}")
         if provider == "openai" and not (m.get("base_url") and m.get("api_key_env") and m.get("model")):
             raise LlmConfigError(f"models.{name} 需要 base_url、api_key_env、model（或经 base 继承）")
+        if provider == "gemini" and not (m.get("api_key_env") and m.get("model")):
+            raise LlmConfigError(f"models.{name} 需要 api_key_env、model（base_url 可省，默认官方 Gemini v1beta）")
         endpoint = {k: m[k] for k in _ENDPOINT_KEYS if k in m}
+        if provider == "gemini":
+            if not endpoint.get("base_url"):
+                endpoint["base_url"] = GEMINI_DEFAULT_BASE_URL
+            endpoint.setdefault("auth_header", GEMINI_DEFAULT_AUTH_HEADER)
+        if "auth_header" in endpoint and endpoint["auth_header"] not in AUTH_HEADERS:
+            raise LlmConfigError(f"models.{name}.auth_header 只能是 {AUTH_HEADERS}：{endpoint['auth_header']}")
         if "extra_headers" in endpoint:
             try:
                 endpoint["extra_headers"] = header_pairs(endpoint["extra_headers"], f"models.{name}")
@@ -152,7 +165,7 @@ DEFAULT_STAGE = "default"  # stages 里的兜底项：没单独配的阶段都�
 
 class ModelRouter(Generator):
     def __init__(self, models: dict[str, ModelEntry], stages: dict[str, StageEntry],
-                 secret: Callable[[str], str | None], client_factory: Callable[[Endpoint], Any] = OpenAICompatClient):
+                 secret: Callable[[str], str | None], client_factory: Callable[[Endpoint], Any] | None = None):
         self.models, self.stages = models, stages
         self.default = stages.get(DEFAULT_STAGE)
         self.mock = MockGenerator()
@@ -160,7 +173,7 @@ class ModelRouter(Generator):
         shared: dict[tuple, Any] = {}
         for name in sorted({s.model for s in stages.values()}):  # 只为被用到的模型建连接、查密钥
             m = models[name]
-            if m.provider != "openai":
+            if m.provider == "mock":
                 continue
             env = m.endpoint["api_key_env"]
             key = secret(env)
@@ -168,9 +181,10 @@ class ModelRouter(Generator):
                 raise LlmConfigError(f"模型 {name} 的密钥环境变量 {env} 为空（阶段 "
                                      f"{sorted(s.name for s in stages.values() if s.model == name)} 用到了它）")
             ep = Endpoint(**{k: v for k, v in m.endpoint.items() if k != "api_key_env"}, api_key=key)
-            # 同一个连接、同一个模型名（如开 / 关思考的两条配置）共用一个客户端和并发上限
-            ident = (ep, m.model)
-            self._clients[name] = shared.get(ident) or shared.setdefault(ident, client_factory(ep))
+            factory = client_factory or _CLIENT_BY_PROVIDER[m.provider]
+            # 同一个协议、同一个连接、同一个模型名（如开 / 关思考的两条配置）共用一个客户端和并发上限
+            ident = (m.provider, ep, m.model)
+            self._clients[name] = shared.get(ident) or shared.setdefault(ident, factory(ep))
 
     @classmethod
     def from_file(cls, path: str | Path, secret: Callable[[str], str | None], **kw) -> "ModelRouter":

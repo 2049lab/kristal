@@ -7,7 +7,7 @@ from datetime import date, datetime
 from typing import Any, Protocol, Sequence
 
 from ..access.labels import Label
-from ..models import StageStatus
+from ..models import ItemRecord, StageStatus
 from .model import Observation, Segment, SegmentChange
 
 
@@ -24,13 +24,16 @@ class ItemProgress:
 @dataclass
 class CommitBatch:
     """一次 T2 的全部结果，在一个事务里提交（internals/pipeline.md §3.2）：
-    分配 revision → 写新段（INSERT IGNORE，键由内容确定）→ 被替代的段作废 → 写 revision 日志 → 更新 Observation 和原文进度。
+    分配 revision → 写新段（INSERT IGNORE，键由内容确定）→ 被替代的段作废 → 写 revision 日志 → 更新 Observation 和原文进度
+    → 物理删除收进来的删除墓碑（库里的版本仍是收进来的版本时；期间又被重新写入的保留）。
+    原文进度只推进到收进来的版本：提交时库里已经是更新的版本（T2 期间又被覆盖、删除）的保持 pending，交给下一次 T2。
     事务里不调模型：模型都在开事务之前调完。"""
 
     observation: Observation
     new_segments: list[Segment] = field(default_factory=list)
     superseded: list[Segment] = field(default_factory=list)
     items: list[ItemProgress] = field(default_factory=list)
+    tombstones: list[ItemRecord] = field(default_factory=list)
 
 
 class ObservationRepo(Protocol):

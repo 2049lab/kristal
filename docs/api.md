@@ -492,7 +492,7 @@ signature = hex(hmac_sha256(SK, canonical))
 | `40105` | 401 | `nonce_reused` | `X-Nonce` 在时间窗内重复 |
 | `40301` | 403 | `forbidden` | 无权执行此操作，如令牌缺 scope、第三方 app 授权别的 app 的数据 |
 | `40401` | 404 | `not_found` | 不存在，或读取方无权知道它存在 |
-| `40901` | 409 | `conflict` | 状态冲突，如文件哈希不一致、证据被引用不能删 |
+| `40901` | 409 | `conflict` | 状态冲突，如文件哈希不一致、同一条数据正在被并发修改 |
 | `41001` | 410 | `ticket_expired` | 票据已过期或已用完 |
 | `41002` | 410 | `cursor_expired` | 变更流的游标已过期 |
 | `41301` | 413 | `payload_too_large` | 超过大小或数量限制 |
@@ -1448,21 +1448,28 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 
 删除只能删本 app 写入的原文。记忆由服务生成，不能单独删除。用户注销例外：删除这个用户在账号域内的全部数据（[`POST /v1/users:delete`](#post-v1usersdelete)）。
 
-**进入观察层的原文（证据）不能删除**：它是 Segment 的来源，删除要级联重建上层的观察和记忆（[规则](concepts.md#67-原文和身份变化时)）。所以这两个接口只能删还没进入观察层的原文：`processing.segmenting` 为 `skipped` 的（如还没接入观察层的 kind、没有转写的音频），或还在 `pending` 的。用户注销时由平台开通了注销的 app 调用 [`users:delete`](#post-v1usersdelete)，或由平台调用 [`/admin/v1/users:delete`](#post-adminv1usersdelete)，全部删除。
+**进入观察层的原文（证据）也能删除，按“覆盖成空”级联更新**（[规则](concepts.md#67-原文和身份变化时)）：
+
+- **立即生效**：接口返回时原文已经对所有读取方消失：[`GET /v1/items/{item_id}`](#get-v1itemsitem_id)、[`items:get`](#post-v1itemsget)、[`items:list`](#post-v1itemslist)、[`items:lookup`](#get-v1itemslookup)、溯源、数据目录都读不到它；它的归属、不再被任何 Item 引用的文件一并删除。
+- **异步级联**：来源包含它的 Segment 随后作废，同一素材线（同一个 `thread_id`）里其余原文的内容和相邻的段一起重切；各记忆类型按段的变化增量更新，只剩它做证据的记忆会被删除。时效和覆盖、新写入相同（按各记忆类型的防抖）；需要立即生效时，删除后调 [`POST /v1/memories:flush`](#post-v1memoriesflush)。
+- **正在录音的素材线**：还在尾部缓冲里（`processing.segmenting` 为 `running`）的原文同样能删，它的内容不会进入之后闭合的段。
+- **删除后再写**：用同一个 `external_id` 再写入是一条全新的数据（`status: accepted`，新分配 `item_id`、`version` 从 1 开始），按新内容重新生成。
+
+用户注销时由平台开通了注销的 app 调用 [`users:delete`](#post-v1usersdelete)，或由平台调用 [`/admin/v1/users:delete`](#post-adminv1usersdelete)，全部删除。
 
 ### `DELETE /v1/items/{item_id}`
-删除一条还没进入观察层的 Item：内容、归属一并删除，不再被任何 Item 引用的文件一并清理。
+删除一条 Item：内容、归属一并删除，不再被任何 Item 引用的文件一并清理；已进入观察层的，相关的段和记忆随后异步更新（见上）。
 
 **认证**：令牌或 AK/SK（`items:write`），带用户。只有写入它的 app 能删。审计 `items.delete`，产生 `item.deleted` 变更。
 
 **请求**：无请求体。
 
-**响应**：`data` 为 `null`。
+**响应**：202，`data` 为 `null`。返回时原文已经读不到；段和记忆在后台更新。
 
-**错误**：已删除、不存在，或对调用方“不存在”时返回 404；能读但不是写入方返回 403；已进入观察层返回 409 `conflict`，`details.segment_count` 是来源包含它的 Segment 段数。
+**错误**：已删除、不存在，或对调用方“不存在”时返回 404；能读但不是写入方返回 403；同一条正在被并发修改、重试后仍冲突返回 409 `conflict`，稍后重试即可。
 
 ### `POST /v1/data:delete`
-异步删除 `X-User-Id` 指定用户在本 app 的数据，可以按条件删。已进入观察层的原文跳过不删，数量记在进度的 `skipped` 里。
+异步删除 `X-User-Id` 指定用户在本 app 的数据，可以按条件删。每一条的处理同 [`DELETE /v1/items/{item_id}`](#delete-v1itemsitem_id)：已进入观察层的也删除，相关的段和记忆随后异步更新。
 
 **认证**：AK/SK，带用户。审计 `data.delete`。
 
@@ -1518,10 +1525,10 @@ TimeRange 的两端都是时刻：必须带时区（`Z` 或 `±HH:MM`），不�
 | `deletion_id` | `string` | 是 | 删除任务 ID |
 | `status` | `enum` | 是 | `running` 进行中 / `done` 完成 / `failed` 失败，可以重新发起 |
 | `deleted` | `integer` | 是 | 已删除的 Item 条数 |
-| `skipped` | `integer` | 是 | 因为已进入观察层而跳过的 Item 条数 |
+| `skipped` | `integer` | 是 | 跳过的 Item 条数：删除时正在被并发修改、重试后仍冲突的，可以重新发起 |
 
 ```json
-{ "deletion_id": "del_1", "status": "done", "deleted": 12, "skipped": 1520 }
+{ "deletion_id": "del_1", "status": "done", "deleted": 12, "skipped": 0 }
 ```
 
 ### `POST /v1/users:delete`

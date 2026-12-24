@@ -28,7 +28,7 @@ Redis 的哈希 `scene:{账号域}:{用户}:{thread_id}` 里（字段是 `模态
 |---|---|---|
 | 平台 | `apps`、`app_keys`、`app_profiles`、`definitions` | 类型和 origin 共用 `definitions`（`def_type` 区分） |
 | 观测 | `changes`、`audits` | 变更按接收方 app 扇出存，每行自增 `seq`；审计按（账号域, 用户, seq）翻页 |
-| 采集 | `items`、`item_blobs`、`blobs`、`deletions` | `item_blobs` 记录 Item 引用了哪些文件（读文件时找引用它的原文、删除时清理不再被引用的文件）；`blobs.external_key` 是登记的外部对象的 key（`:register`），有值时读文件用它、删除时**不删这个对象**，`sha256` 为空串 |
+| 采集 | `items`、`item_blobs`、`blobs`、`deletions` | `items.deleted_ms` 非空是删除墓碑（已入素材线的原文被删除、等 T2 作废重切，T2 提交时物理删除）：打墓碑时同时把 `external_id` 改为 `~deleted:<item_id>` 立即让出 `uk_external`；仓储的读取方法默认过滤墓碑，只有 T1/T2 的调谐查询（及 `get(..., with_deleted=True)`）能看到；库里还没有这一列时不启用墓碑，已入素材线的原文删除返回 409（改表之前代码就能上线）。`item_blobs` 记录 Item 引用了哪些文件（读文件时找引用它的原文、删除时清理不再被引用的文件）；`blobs.external_key` 是登记的外部对象的 key（`:register`），有值时读文件用它、删除时**不删这个对象**，`sha256` 为空串 |
 | 权限 | `permissions` | 票据、令牌、nonce：多实例在 Redis，单机在 `tokens`、`tickets`、`nonces` 三张表 |
 | 观察层 | `observations`、`segments`、`segment_sources`、`segment_log`、`user_revisions`、`permission_labels` | 见 [pipeline.md §9](pipeline.md#9-存储) |
 | 记忆层 | `memories`、`memory_versions`、`memory_sources`、`memory_dirty`、`consumer_cursors` | 所有记忆类型共用；`memories` 是最新一版，`memory_versions` 是逐版历史（同一事务写入） |

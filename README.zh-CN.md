@@ -154,6 +154,7 @@ Python SDK 通过 `app()` 切换应用身份。HTTP 客户端使用应用密钥�
 | [LoCoMo-10](benchmarks/README.md#3-running-evaluations) | 1,540 | **95.19%** |
 | [LongMemEval-S](benchmarks/README.md#4-reproducing-longmemeval-s-500-questions-iclr-2025) | 500 | **95.80%** |
 | [MeetingQA](benchmarks/README.md#5-reproducing-meetingqa-295-questions-iclr-2026) | 295 | **96.61%** |
+| [PerLTQA (ZH)](benchmarks/README.md#6-reproducing-perltqa-zh-8593-questions-acl-sighan-2024) | 8,593 | **95.40%** |
 
 ## 部署与配置
 

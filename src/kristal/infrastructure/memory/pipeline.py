@@ -15,7 +15,7 @@ from kristal.domain import timeutil
 from kristal.domain.access.labels import Label
 from kristal.domain.memory.model import MemoryRecord
 from kristal.domain.memory.repositories import SourceItem
-from kristal.domain.models import Stage
+from kristal.domain.models import Stage, StageStatus
 from kristal.domain.observation.model import Observation, Segment, SegmentChange
 from kristal.domain.observation.repositories import CommitBatch
 
@@ -110,9 +110,16 @@ class MemorySegmentRepo:
                 it = self.items._items.get(p.item_id)
                 if it is None:
                     continue
+                # 进度只推进到 T2 收进来的版本：期间又被覆盖、删除的保持 pending（同 MySQL 实现）
+                stale = max(it.received_version, p.received_version) < it.version
                 it.received_version = max(it.received_version, p.received_version)
-                it.processing[Stage.SEGMENTING] = p.segmenting
+                it.processing[Stage.SEGMENTING] = StageStatus.PENDING if stale else p.segmenting
                 it.observation_id = p.observation_id
+            for t in batch.tombstones:  # 版本条件：T2 期间又被重新写入的不删
+                cur = self.items._items.get(t.item_id)
+                if cur is not None and cur.deleted and cur.version == t.version:
+                    del self.items._items[t.item_id]
+                    self.items._derived_blobs.pop(t.item_id, None)
             return changes
 
     def get_many(self, domain: str, user: str, segment_ids: Sequence[str], light: bool = False) -> list[Segment]:

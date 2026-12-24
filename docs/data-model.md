@@ -1249,7 +1249,7 @@ Observation 切开的一个**自包含多模态切片**，是**和 kind、和记
 |---|---|
 | `item.created` | Item 首次写入 |
 | `item.updated` | Item 被覆盖、对话合并了消息，或只改了密级（这时 `version` 不变） |
-| `item.deleted` | Item 被删除 |
+| `item.deleted` | Item 被删除（已进入观察层的，相关的段和记忆随后异步更新，产生各自的 `memory.*` 变更） |
 | `processing.completed` | Item 某个版本的某个处理阶段完成（覆盖后会重新处理，所以同一条 Item 会有多次） |
 | `processing.failed` | 某个处理阶段失败 |
 | `memory.created` | 产生新记忆，如人生叙事新的一天 |
