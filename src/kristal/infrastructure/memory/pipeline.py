@@ -412,7 +412,7 @@ class MemoryMemoryRepo:
     def source_items(self, domain: str, user: str, memory_ids: Sequence[str]) -> list[SourceItem]:
         out = []
         for m in self.get_many(domain, user, memory_ids):
-            segs = self.segments.get_many(domain, user, [s for s, _ in m.sources])
+            segs = [s for s in self.segments.get_many(domain, user, [s for s, _ in m.sources]) if not s.superseded]
             ids = list(dict.fromkeys(i for s in segs for i in s.item_ids))
             for it in self.items.get_many(domain, user, ids).values():
                 out.append(SourceItem(m.memory_id, it.item_id, it.owner_app_id, str(it.kind), it.subtype,

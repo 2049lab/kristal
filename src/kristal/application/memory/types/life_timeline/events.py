@@ -201,7 +201,7 @@ class LifeEventsAppService:
         segs = None
         if include_segments:
             seg_ids = list(dict.fromkeys(x.segment_id for xs in entries.values() for x in xs))
-            loaded = rt.segments.get_many(d, u, seg_ids) if seg_ids else []
+            loaded = [s for s in rt.segments.get_many(d, u, seg_ids) if not s.superseded] if seg_ids else []
             segs = self.read.segments_out(scope, [], {s.segment_id: s for s in loaded})  # 只给读取方能读的
         return events, segs, story_held
 

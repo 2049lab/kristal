@@ -24,7 +24,7 @@ from kristal.domain.memory.registry import MemoryModelRegistry
 from kristal.infrastructure.telemetry.logs import step
 
 from ..support import AppContext, now_iso, partial, require_scope
-from .read import MAX_SOURCES, WITHHELD_SCAN, Held, MemoryReadService, ReadScope
+from .read import WITHHELD_SCAN, Held, MemoryReadService, ReadScope
 from .retrieval import parallel, within
 
 SOURCE = "context"
@@ -189,7 +189,7 @@ class ContextAppService:
                  fusion: dict[str, Any] | None = None,
                  conflict_segments: bool = False) -> dict[str, Any]:
         """ContextPackage：来源 Segment 整个包只取一次（include_segments 时取完整的，sources 也用它）。"""
-        segs = self.read.load_segments(scope, used, include_segments, None if include_segments else MAX_SOURCES)
+        segs = self.read.load_segments(scope, used, include_segments)
         out: dict[str, Any] = {"recipe": recipe, "generated_at": now_iso(), "sections": [
             {"memory_type": t, "complete": complete, "memories": self.read.memories_out(scope, mems, segs, scores)}
             for t, mems, complete in picked]}
@@ -198,7 +198,7 @@ class ContextAppService:
         if conflict_segments and fusion and fusion.get("conflict_segment_ids") and scope.rt is not None:
             c_ids = list(fusion["conflict_segment_ids"])
             c_segs = {s.segment_id: s for s in scope.rt.segments.get_many(
-                scope.key.account_domain, scope.key.user_id, c_ids, light=False)}
+                scope.key.account_domain, scope.key.user_id, c_ids, light=False) if not s.superseded}
             rendered_conflicts = self.read.segments_out(scope, (), c_segs)
             if rendered_conflicts:
                 out["conflict_segments"] = rendered_conflicts

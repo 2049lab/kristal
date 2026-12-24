@@ -593,8 +593,8 @@ Observation 切开的一个**自包含多模态切片**，是**和 kind、和记
 | `time_range` | `[time, time]` | 是 | 这条记忆覆盖的时间范围 |
 | `mentions` | [Mention](#mention)`[]` | 是 | 正文提到的人物；没有时为空数组 |
 | `identity_confirmed` | `boolean` | 是 | 正文涉及的人物身份是否都已确认。`false` 时 agent 应说“可能是”（[规则](concepts.md#84-认错的防护宁可不认也不认错)） |
-| `sources` | [MemorySource](#memorysource)`[]` | 是 | 来源 Segment，最多 20 条 `【初值】`，按这一段对这条记忆的重要程度从高到低（由记忆模型判断） |
-| `sources_total` | `integer` | 是 | 来源 Segment 一共几段 |
+| `sources` | [MemorySource](#memorysource)`[]` | 是 | 当前有效的来源 Segment（已因原文覆盖或删除而作废的段不返回），最多 20 条 `【初值】`，按这一段对这条记忆的重要程度从高到低（由记忆模型判断） |
+| `sources_total` | `integer` | 是 | 当前有效的来源 Segment 一共几段 |
 | `visibility` | `enum` | 是 | 配料表里最严的密级，只用于展示和过滤；能不能读按配料表判断（[规则](concepts.md#65-记忆的权限配料表)） |
 | `created_at` | `time` | 是 | 创建时间 |
 | `updated_at` | `time` | 是 | 最近更新时间 |
