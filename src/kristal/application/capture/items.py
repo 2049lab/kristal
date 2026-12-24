@@ -2,7 +2,7 @@
 
 多副本并发：Item 按幂等键插入，撞键说明别的实例刚写过，改走更新；更新带 version 条件，失败重读重试
 （AGENTS §4.1）。写入只做同步能完成的事（校验、保存原文），之后的处理交给生产链路（pipeline.items_written，整批一次投递）。
-删除 = 覆盖成空（concepts §6.7）：已归入素材线的打删除墓碑、交给 T2 作废重切；同一 external_id 再写入时墓碑复活成新数据。
+删除 = 覆盖成空（concepts §6.7）：已归入素材线的打删除墓碑并立即让出幂等键、交给 T2 作废重切；同一 external_id 再写入时直接新建。
 """
 
 from __future__ import annotations
@@ -164,11 +164,8 @@ class ItemAppService:
         payload = json.loads(json.dumps(it.payload))
         self._tighten_messages(payload, vis)
         dumped = it.model_dump(exclude_none=True, by_alias=True)
-        # 墓碑也要找到：它还占着幂等键（等 T2 撤回后物理删除），这时再写入就是复活成一条新数据
-        existing = self.ctx.items.find(domain, user, caller.app_id, it.kind, it.external_id, with_deleted=True)
+        existing = self.ctx.items.find(domain, user, caller.app_id, it.kind, it.external_id)
         check_thread_id(it.thread_id)
-        if existing is not None and existing.deleted and it.thread_id and it.thread_id != existing.thread_id:
-            raise conflict("这条数据的删除还在处理中，暂时不能换 thread_id 重新写入，请稍后重试", path="$.thread_id")
         thread = it.thread_id or (existing.thread_id if existing else
                                   default_thread_id(it.kind, it.subtype, it.external_id, payload))
         sibling = self.ctx.items.thread_sibling(domain, user, caller.app_id, thread,
@@ -176,8 +173,6 @@ class ItemAppService:
         check_thread_consistent(thread, it.kind, it.subtype, sibling and (sibling.kind, sibling.subtype),
                                 existing.thread_id if existing else None)
         ts = timeutil.iso(self._now())
-        if existing is not None and existing.deleted:
-            return self._revive(caller, existing, it, payload, dumped, vis, vis_src, ts)
         if existing is None:
             rec = ItemRecord(
                 item_id=self.ctx.ids.next("itm"), account_domain=domain, user_id=user, owner_app_id=caller.app_id,
@@ -195,20 +190,6 @@ class ItemAppService:
     def _now(self) -> datetime:
         """写入、删除的时间用生产链路的时钟：T2 拿它判断素材线静默了多久，两边必须是同一个时钟（单测是假时钟）。"""
         return self.ctx.pipeline.clock.now() if self.ctx.pipeline is not None else timeutil.now()
-
-    def _revive(self, caller, tomb: ItemRecord, it: ItemIn, payload, dumped, vis, vis_src, ts):
-        """删除后、T2 撤回前又写入同一个 external_id：墓碑原地变成一条新数据（版本接着加 1，按普通覆盖重新生成）。
-        T2 提交时按版本物理删除墓碑，版本变了就不会误删；期间被 T2 先删掉了，条件更新失败，重读后按新建处理。"""
-        rec = replace(tomb, payload=payload, subtype=it.subtype, schema_version=it.schema_version,
-                      kind_version=it.kind_version, occurred_at=it.occurred_at, type_version=it.type_version,
-                      source=dumped.get("source"), context=dumped.get("context"), metadata=it.metadata,
-                      visibility=vis, visibility_source=vis_src, version=tomb.version + 1, created_at=ts, updated_at=ts,
-                      deleted_ms=None, processing={s: StageStatus.PENDING for s in STAGES})
-        if not self.ctx.items.update(rec, tomb.version):
-            raise _Retry()
-        self.ctx.add_change(rec.account_domain, rec.user_id, {caller.app_id},
-                            {"type": "item.created", "item_id": rec.item_id, "version": rec.version}, "items")
-        return self._result(rec, "accepted"), rec
 
     def _update(self, caller, rec: ItemRecord, it: ItemIn, payload, dumped, vis, vis_src, ts):
         expected = rec.version
@@ -420,15 +401,23 @@ class ItemAppService:
     def delete(self, caller: Caller, item_id: str, trace: str = "-") -> None:
         require_scope(caller, "items:write")
         rec = self._owned(caller, item_id)
-        if not self._delete_latest(rec, trace):
-            raise conflict("这条数据正在被并发修改，请稍后重试")
+        tombstones: list[tuple[ItemRecord, ItemRecord]] = []
+        try:
+            if not self._delete_latest(rec, tombstones):
+                raise conflict("这条数据正在被并发修改，请稍后重试")
+        finally:
+            self._after_delete(tombstones, trace)
         audit(self.ctx, caller, "items.delete", "allow", [rec.item_id], owners=[rec.owner_app_id])
 
-    def _delete_latest(self, rec: ItemRecord, trace: str) -> bool:
+    def _after_delete(self, tombstones: list[tuple[ItemRecord, ItemRecord]], trace: str) -> None:
+        if tombstones and self.ctx.pipeline is not None:
+            self.ctx.pipeline.items_deleted(tombstones, trace)
+
+    def _delete_latest(self, rec: ItemRecord, tombstones: list[tuple[ItemRecord, ItemRecord]]) -> bool:
         """删到最新版本为止：条件写失败（别的实例刚改过、T1 刚把它挂上素材线）就重读重试。
         别的请求先删掉了也算删除完成；重试几次仍冲突返回 False。"""
         for _ in range(WRITE_RETRIES):
-            if self._delete_once(rec, trace):
+            if self._delete_once(rec, tombstones):
                 return True
             fresh = self.ctx.items.get(rec.account_domain, rec.user_id, rec.item_id)
             if fresh is None:
@@ -436,7 +425,7 @@ class ItemAppService:
             rec = fresh
         return False
 
-    def _delete_once(self, rec: ItemRecord, trace: str) -> bool:
+    def _delete_once(self, rec: ItemRecord, tombstones: list[tuple[ItemRecord, ItemRecord]]) -> bool:
         """删除一条（concepts §6.7）：还没归入素材线的直接物理删除；已归入的打墓碑（覆盖成空），由 T2 作废它参与的段、
         重切其余内容后物理删除。两种都是带版本的条件写，失败返回 False。归属和不再被引用的文件立即删除。"""
         ctx = self.ctx
@@ -455,8 +444,8 @@ class ItemAppService:
         self._release(rec, tomb)
         ctx.add_change(rec.account_domain, rec.user_id, {rec.owner_app_id},
                        {"type": "item.deleted", "item_id": rec.item_id}, "items")
-        if tomb is not None and ctx.pipeline is not None:
-            ctx.pipeline.item_deleted(tomb, trace)
+        if tomb is not None:
+            tombstones.append((tomb, rec))
         return True
 
     def _release(self, rec: ItemRecord, tomb: ItemRecord | None) -> None:
@@ -505,23 +494,27 @@ class ItemAppService:
         kinds = list(f.kinds or []) if f else []
         ext = list(f.external_ids or []) if f else []
         after = ""
-        while True:  # 按 item_id 游标分页读：kind、external_id 下推到查询，其余条件逐页判断，不一次读全量
-            page_ = self.ctx.items.page_of_owner(domain, user, caller.app_id, after, DELETE_PAGE, kinds, ext)
-            for r in page_:
-                if not self._match(r, f):
-                    continue
-                if r.observation_id and not self.ctx.items.supports_tombstones():
-                    skipped += 1  # 表结构还没升级：已进入观察层的先不删（同单条删除的 409）
-                    continue
-                if self._delete_latest(r, trace):
-                    deleted += 1
-                else:
-                    skipped += 1
-                    step("按条件删除", f"原文 {r.item_id} 正在被并发修改，重试后仍冲突，跳过", _level="WARNING",
-                         item_id=r.item_id)
-            if len(page_) < DELETE_PAGE:
-                break
-            after = page_[-1].item_id
+        tombstones: list[tuple[ItemRecord, ItemRecord]] = []
+        try:
+            while True:  # 按 item_id 游标分页读：kind、external_id 下推到查询，其余条件逐页判断，不一次读全量
+                page_ = self.ctx.items.page_of_owner(domain, user, caller.app_id, after, DELETE_PAGE, kinds, ext)
+                for r in page_:
+                    if not self._match(r, f):
+                        continue
+                    if r.observation_id and not self.ctx.items.supports_tombstones():
+                        skipped += 1  # 表结构还没升级：已进入观察层的先不删（同单条删除的 409）
+                        continue
+                    if self._delete_latest(r, tombstones):
+                        deleted += 1
+                    else:
+                        skipped += 1
+                        step("按条件删除", f"原文 {r.item_id} 正在被并发修改，重试后仍冲突，跳过", _level="WARNING",
+                             item_id=r.item_id)
+                if len(page_) < DELETE_PAGE:
+                    break
+                after = page_[-1].item_id
+        finally:
+            self._after_delete(tombstones, trace)
         did = self.ctx.ids.next("del")
         self.ctx.deletions.save({"deletion_id": did, "status": "done", "deleted": deleted, "skipped": skipped,
                                  "_app_id": caller.app_id, "_domain": domain})

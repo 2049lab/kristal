@@ -292,9 +292,10 @@ class ItemRecord(_EnumFields):
         return self.deleted_ms is not None
 
     def tombstone(self, at_ms: int, updated_at: str) -> ItemRecord:
-        """删除 = 覆盖成空：版本加 1、重新等 T2 收进来（它参与的段作废重切），内容立即清掉（文件引用随之解除）。"""
-        return replace(self, payload={}, version=self.version + 1, updated_at=updated_at, deleted_ms=at_ms,
-                       processing={s: StageStatus.PENDING for s in Stage})
+        """删除 = 覆盖成空：版本加 1、重新等 T2 收进来（它参与的段作废重切），内容立即清掉（文件引用随之解除），
+        external_id 改为按 item_id 唯一的内部占位符立即释放幂等键（删后马上重写同一 external_id 时直接按新数据插入）。"""
+        return replace(self, external_id=f"~deleted:{self.item_id}", payload={}, version=self.version + 1,
+                       updated_at=updated_at, deleted_ms=at_ms, processing={s: StageStatus.PENDING for s in Stage})
 
     def caller_fields(self) -> dict[str, Any]:
         """调用方字段（不含 visibility），用于判断内容是否变化。"""

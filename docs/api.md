@@ -1027,7 +1027,7 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
 - **立即生效**：接口返回时原文已经对所有读取方消失：[`GET /v1/items/{item_id}`](#get-v1itemsitem_id)、[`items:get`](#post-v1itemsget)、[`items:lookup`](#get-v1itemslookup)、溯源、数据目录都读不到它；它的归属、不再被任何 Item 引用的文件一并删除。
 - **异步级联**：来源包含它的 Segment 随后作废，同一素材线（同一个 `thread_id`）里其余原文的内容和相邻的段一起重切；各记忆类型按段的变化增量更新，只剩它做证据的记忆会被删除。时效和覆盖、新写入相同（按各记忆类型的防抖）；需要立即生效时，删除后调 [`POST /v1/memories:flush`](#post-v1memoriesflush)。
 - **正在录音的素材线**：还在尾部缓冲里（`processing.segmenting` 为 `running`）的原文同样能删，它的内容不会进入之后闭合的段。
-- **删除后再写**：用同一个 `external_id` 再写入是一条新数据（`status: accepted`），按新内容重新生成；返回的 `item_id` 可能和删除前不同，以写入结果为准。
+- **删除后再写**：用同一个 `external_id` 再写入是一条全新的数据（`status: accepted`，新分配 `item_id`、`version` 从 1 开始），按新内容重新生成。
 
 用户注销时由平台开通了注销的 app 调用 [`users:delete`](#post-v1usersdelete)，或由平台调用 [`/admin/v1/users:delete`](#post-adminv1usersdelete)，全部删除。
 
