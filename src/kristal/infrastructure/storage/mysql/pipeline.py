@@ -451,7 +451,7 @@ class MySQLMemoryRepo:
         self.db = db
         self.t, self.ts, self.tlab = db.table("memories"), db.table("memory_sources"), db.table("permission_labels")
         self.tv = db.table("memory_versions")
-        self.tss, self.ti = db.table("segment_sources"), db.table("items")
+        self.tseg, self.tss, self.ti = db.table("segments"), db.table("segment_sources"), db.table("items")
         self.items = MySQLItemRepo(db)
 
     def _select(self, where: str) -> str:
@@ -581,9 +581,10 @@ class MySQLMemoryRepo:
         for part in chunks(list(memory_ids)):
             rows = self.db.fetch_all(
                 f"SELECT DISTINCT ms.memory_id, i.item_id, i.owner_app_id, i.kind, i.subtype, i.visibility, i.occurred_at "
-                f"FROM {self.ts} ms JOIN {self.tss} ss ON ss.segment_id=ms.segment_id JOIN {self.ti} i ON "
+                f"FROM {self.ts} ms JOIN {self.tseg} s ON s.segment_id=ms.segment_id "
+                f"JOIN {self.tss} ss ON ss.segment_id=s.segment_id JOIN {self.ti} i ON "
                 f"i.item_id=ss.item_id WHERE ms.memory_id IN ({placeholders(len(part))}) AND ms.account_domain=%s "
-                f"AND ms.user_id=%s{live}", (*part, domain, user))
+                f"AND ms.user_id=%s AND s.superseded=0{live}", (*part, domain, user))
             out += [SourceItem(r["memory_id"], r["item_id"], r["owner_app_id"], r["kind"], r["subtype"], r["visibility"],
                                r["occurred_at"]) for r in rows]
         return out
