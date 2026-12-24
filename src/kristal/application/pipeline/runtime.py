@@ -266,6 +266,13 @@ class PipelineRuntime:
     def reprocess(self, item: ItemRecord, stages: Sequence[Stage], trace: str) -> None:
         self._regenerate(item, trace, "reprocess")
 
+    def item_deleted(self, tomb: ItemRecord, trace: str) -> None:
+        """已归入素材线的原文被删除（打了墓碑，concepts §6.7）：直接唤醒它所在素材线的 T2，作废它参与的段、重切其余内容。
+        这一张丢了，巡检按“pending 太久”补发 T1，T1 见到墓碑同样只唤醒 T2。"""
+        step("原文删除", f"原文 {tomb.item_id} 已删除（墓碑第 {tomb.version} 版）：唤醒素材线 {tomb.observation_id} 的 T2 作废重切",
+             item_id=tomb.item_id, version=tomb.version, observation_id=tomb.observation_id)
+        self.submit_segment(tomb.account_domain, tomb.user_id, tomb.observation_id, self._lane(tomb), trace)
+
     def visibility_changed(self, item: ItemRecord, tightened: bool, trace: str = "-") -> None:
         """变严：立即沿血缘把新的组并进下游配料表（只改配料表），保证不多给任何人；然后异步重新生成恢复可读性。
         变宽：配料表暂时还是严的，最多少给一些人，重新生成后再放宽（concepts §6.7）。"""

@@ -35,9 +35,14 @@ class CatalogRow:
 
 
 class ItemRepo(Protocol):
-    def get(self, account_domain: str, user_id: str, item_id: str) -> ItemRecord | None: ...
+    """读取方法默认过滤删除墓碑（`ItemRecord.deleted`）：墓碑对所有读取都“不存在”。只有 T1/T2 的调谐查询（unreceived、
+    unsettled、unsettled_of_user、巡检）和显式传 `with_deleted=True` 的调用能看到它（internals/storage.md）。"""
+
+    def get(self, account_domain: str, user_id: str, item_id: str,
+            with_deleted: bool = False) -> ItemRecord | None: ...
     def get_many(self, account_domain: str, user_id: str, item_ids: Sequence[str]) -> dict[str, ItemRecord]: ...
-    def find(self, account_domain: str, user_id: str, app_id: str, kind: str, external_id: str) -> ItemRecord | None: ...
+    def find(self, account_domain: str, user_id: str, app_id: str, kind: str, external_id: str,
+             with_deleted: bool = False) -> ItemRecord | None: ...
 
     def thread_sibling(self, account_domain: str, user_id: str, app_id: str, thread_id: str,
                        exclude: str | None) -> ItemRecord | None: ...
@@ -48,7 +53,13 @@ class ItemRepo(Protocol):
     def update(self, rec: ItemRecord, expected_version: int) -> bool:
         """整行保存，条件是库里的 version 仍是 expected_version（乐观并发）；失败返回 False，调用方重读重试。"""
 
-    def delete(self, account_domain: str, user_id: str, item_id: str) -> None: ...
+    def supports_tombstones(self) -> bool:
+        """库里有没有墓碑列（改表之前代码就能上线：没有时已入素材线的原文不能删）。"""
+
+    def delete_unattached(self, rec: ItemRecord) -> bool:
+        """物理删除还没归入素材线的原文（连同文件引用），条件是库里的版本仍是 rec.version、仍未归入素材线；
+        不满足（T1 刚把它挂上素材线、被覆盖、已删除）返回 False，调用方重读重试。"""
+
     def of_user(self, account_domain: str, user_id: str, owner_app_id: str | None = None) -> list[ItemRecord]: ...
     def page_of_owner(self, account_domain: str, user_id: str, owner_app_id: str, after_item_id: str, limit: int,
                       kinds: Sequence[str] = (), external_ids: Sequence[str] = ()) -> list[ItemRecord]:
@@ -66,10 +77,10 @@ class ItemRepo(Protocol):
         """这条素材线上 received_version < version 的原文（新写入的、被覆盖的、要重新生成的）。"""
 
     def of_observation(self, account_domain: str, user_id: str, observation_id: str) -> list[ItemRecord]:
-        """这条素材线上的全部原文（说话人身份变了时回填之前的句子用）。"""
+        """这条素材线上的全部原文（说话人身份变了时回填之前的句子用；不含墓碑）。"""
 
     def unsettled(self, account_domain: str, user_id: str, observation_id: str) -> list[ItemRecord]:
-        """这条素材线上还没有结论的原文：unreceived 的，加上分段状态还是 running 的。T2 每次把它们全部调谐一遍。"""
+        """这条素材线上还没有结论的原文：unreceived 的（含墓碑），加上分段状态还是 running 的。T2 每次把它们全部调谐一遍。"""
 
     def unsettled_of_user(self, account_domain: str, user_id: str) -> list[ItemRecord]:
         """这个用户名下分段状态尚处于 pending / running 或 received_version < version 的全部原文。"""

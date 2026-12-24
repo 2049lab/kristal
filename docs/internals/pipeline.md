@@ -37,8 +37,8 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 
 | 任务 | 处理对象 | 触发 | 去重键 / 锁 | 追平什么 |
 |---|---|---|---|---|
-| T1 `item.process` | 一条 Item 的一个版本 | 写入、覆盖、改密级、`reprocess` | 去重 `item:{item_id}:{version}`；比对说话人映射时加素材线锁 | 判定密级、比对说话人映射（身份变了回填）、归入 Observation |
-| T2 `observation.segment` | 一条 Observation | T1 完成；尾部静默检查（延迟投递） | 去重和锁都是 `obs:{observation_id}` | 把这条素材线上还没进段的素材全部切段、生成、提交 |
+| T1 `item.process` | 一条 Item 的一个版本 | 写入、覆盖、改密级、`reprocess`；已删除（墓碑）的版本只由巡检补发 | 去重 `item:{item_id}:{version}`；比对说话人映射时加素材线锁 | 判定密级、比对说话人映射（身份变了回填）、归入 Observation；墓碑只唤醒它所在素材线的 T2 |
+| T2 `observation.segment` | 一条 Observation | T1 完成；删除已入素材线的原文；尾部静默检查（延迟投递） | 去重和锁都是 `obs:{observation_id}` | 把这条素材线上还没进段的素材全部切段、生成、提交；墓碑的段作废重切，提交时物理删除墓碑 |
 | T3 `memory.consume` | 用户 × 记忆类型 | T2 提交了新段 | `consume:{domain}:{user}:{memory_type}` | 读 revision > 游标 的段，交给记忆模型算出受影响的工作单元，标脏 |
 | T4 `memory.build` | 用户 × 记忆类型 × 工作单元（如“某一天”） | T3 标脏（防抖延迟）；下一级重建完成 | `build:{domain}:{user}:{memory_type}:{unit}` | 按脏标记重建这个单元的记忆，再标脏上一级 |
 | `person.identify` | 一张比对单 | `:identify` 提交 | 锁 `identify:{domain}:{user}`（同一用户的比对串行，避免同一个陌生人被两次比对各建一个）| 截片段 → 比对 → 建人物 / 留观察样本 → 写结果 |
@@ -413,7 +413,7 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 
 ```
 加锁 obs:{observation_id}；profile = 这条 Observation 的 Profile
-1. 收新素材：本素材线下 received_version < version 的 Item（新写入的、被覆盖的）→ profile.units.extract
+1. 收新素材：本素材线下 received_version < version 的 Item（新写入的、被覆盖的、被删除的墓碑）→ profile.units.extract（墓碑不展开，只用来找要作废的段）
 2. 受影响的已闭合段：profile.segmentation.affected → 待作废，它们的 Unit 拉回工作集
 3. 工作集 = 尾部缓冲里的 Unit + 新 Unit + 拉回的 Unit，按 at 排序
 4. plan = profile.segmentation.plan(工作集, 尾部状态, now)
@@ -425,7 +425,9 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
      提交事务（§3.2）→ 状态 = profile.builder.absorb(状态, 段)
 6. 更新记号：收进来的 Item 置 received_version = version；没闭合的 Unit 写回尾部缓冲；
    单元全部进了闭合段的 Item 标 done，还有单元在缓冲里的保持 running。
-   这条素材线上所有还是 running 的 Item 每次都一并核对（不只是这次新收的）：不在尾部缓冲里的就标 done
+   这条素材线上所有还是 running 的 Item 每次都一并核对（不只是这次新收的）：不在尾部缓冲里的就标 done；
+   墓碑在同一个事务里物理删除（带版本条件：期间又被重新写入的不删）。进度只推进到 T2 读到的版本：
+   提交时库里已经是更新的版本（T2 期间又被覆盖、删除）的保持 pending，交给下一次 T2 和巡检
 7. 有新段 → 对每个已注册的记忆类型投递 T3；尾部非空 → 延迟投递 T2（max(尾部最后时间, 最后到达时间) + SILENCE）
 ```
 
@@ -460,6 +462,7 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 | 变化 | 处理 |
 |---|---|
 | Item 被覆盖 | T1 → T2：来自旧版本的段作废，按新版本重新切 |
+| Item 被删除 | 还没归入素材线的（没有 `observation_id`）直接物理删除（带版本和“仍未归入”的条件，和 T1 并发时重读重试）。已归入的按“覆盖成空”处理：打墓碑（`deleted_ms`、`version + 1`、`segmenting = pending`、清空 `payload`，条件更新）→ 立即删归属和不再被引用的文件 → 投它所在素材线的 T2。T2 不展开墓碑，用到它的段作废、其余单元拉回重切，提交时同一事务物理删除墓碑；墓碑不算“新到达”，录音早已结束时重切出的尾段不再等静默期。墓碑对所有读取不可见（仓储默认过滤），只有 T1/T2 的调谐查询和写入查重能看到；写入命中墓碑时去掉标记、版本继续加 1，按普通覆盖处理 |
 | Item 密级变严 | **同步**沿血缘把新的组并进下游配料表（来自它的段、引用这些段的记忆），只改 `label_id`；再把这条原文的 `received_version` 置 0、重新投递 T1，T2 作废重切、`builder.rebuild` 重建分档摘要。参考过摘要的后续段不用并：分档摘要保证段只参考不比自己严的内容，而同一写入方同一类数据“更严的组能读 ⇒ 更宽的组也能读” |
 | Item 密级变宽 | 配料表暂时不动（最多少给一些人），同样重新生成；段的身份包含配料表（§9.1），新段替代旧段，下游按 revision 正常更新 |
 | 订正归属（分离、改给别人）| 归属表改掉并标 `source=user`；受影响的原文按原文防抖重新投 T1（2 分钟 `【初值】` 内多次订正只重做一次）。T2 展开时按归属表填说话人，**只有说话人真的变了的段**才会换成新段（单元的身份里带订正过的说话人），其余段原样保留 |
