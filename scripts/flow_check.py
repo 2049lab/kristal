@@ -414,12 +414,14 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
     unobs = j(c.call("POST", "/v1/items:batch", "as", body={"items": [
         {**env, "kind": "custom", "subtype": "x.assistant.draft", "external_id": "flow-unobs", "payload": {"k": 1}}
     ]}))["results"][0]["item_id"]
-    r.check(f, "删还没进入观察层的原文", c.call("DELETE", f"/v1/items/{unobs}", "as").status_code == 200)
+    r.check(f, "删除未入观察层的原文 202，之后读不到", c.call("DELETE", f"/v1/items/{unobs}", "as").status_code == 202
+            and c.call("GET", f"/v1/items/{unobs}", "as").status_code == 404)
+    r.check(f, "删除已入观察层的原文 202，之后读不到", c.call("DELETE", f"/v1/items/{res['item_id']}", "as").status_code == 202
+            and c.call("GET", f"/v1/items/{res['item_id']}", "as").status_code == 404)
     dd = c.call("POST", "/v1/data:delete", "rec", body={"filter": {"subtypes": ["audio", "transcript.*"]}})
     st = j(c.call("GET", f"/v1/data/deletions/{j(dd)['deletion_id']}", "rec"))
-    r.check(f, "按条件删：没进入观察层的删除，进入了的跳过（证据不能删）", st["status"] == "done"
-            and (st["skipped"] == 0 if pipeline == "off" else st["skipped"] >= 1) and st["deleted"] >= 3,
-            str(st))
+    r.check(f, "按条件删：进入了观察层的也删（段和记忆随后异步更新）", st["status"] == "done"
+            and st["skipped"] == 0 and st["deleted"] >= 3, str(st))
     ud = c.call("POST", "/admin/v1/users:delete", admin=True, body={"account_domain": "demo", "user_id": "u_alice"})
     r.check(f, "注销 202", ud.status_code == 202)
     r.check(f, "注销后数据全删", c.call("GET", "/v1/items/itm_201", "as").status_code == 404)

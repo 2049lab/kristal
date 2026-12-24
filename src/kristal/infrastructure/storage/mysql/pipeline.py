@@ -10,11 +10,13 @@ from kristal.domain import timeutil
 from kristal.domain.access.labels import Label, PermissionGroup
 from kristal.domain.memory.model import MemoryRecord
 from kristal.domain.memory.repositories import SourceItem
+from kristal.domain.models import StageStatus
 from kristal.domain.observation.model import Observation, ObservationState, Segment, SegmentChange, UnitRef
 from kristal.domain.observation.repositories import CommitBatch
 from kristal.domain.sharding import shard_of
 from kristal.infrastructure.clients.mysql import MySQL
 
+from .capture import MySQLItemRepo
 from .common import (chunks, deadlock_retry, dumps, from_ms, is_duplicate, key_hash, loads, ms, now_ms,
                      placeholders)
 
@@ -91,6 +93,7 @@ class MySQLSegmentRepo:
         self.db = db
         self.t, self.ts, self.tl = db.table("segments"), db.table("segment_sources"), db.table("segment_log")
         self.tr, self.to, self.ti = db.table("user_revisions"), db.table("observations"), db.table("items")
+        self.tib = db.table("item_blobs")
         self.tlab = db.table("permission_labels")
         self._und: bool | None = None
 
@@ -188,9 +191,16 @@ class MySQLSegmentRepo:
                         None if o.tail_days is None else dumps(o.tail_days), ms(o.last_arrival_at), now_ms(),
                         o.observation_id))
             for p in batch.items:
-                tx.execute(f"UPDATE {self.ti} SET received_version=GREATEST(received_version, %s), segmenting_status=%s, "
-                           f"observation_id=%s, touched_ms=%s WHERE item_id=%s",
-                           (p.received_version, str(p.segmenting), p.observation_id, now_ms(), p.item_id))
+                # 进度只推进到 T2 收进来的版本：期间又被覆盖、删除（库里版本更新）的保持 pending，新版本的 T1 / 下一次 T2 接着做
+                tx.execute(f"UPDATE {self.ti} SET segmenting_status=IF(GREATEST(received_version, %s) < version, %s, %s), "
+                           f"received_version=GREATEST(received_version, %s), observation_id=%s, touched_ms=%s "
+                           f"WHERE item_id=%s",
+                           (p.received_version, str(StageStatus.PENDING), str(p.segmenting), p.received_version,
+                            p.observation_id, now_ms(), p.item_id))
+            for t in batch.tombstones:  # 版本条件：T2 期间又被重新写入的不删
+                if tx.execute(f"DELETE FROM {self.ti} WHERE item_id=%s AND version=%s AND deleted_ms IS NOT NULL",
+                              (t.item_id, t.version)):
+                    tx.execute(f"DELETE FROM {self.tib} WHERE item_id=%s", (t.item_id,))
         return changes
 
     def get_many(self, domain: str, user: str, segment_ids: Sequence[str], light: bool = False) -> list[Segment]:
@@ -492,6 +502,7 @@ class MySQLMemoryRepo:
         self.t, self.ts, self.tlab = db.table("memories"), db.table("memory_sources"), db.table("permission_labels")
         self.tv = db.table("memory_versions")
         self.tss, self.ti = db.table("segment_sources"), db.table("items")
+        self.items = MySQLItemRepo(db)
 
     def _select(self, where: str) -> str:
         cols = ", ".join(f"m.{c.strip()}" for c in _MEM_COLS.split(","))
@@ -616,12 +627,13 @@ class MySQLMemoryRepo:
 
     def source_items(self, domain: str, user: str, memory_ids: Sequence[str]) -> list[SourceItem]:
         out = []
+        live = " AND i.deleted_ms IS NULL" if self.items.supports_tombstones() else ""  # 删除墓碑不再列为来源
         for part in chunks(list(memory_ids)):
             rows = self.db.fetch_all(
                 f"SELECT DISTINCT ms.memory_id, i.item_id, i.owner_app_id, i.kind, i.subtype, i.visibility, i.occurred_at "
                 f"FROM {self.ts} ms JOIN {self.tss} ss ON ss.segment_id=ms.segment_id JOIN {self.ti} i ON "
                 f"i.item_id=ss.item_id WHERE ms.memory_id IN ({placeholders(len(part))}) AND ms.account_domain=%s "
-                f"AND ms.user_id=%s", (*part, domain, user))
+                f"AND ms.user_id=%s{live}", (*part, domain, user))
             out += [SourceItem(r["memory_id"], r["item_id"], r["owner_app_id"], r["kind"], r["subtype"], r["visibility"],
                                r["occurred_at"]) for r in rows]
         return out

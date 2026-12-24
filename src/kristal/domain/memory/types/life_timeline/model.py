@@ -447,11 +447,12 @@ class LifeTimelineModel(MemoryModel):
         return [ProfileRequest((ME,), unit)]
 
     def profile_input_version(self, key: UserKey, unit: str, reader: MemoryReader) -> str | None:
-        """画像的材料都跟着这一天的日叙事走（叙事、它用到的段、涉及的事）：段变了叙事就重写，ID、生成依据的 revision、版本跟着变。"""
+        """画像的材料都跟着这一天的日叙事走（叙事、它用到的段、涉及的事）：段变了叙事就重写，ID、生成依据的 revision、版本跟着变。
+        日叙事已不存在（要撤回这一天的信号）时返回 None，交给画像任务读当前信号自行判断，不缓存“空输入已完成”。"""
         if event_of_unit(unit) or split_unit(unit)[0] is not LifeLevel.DAY:
             return None
         found = reader.memories(key, self.memory_type, [unit])
-        return f"{found[0].memory_id}@{found[0].built_revision}@{found[0].version}" if found else "none"
+        return f"{found[0].memory_id}@{found[0].built_revision}@{found[0].version}" if found else None
 
     def profile_material(self, key: UserKey, unit: str, subject: ProfileSubject,
                          reader: MemoryReader) -> ProfileMaterial | None:

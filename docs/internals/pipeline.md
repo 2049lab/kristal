@@ -37,8 +37,8 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 
 | 任务 | 处理对象 | 触发 | 去重键 / 锁 | 追平什么 |
 |---|---|---|---|---|
-| T1 `item.process` | 一条 Item 的一个版本 | 写入、覆盖、改密级、`reprocess` | 去重 `item:{item_id}:{version}`；比对说话人映射时加素材线锁 | 判定密级、比对说话人映射（身份变了回填）、归入 Observation |
-| T2 `observation.segment` | 一条 Observation | T1 完成；尾部静默检查（延迟投递） | 去重和锁都是 `obs:{observation_id}` | 把这条素材线上还没进段的素材全部切段、生成、提交 |
+| T1 `item.process` | 一条 Item 的一个版本 | 写入、覆盖、改密级、`reprocess`；已删除（墓碑）的版本只由巡检补发 | 去重 `item:{item_id}:{version}`；比对说话人映射时加素材线锁 | 判定密级、比对说话人映射（身份变了回填）、归入 Observation；墓碑只唤醒它所在素材线的 T2 |
+| T2 `observation.segment` | 一条 Observation | T1 完成；删除已入素材线的原文；尾部静默检查（延迟投递） | 去重和锁都是 `obs:{observation_id}` | 把这条素材线上还没进段的素材全部切段、生成、提交；墓碑的段作废重切，提交时物理删除墓碑 |
 | T3 `memory.consume` | 用户 × 记忆类型 | T2 提交了新段 | `consume:{domain}:{user}:{memory_type}` | 读 revision > 游标 的段，交给记忆模型算出受影响的工作单元，标脏 |
 | T4 `memory.build` | 用户 × 记忆类型 × 工作单元（如“某一天”） | T3 标脏（防抖延迟）；下一级重建完成 | `build:{domain}:{user}:{memory_type}:{unit}` | 按脏标记重建这个单元的记忆，再标脏上一级 |
 | `person.identify` | 一张比对单 | `:identify` 提交 | 锁 `identify:{domain}:{user}`（同一用户的比对串行，避免同一个陌生人被两次比对各建一个）| 截片段 → 比对 → 建人物 / 留观察样本 → 写结果 |
@@ -48,8 +48,8 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 
 - 前四个任务的处理代码对所有 kind、所有记忆类型通用，具体做什么由策略和记忆模型决定（§5）。
 - **车道**：看 Item **最新内容**的发生时间，距今超过 `KRISTAL_PIPELINE_BULK_AFTER_HOURS`（默认 24 小时）`【初值】` 的（存量导入、补传）走批量车道 `task-bulk`，其余走实时车道 `task-rt`；后续任务继承车道，巡检补发和重新生成固定走批量车道。“最新内容的发生时间”按 kind 取（`domain/capture/timing.py`）：会话取最后一条消息的 `at`，音视频取 `occurred_at` + `duration_ms`，持续型事件取 `ended_at`，其他取 `occurred_at`。这样几个月前的会话今天接着聊，新消息仍走实时车道。两条车道是独立的消费组，各自配并发。
-- **池**：按任务的耗时分两个池。`main` 放 T1–T3、`memory.index` 这类秒级任务；`heavy` 放要调大模型、一次几分钟的任务：全部的 T4（所有记忆类型、日 / 月 / 年、不论谁触发），
-以及人物的三个任务（`person.identify`、`person.describe`、`person.profile`）。池由任务的处理器声明（`TaskHandler.pool`），投递时 `Dispatcher` 盖到任务上，业务代码不用管。池 × 车道 = 四个队列：`rt`、`bulk`、`heavy-rt`、`heavy-bulk`，各一个 topic 和消费组，由不同的 kristal worker 组消费（§4.1）。T4 整个任务进 heavy，不把“调模型”一步拆出去：锁从头持有到写完、消息做完才确认，进程崩溃时消息队列会重投。没配置 heavy 的 topic 时，heavy 的任务退回同车道的 `rt` / `bulk`，行为和不分池一样。
+- **池**：按任务的耗时分两个池。`main` 放 T1、T3、`memory.index` 这类秒级任务；`heavy` 放要调大模型、一次几十秒到几分钟的任务：T2 切段理解（`observation.segment`）、全部的 T4（所有记忆类型、日 / 月 / 年、不论谁触发）、归事件与整理（`life_timeline.assign` / `tidy`）、社交图谱提取与整理（`social_graph.extract` / `tidy`），
+以及人物的四个任务（`person.identify`、`person.describe`、`person.profile`、`person.interpret`）。池由任务的处理器声明（`TaskHandler.pool`），投递时 `Dispatcher` 盖到任务上，业务代码不用管。池 × 车道 = 四个队列：`rt`、`bulk`、`heavy-rt`、`heavy-bulk`，各一个 topic 和消费组，由不同的 kristal worker 组消费（§4.1）。T2 / T4 整个任务进 heavy，不把“调模型”一步拆出去：锁从头持有到写完、消息做完才确认，进程崩溃时消息队列会重投。没配置 heavy 的 topic 时，heavy 的任务退回同车道的 `rt` / `bulk`，行为和不分池一样。
 - 任务体只有任务名、对象 ID、车道，不放用户内容（[infrastructure.md · 消息队列](infrastructure.md#消息队列events--pulsar)）。
 
 ### 2.1 一次完整的流程
@@ -58,7 +58,7 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 |---|---|---|---|---|
 | ⓪ 写入 | web，同步 | 一批原文 | 验签 → 校验 → 原文存库（`segmenting = pending`）→ 每条原文贴一张 T1 → 返回。不挂素材线、不做任何慢操作 | — |
 | T1 | worker | 一条原文的一个版本 | 查版本（过期就作废）→ 选清洗规则包（没有匹配或音频没转写 → `skipped`）→ 判定密级 → 挂到素材线（upsert）→ `running` → 贴 T2（按素材线去重）。**只改原文的状态字段，不改内容、不复制**。以后 ASR、图片描述这类单文件的重活也放这里，结果按“原文 + 版本”另存 | 按原文并行 |
-| T2 | worker | 一条素材线 | 收新素材 + 尾部缓冲 → 铺时间轴 → 切段 → 逐段清洗、认人（规则包配了才做，现在都不配，§6.4）、理解、提交（每段一个 revision）→ 更新素材线摘要 → 贴 T3；尾部非空时贴延迟 T2（§6.3） | 同一素材线串行 |
+| T2 | worker（heavy） | 一条素材线 | 收新素材 + 尾部缓冲 → 铺时间轴 → 切段 → 逐段清洗、认人（规则包配了才做，现在都不配，§6.4）、理解、提交（每段一个 revision）→ 更新素材线摘要 → 贴 T3；尾部非空时贴延迟 T2（§6.3） | 同一素材线串行 |
 | T3 | worker | 用户 × 记忆类型 | 读 revision > 游标 的段 → 去掉这种记忆不读的素材（`sources`）→ 记忆模型判断影响了哪些工作单元（人生叙事：哪几天）→ 标脏 → 推进游标 → 贴延迟 T4（防抖） | 同一用户 × 类型串行 |
 | T4 | worker | 用户 × 记忆类型 × 工作单元 | 用这个单元的**全部**输入从头重写（不是追加），条件写入 → 发 `memory.*` → 标脏上一级（日 → 月 → 年，只往上，不往后） | 同一单元串行 |
 | 归事件 `life_timeline.assign` | worker（heavy） | 用户 | 人生叙事声明的后续任务（`MemoryModel.followups`）：T3 消费完投递，延迟 30 分钟 `【初值】`、按用户去重。读自己的游标（`consumer_cursors.consumer = life_timeline.assign`）之后的变化，一次最多 8 段新段：作废段的记录、候补、它发现的关系删掉；已归过的段跳过（重跑幂等）；新段的话题清单 + 候选事件（最近 60 天活跃的 + 向量最像的 10 个）调一次模型 → 一个事务写记录、新事件、状态、关系、候补 → 推进游标 → 标脏 `event:<id>`；读满了立即再投；跑完检查要不要整理。巡检只补发“落后的段闭合超过 30 分钟延迟 + 10 分钟宽限还没被归”的（等待期间游标落后是正常的，不提前跑） | 同一用户串行（锁 `lt-assign:{域}:{用户}`） |
@@ -413,7 +413,7 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 
 ```
 加锁 obs:{observation_id}；profile = 这条 Observation 的 Profile
-1. 收新素材：本素材线下 received_version < version 的 Item（新写入的、被覆盖的）→ profile.units.extract
+1. 收新素材：本素材线下 received_version < version 的 Item（新写入的、被覆盖的、被删除的墓碑）→ profile.units.extract（墓碑不展开，只用来找要作废的段）
 2. 受影响的已闭合段：profile.segmentation.affected → 待作废，它们的 Unit 拉回工作集
 3. 工作集 = 尾部缓冲里的 Unit + 新 Unit + 拉回的 Unit，按 at 排序
 4. plan = profile.segmentation.plan(工作集, 尾部状态, now)
@@ -425,7 +425,9 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
      提交事务（§3.2）→ 状态 = profile.builder.absorb(状态, 段)
 6. 更新记号：收进来的 Item 置 received_version = version；没闭合的 Unit 写回尾部缓冲；
    单元全部进了闭合段的 Item 标 done，还有单元在缓冲里的保持 running。
-   这条素材线上所有还是 running 的 Item 每次都一并核对（不只是这次新收的）：不在尾部缓冲里的就标 done
+   这条素材线上所有还是 running 的 Item 每次都一并核对（不只是这次新收的）：不在尾部缓冲里的就标 done；
+   墓碑在同一个事务里物理删除（带版本条件：期间又被重新写入的不删）。进度只推进到 T2 读到的版本：
+   提交时库里已经是更新的版本（T2 期间又被覆盖、删除）的保持 pending，交给下一次 T2 和巡检
 7. 有新段 → 对每个已注册的记忆类型投递 T3；尾部非空 → 延迟投递 T2（max(尾部最后时间, 最后到达时间) + SILENCE）
 ```
 
@@ -460,6 +462,7 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 | 变化 | 处理 |
 |---|---|
 | Item 被覆盖 | T1 → T2：来自旧版本的段作废，按新版本重新切 |
+| Item 被删除 | 还没归入素材线的（没有 `observation_id`）直接物理删除（带版本和“仍未归入”的条件，和 T1 并发时重读重试）。已归入的按“覆盖成空”处理：打墓碑（`deleted_ms`、`version + 1`、`segmenting = pending`、清空 `payload`，并把 `external_id` 改为 `~deleted:<item_id>` 立即释放 `uk_external`）→ 立即删归属和不再被引用的文件 → 按素材线合并投递 T2。T2 不展开墓碑，用到它的段作废、其余单元拉回重切，提交时同一事务物理删除墓碑；墓碑不算“新到达”，录音早已结束时重切出的尾段不再等静默期；T2 连续失败触发 `on_poison` 时墓碑保持 `pending`（不标 `failed`），等巡检或 `flush` 恢复后继续撤回。墓碑对所有读取不可见（仓储默认过滤），删后立即用同一 `external_id` 再写时直接按全新数据插入，和旧墓碑在后台的撤回互不干扰 |
 | Item 密级变严 | **同步**沿血缘把新的组并进下游配料表（来自它的段、引用这些段的记忆），只改 `label_id`；再把这条原文的 `received_version` 置 0、重新投递 T1，T2 作废重切、`builder.rebuild` 重建分档摘要。参考过摘要的后续段不用并：分档摘要保证段只参考不比自己严的内容，而同一写入方同一类数据“更严的组能读 ⇒ 更宽的组也能读” |
 | Item 密级变宽 | 配料表暂时不动（最多少给一些人），同样重新生成；段的身份包含配料表（§9.1），新段替代旧段，下游按 revision 正常更新 |
 | 订正归属（分离、改给别人）| 归属表改掉并标 `source=user`；受影响的原文按原文防抖重新投 T1（2 分钟 `【初值】` 内多次订正只重做一次）。T2 展开时按归属表填说话人，**只有说话人真的变了的段**才会换成新段（单元的身份里带订正过的说话人），其余段原样保留 |

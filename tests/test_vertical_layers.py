@@ -609,7 +609,9 @@ def test_exact_roundtrip_fidelity_for_items_and_segments_with_multimodal(tmp_pat
             "time_ms": [1000, 6000],
             "description": "确认上线窗口。",
         }
-        ctx_segs = k.context("u_rt", memory_types=["life_timeline"], include_segments=True)["segments"]
+        ctx_segs = k.context("u_rt", memory_types=["life_timeline"],
+                             time_range={"from": "2026-12-16T00:00:00+08:00", "to": "2026-12-17T00:00:00+08:00"},
+                             include_segments=True)["segments"]
         assert ctx_segs == [rec_seg]
 
 

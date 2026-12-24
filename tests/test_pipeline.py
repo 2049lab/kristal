@@ -1485,7 +1485,7 @@ def test_plan_failure_still_searches_with_question(env):
 
 
 def test_t4_goes_to_heavy_pool_rest_stay_main(env):
-    """池由处理器声明、分发层盖章：全部 T4（日 / 月 / 年上卷、重新生成）和画像补写、画像的解读进 heavy，T1–T3 和写索引留在 main；
+    """池由处理器声明、分发层盖章：T2 切段理解、全部 T4（日 / 月 / 年上卷、重新生成）和画像补写、画像的解读进 heavy，T1 / T3 和写索引留在 main；
     车道规则不变（重新生成固定是 heavy-bulk）。"""
     svc, clock, queue, gen = env
     write(svc, *[recording(f"rec-p{i}", i) for i in range(2)])
@@ -1493,8 +1493,9 @@ def test_t4_goes_to_heavy_pool_rest_stay_main(env):
     by_name: dict[str, set] = {}
     for t, _ in queue.sent:
         by_name.setdefault(t.name, set()).add(t.queue)
+    assert by_name["observation.segment"] and by_name["observation.segment"] <= {"heavy-rt", "heavy-bulk"}, by_name
     assert by_name["memory.build"] and by_name["memory.build"] <= {"heavy-rt", "heavy-bulk"}, by_name
-    heavy = {"memory.build", "person.profile", "person.interpret",
+    heavy = {"observation.segment", "memory.build", "person.profile", "person.interpret",
              "life_timeline.assign", "life_timeline.tidy", "social_graph.extract", "social_graph.tidy"}
     assert by_name["person.profile"] == {"heavy-bulk"}, by_name   # 画像只走批量车道：不和实时的叙事抢
     assert by_name["person.interpret"] == {"heavy-bulk"}, by_name   # 画像的解读同样只走批量车道

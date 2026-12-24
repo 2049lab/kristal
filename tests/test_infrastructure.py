@@ -278,6 +278,8 @@ def test_router_feeds_back_invalid_output(tmp_path):
     ({"models": {"a": {"base": "b"}, "b": {"base": "a"}}, "stages": {}}, "成环"),
     ({"models": {"a": {"base": "zzz"}}, "stages": {}}, "不存在的模型"),
     ({"models": {"m": {"model": "m"}}, "stages": {}}, "base_url"),
+    ({"models": {"m": {"provider": "gemini", "model": "gemini-2.5-flash"}}, "stages": {}}, "api_key_env"),
+    ({"models": {"m": {**_EP, "auth_header": "basic", "model": "m"}}, "stages": {}}, "auth_header"),
     ({"models": {"m": {**_EP, "model": "m", "provider": "x"}}, "stages": {}}, "provider"),
     ({"models": {"m": {**_EP, "api_key_env": "EMPTY", "model": "m"}}, "stages": {"x": {"model": "m"}}}, "密钥"),
     ({"models": {}, "stages": {}, "extra": 1}, "只能有"),
@@ -318,6 +320,50 @@ def test_router_default_stage_and_extra_headers(tmp_path):
     bad = _llm_file(tmp_path, {"models": {"m": {**_EP, "model": "m", "extra_headers": {"x": 1}}}, "stages": {}})
     with pytest.raises(LlmConfigError, match="extra_headers"):
         ModelRouter.from_file(bad, {"K1": "k"}.get, client_factory=_FakeClient)
+
+
+def test_router_dispatches_gemini_and_openai_providers_and_repairs_json(tmp_path):
+    """provider='gemini' 默认走官方 v1beta 与 x-goog-api-key，支持 base 继承、连接池复用及 JSON 纠错多轮重问。"""
+    import httpx
+    import json as _json
+    from kristal.domain.ports import PromptSpec
+    from kristal.infrastructure.llm.gemini import GEMINI_DEFAULT_BASE_URL, GeminiClient
+    from kristal.infrastructure.llm.openai_compat import OpenAICompatClient
+    from kristal.infrastructure.llm.router import ModelRouter
+
+    path = _llm_file(tmp_path, {
+        "models": {
+            "oa": {"base_url": "http://oa/v1", "api_key_env": "KO", "model": "gpt-4o-mini"},
+            "gm": {"provider": "gemini", "api_key_env": "KG", "model": "gemini-2.5-flash",
+                   "extra_body": {"reasoning_effort": "low"}},
+            "gm-no-think": {"base": "gm", "extra_body": {"thinking": {"type": "disabled"}}},
+        },
+        "stages": {"default": {"model": "oa"}, "s.gm": {"model": "gm"}, "s.gm2": {"model": "gm-no-think"}},
+    })
+    r = ModelRouter.from_file(path, {"KO": "ko", "KG": "kg"}.get)
+    assert isinstance(r._clients["oa"], OpenAICompatClient)
+    assert isinstance(r._clients["gm"], GeminiClient)
+    assert r._clients["gm"] is r._clients["gm-no-think"]  # 同协议同连接同模型共用并发信号量
+    assert r._clients["gm"].ep.base_url == GEMINI_DEFAULT_BASE_URL
+    assert r._clients["gm"].ep.auth_header == "x-goog-api-key"
+
+    wire_reqs = []
+    replies = ["不是合法 JSON", '{"ok": 7}']
+
+    def handler(req):
+        wire_reqs.append(_json.loads(req.content))
+        out = replies.pop(0)
+        return httpx.Response(200, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": out}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 3, "totalTokenCount": 7},
+        })
+
+    r._clients["gm"]._client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = r.run(PromptSpec(name="gm_task", stage="s.gm", **_SPEC_KW), {})
+    assert res == {"ok": 7} and len(wire_reqs) == 2
+    assert wire_reqs[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
+    assert [c["role"] for c in wire_reqs[1]["contents"]] == ["user", "model", "user"]
+    assert wire_reqs[1]["contents"][1]["parts"] == [{"text": "不是合法 JSON"}]
 
 
 def test_reranker_document_formats():
@@ -387,6 +433,9 @@ def test_example_configs_cover_every_declared_stage(name, monkeypatch):
     assert bundle.generator.stage("person.profile.user") is not None
     assert bundle.media_analyzer.enabled_for("image") and bundle.media_analyzer.enabled_for("video")
     assert bundle.media_analyzer.enabled_for("audio")
+    if name == "gemini":
+        from kristal.infrastructure.llm.gemini import GeminiClient
+        assert isinstance(bundle.media_describer.clients["multimodal"], GeminiClient)
     assert bundle.decision is not None and bundle.reranker is not None
     r = build_retrieval(Plan("memory", "off", "memory"), s, Infra(), bundle.generator,
                         embedder=bundle.embedder, reranker=bundle.reranker)

@@ -1,10 +1,11 @@
-# Gemini 生成/多模态/向量 + DashScope ASR + Jina 精排示例（包含全部 6 大 [* 必填] 模块）
+# Gemini：生成与视觉/视频多模态走 Google GenAI 官方原生协议（v1beta :generateContent，默认 x-goog-api-key），向量走兼容接口，含全部 6 大 [* 必填] 模块。
 # 用法：KRISTAL_CONFIG=examples/config/gemini.toml，并设置 GEMINI_API_KEY、DASHSCOPE_API_KEY、JINA_API_KEY。
+# 若经自定义网关转发，可在 [models.main] 下显式填写 base_url、auth_header 或 extra_headers。
 llm_provider = "config"
 
 # [* 1/6 REQUIRED] 文本生成模型与阶段路由
 [models.main]
-base_url = "https://generativelanguage.googleapis.com/v1beta/openai"                        # * 必填
+provider = "gemini"
 api_key_env = "GEMINI_API_KEY"                                                              # * 必填
 model = "gemini-2.5-flash"                                                                  # * 必填
 

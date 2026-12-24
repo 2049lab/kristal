@@ -43,7 +43,8 @@ class _Row:
 
 def test_clean_masks_secrets_signed_urls_and_binaries_but_keeps_content():
     data = {
-        "headers": {"Authorization": "Bearer t-1", "X-Signature": "sig", "x-admin-token": "adm", "X-App-Key": "ak_1"},
+        "headers": {"Authorization": "Bearer t-1", "X-Signature": "sig", "x-admin-token": "adm",
+                    "x-goog-api-key": "g-key", "X-App-Key": "ak_1"},
         "token": "tok", "sk": "s3cret", "prompt_tokens": 12, "password": SecretStr("pw"), "empty_token": "",
         "url": "https://ros.example.com/b/k.wav?X-Amz-Credential=AK%2F1&X-Amz-Expires=900&X-Amz-Signature=abc&x=1",
         "file": b"\x00\x01binary", "visibility": Visibility.ONCE,
@@ -51,7 +52,8 @@ def test_clean_masks_secrets_signed_urls_and_binaries_but_keeps_content():
         "text": "今天和老周聊了换工作的事" * 50,
     }
     c = logs.clean(data)
-    assert c["headers"] == {"Authorization": "***", "X-Signature": "***", "x-admin-token": "***", "X-App-Key": "ak_1"}
+    assert c["headers"] == {"Authorization": "***", "X-Signature": "***", "x-admin-token": "***",
+                            "x-goog-api-key": "***", "X-App-Key": "ak_1"}
     assert (c["token"], c["sk"], c["password"], c["prompt_tokens"]) == ("***", "***", "***", 12)
     assert c["url"] == "https://ros.example.com/b/k.wav?X-Amz-Credential=***&X-Amz-Expires=900&X-Amz-Signature=***&x=1"
     assert c["file"]["bytes"] == 8 and len(c["file"]["sha256"]) == 64

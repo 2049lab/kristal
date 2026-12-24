@@ -1,6 +1,6 @@
 # 生成模型：端口、配置、可靠性
 
-管观察层的理解、人生叙事的生成怎么调模型。代码：`domain/ports.py`（`PromptSpec`、`Generator`、`GenerationError`、`RateLimited`）、`infrastructure/llm/openai_compat.py`（通用客户端）、`infrastructure/llm/router.py`（按阶段选模型）、`infrastructure/llm/mock.py`；示例配置 `examples/config/`；提示词：`domain/observation/understanding.py`、`domain/memory/types/life_timeline/prompts.py`、`domain/memory/types/social_graph/prompts.py`。
+管观察层的理解、人生叙事的生成怎么调模型。代码：`domain/ports.py`（`PromptSpec`、`Generator`、`GenerationError`、`RateLimited`）、`infrastructure/llm/openai_compat.py`（OpenAI 兼容客户端）、`infrastructure/llm/gemini.py`（Google GenAI 原生客户端）、`infrastructure/llm/router.py`（按阶段选模型）、`infrastructure/llm/mock.py`；示例配置 `examples/config/`；提示词：`domain/observation/understanding.py`、`domain/memory/types/life_timeline/prompts.py`、`domain/memory/types/social_graph/prompts.py`。
 
 ## 1. 端口
 
@@ -10,9 +10,9 @@
 | 实现 | 用在哪 | 做法 |
 |---|---|---|
 | `MockGenerator` | 单测、本地联调（`KRISTAL_LLM_PROVIDER=mock`） | 用 spec 自带的 mock 产出，再走同一个 parse |
-| `ModelRouter` | 真实部署（`config`） | 按 `spec.stage` 在模型配置里精确匹配阶段 → 模型，拼请求体，交给这个模型的 `OpenAICompatClient`（`/chat/completions`，非流式）；模型配成 `provider: mock` 时用 spec 的 mock |
+| `ModelRouter` | 真实部署（`config`） | 按 `spec.stage` 在模型配置里精确匹配阶段 → 模型，拼请求体，按模型的 `provider` 分发给对应协议客户端：`openai`（默认，`OpenAICompatClient`，`/chat/completions`）或 `gemini`（`GeminiClient`，Google GenAI `v1beta` `/models/{model}:generateContent`）；模型配成 `provider: mock` 时用 spec 的 mock |
 
-两层：`OpenAICompatClient` 只认地址、密钥、认证方式、请求体（重试、超时、429、日志都在这里）；模型特有的参数（模型名、温度、思考开关……）写在配置里，由 `ModelRouter` 拼进请求体。新增一个模型只是多一条配置，只有接口和 OpenAI 协议不兼容时才写新的客户端。
+两层：协议客户端（`OpenAICompatClient`、`GeminiClient`）只管协议格式、地址、密钥、认证头、重试、超时、429 与日志；模型特有的参数（模型名、温度、思考开关……）写在配置里，由 `ModelRouter` 按阶段合并后交给客户端。新增同协议模型只是多一条配置，不同协议通过 `provider` 切换。
 
 ## 2. 配置与启动强校验（6 大 `[* 必填]` 模型模块）
 
@@ -57,10 +57,12 @@ default = { model = "main" }                       # 没单独配的阶段都用
 
 | 字段 | 说明 |
 |---|---|
-| `models.<名字>` | 连接：`base_url`、`api_key_env`、`auth_header`（`bearer` / `api-key`）、`extra_headers`（服务商要求的额外请求头）；模型默认参数：`model`（请求里的模型名）、`temperature`、`max_tokens`、`extra_body`（如思考强度）；可靠性：`timeout_seconds`、`max_retries`、`concurrency`（每进程并发上限） |
+| `models.<名字>` | 协议：`provider`（`openai` 默认 / `gemini` Google GenAI 原生 `v1beta` `:generateContent` / `mock`）；连接：`base_url`（`provider = "gemini"` 时可省，默认官方 `https://generativelanguage.googleapis.com/v1beta`；经网关代理时显式覆盖）、`api_key_env`、`auth_header`（`bearer` / `api-key` / `x-goog-api-key`；`openai` 默认 `bearer`，`gemini` 默认 `x-goog-api-key`）、`extra_headers`（服务商要求的额外请求头）；模型默认参数：`model`（请求里的模型名）、`temperature`、`max_tokens`、`extra_body`（如思考配置）；可靠性：`timeout_seconds`、`max_retries`、`concurrency`（每进程并发上限） |
 | `models.<名字>.base` | 继承另一条配置，只改几项（字段覆盖，`extra_body` 合并），如同一个模型开 / 关思考各一条 |
 | `stages.<阶段>` | `model`（必填）+ 这个阶段的覆盖项 `extra_body`、`max_tokens`、`temperature`、`timeout_seconds`、`max_retries` |
 | `stages.default` | 没单独配的阶段都用它 |
+
+- **Gemini 原生协议参数映射**（`provider = "gemini"`）：`system` 消息自动转为 `systemInstruction`，多轮对话与多模态块（`text`、`image_url`、`video_url`、`input_audio` 的内联 Base64 或外部 URI）转为 `contents`（`inlineData` / `fileData`），`temperature` 与 `max_tokens` 转为 `generationConfig.{temperature, maxOutputTokens}`。`extra_body` 支持官方 `thinkingConfig`（`thinkingBudget`、`thinkingLevel`、`includeThoughts`，驼峰或下划线写法均可）、`generationConfig`、`safetySettings`、`tools`、`cachedContent`，同时兼容跨协议简写 `reasoning_effort`（映射为 `thinkingLevel`，`none` 映射为 `thinkingBudget = 0`）与 `thinking = { type = "disabled" }`。
 
 - **优先级**：阶段 > 模型 > 提示词自带的默认值；`extra_body` 从模型到阶段逐层合并。
 - **启动校验**（配置有错，web 和 worker 都直接起不来）：字段写错、阶段引用了不存在的模型、`base` 引用不存在或成环、被阶段用到的模型密钥为空、代码声明的阶段既没单独配也没有 `default`。配了但没人声明的阶段只告警。没被任何阶段用到的模型不要求密钥。

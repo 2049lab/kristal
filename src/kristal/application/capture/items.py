@@ -2,12 +2,14 @@
 
 多副本并发：Item 按幂等键插入，撞键说明别的实例刚写过，改走更新；更新带 version 条件，失败重读重试
 （AGENTS §4.1）。写入只做同步能完成的事（校验、保存原文），之后的处理交给生产链路（pipeline.items_written，整批一次投递）。
+删除 = 覆盖成空（concepts §6.7）：已归入素材线的打删除墓碑并立即让出幂等键、交给 T2 作废重切；同一 external_id 再写入时直接新建。
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -23,12 +25,12 @@ from kristal.domain.capture.repositories import blob_refs
 from kristal.domain.capture.threads import check_thread_consistent, check_thread_id, default_thread_id
 from kristal.domain.capture.validation import MEDIA_MAX_BYTES_BY_TYPE, check_sizes, validate_payload, validate_schema
 from kristal.domain.errors import DomainError, conflict, forbidden, invalid_request, not_found, too_large
-from kristal.domain.models import (STAGES, VISIBILITY_STRICTNESS, ItemRecord, Kind, Stage, StageStatus, Visibility,
+from kristal.domain.models import (STAGES, VISIBILITY_STRICTNESS, ItemRecord, Kind, StageStatus, Visibility,
                                       VisibilitySource, stricter_visibility)
 from kristal.domain.scopes import custom_prefix_owner, subtype_matches, valid_name
 from kristal.infrastructure.telemetry.logs import step
 
-from ..support import (AppContext, WithheldCollector, audit, decision_of, item_out, now_iso, partial, read_ctx,
+from ..support import (AppContext, WithheldCollector, audit, decision_of, item_out, partial, read_ctx,
                        reader_app, require_scope, require_user)
 from .blobs import store_blob_bytes
 from .inline_media import extract_inline_media
@@ -259,8 +261,7 @@ class ItemAppService:
                                                 existing.item_id if existing else None)
         check_thread_consistent(thread, it.kind, it.subtype, sibling and (sibling.kind, sibling.subtype),
                                 existing.thread_id if existing else None)
-        # 写入时间用生产链路的时钟：T2 拿它判断素材线静默了多久，两边必须是同一个时钟（单测是假时钟）
-        ts = timeutil.iso(self.ctx.pipeline.clock.now()) if self.ctx.pipeline is not None else now_iso()
+        ts = timeutil.iso(self._now())
         if existing is None:
             rec = ItemRecord(
                 item_id=self.ctx.ids.next("itm"), account_domain=domain, user_id=user, owner_app_id=caller.app_id,
@@ -274,6 +275,10 @@ class ItemAppService:
                                                                 "version": 1}, "items")
             return self._result(rec, "accepted"), rec
         return self._update(caller, existing, it, payload, dumped, vis, vis_src, ts)
+
+    def _now(self) -> datetime:
+        """写入、删除的时间用生产链路的时钟：T2 拿它判断素材线静默了多久，两边必须是同一个时钟（单测是假时钟）。"""
+        return self.ctx.pipeline.clock.now() if self.ctx.pipeline is not None else timeutil.now()
 
     def _update(self, caller, rec: ItemRecord, it: ItemIn, payload, dumped, vis, vis_src, ts):
         expected = rec.version
@@ -586,41 +591,76 @@ class ItemAppService:
                        has_more=has_more)
 
     # ================= 删除 =================
-    def delete(self, caller: Caller, item_id: str) -> None:
+    def delete(self, caller: Caller, item_id: str, trace: str = "-") -> None:
         require_scope(caller, "items:write")
         rec = self._owned(caller, item_id)
-        if self._is_evidence(rec):
-            step("删除", f"原文 {rec.item_id} 已进入观察层、是证据，不能单独删除", item_id=rec.item_id,
-                 processing=rec.processing, observation_id=rec.observation_id)
-            raise conflict("已进入观察层的原文是证据，不能单独删除", segment_count=self.ctx.segment_count(rec))
-        self._remove(rec)
+        tombstones: list[tuple[ItemRecord, ItemRecord]] = []
+        try:
+            if not self._delete_latest(rec, tombstones):
+                raise conflict("这条数据正在被并发修改，请稍后重试")
+        finally:
+            self._after_delete(tombstones, trace)
         audit(self.ctx, caller, "items.delete", "allow", [rec.item_id], owners=[rec.owner_app_id])
 
-    def _is_evidence(self, rec: ItemRecord) -> bool:
-        """进入观察层的原文是证据，不能单独删。重新处理、订正、覆盖之后状态会回到 pending，
-        但它已经有段了，仍然是证据：归入过素材线、又回到 pending 的，再按段数判断。"""
-        if rec.in_observation:
-            return True
-        return bool(rec.observation_id) and rec.processing.get(Stage.SEGMENTING) is StageStatus.PENDING \
-            and self.ctx.segment_count(rec) > 0
+    def _after_delete(self, tombstones: list[tuple[ItemRecord, ItemRecord]], trace: str) -> None:
+        if tombstones and self.ctx.pipeline is not None:
+            self.ctx.pipeline.items_deleted(tombstones, trace)
 
-    def _remove(self, rec: ItemRecord) -> None:
+    def _delete_latest(self, rec: ItemRecord, tombstones: list[tuple[ItemRecord, ItemRecord]]) -> bool:
+        """删到最新版本为止：条件写失败（别的实例刚改过、T1 刚把它挂上素材线）就重读重试。
+        别的请求先删掉了也算删除完成；重试几次仍冲突返回 False。"""
+        for _ in range(WRITE_RETRIES):
+            if self._delete_once(rec, tombstones):
+                return True
+            fresh = self.ctx.items.get(rec.account_domain, rec.user_id, rec.item_id)
+            if fresh is None:
+                return True
+            rec = fresh
+        return False
+
+    def _delete_once(self, rec: ItemRecord, tombstones: list[tuple[ItemRecord, ItemRecord]]) -> bool:
+        """删除一条（concepts §6.7）：还没归入素材线的直接物理删除；已归入的打墓碑（覆盖成空），由 T2 作废它参与的段、
+        重切其余内容后物理删除。两种都是带版本的条件写，失败返回 False。归属和不再被引用的文件立即删除。"""
         ctx = self.ctx
-        all_bids = ctx.items.blobs_of_item(rec.account_domain, rec.user_id, rec.item_id)
-        ctx.items.delete(rec.account_domain, rec.user_id, rec.item_id)
+        all_bids = list(dict.fromkeys([
+            *blob_refs(rec.payload),
+            *ctx.items.blobs_of_item(rec.account_domain, rec.user_id, rec.item_id),
+        ]))
+        tomb = None
+        if rec.observation_id is None:
+            if not ctx.items.delete_unattached(rec):
+                return False
+        else:
+            if not ctx.items.supports_tombstones():
+                raise conflict("已进入观察层的原文要等表结构升级（items.deleted_ms）后才能删除",
+                               segment_count=ctx.segment_count(rec))
+            now = self._now()
+            tomb = rec.tombstone(int(now.timestamp() * 1000), timeutil.iso(now))
+            if not ctx.items.update(tomb, rec.version):
+                return False
+        self._release(rec, tomb, all_bids)
+        ctx.add_change(rec.account_domain, rec.user_id, {rec.owner_app_id},
+                       {"type": "item.deleted", "item_id": rec.item_id}, "items")
+        if tomb is not None:
+            tombstones.append((tomb, rec))
+        return True
+
+    def _release(self, rec: ItemRecord, tomb: ItemRecord | None, all_bids: list[str]) -> None:
+        """删掉这条原文的说话人归属，以及不再被任何存活 Item 引用的文件（含观察层派生子文件）。"""
+        ctx = self.ctx
         ctx.people.forget_items(rec.account_domain, rec.user_id, [rec.item_id])
         removed = []
-        for bid in all_bids:  # 不再被任何 Item 引用的文件（含观察层派生子文件）一并清理
+        for bid in all_bids:
             if not ctx.items.referencing_blob(rec.account_domain, rec.user_id, bid):
                 b = ctx.blobs.get(bid)
                 if b is not None:
                     ctx.blob_storage.remove(b)
                     ctx.blobs.delete(bid)
                     removed.append(bid)
-        step("删除", f"删除原文 {rec.item_id}、它的说话人归属" + (f"，以及不再被引用的文件 {removed}" if removed else ""),
-             item=rec, removed_blobs=removed)
-        ctx.add_change(rec.account_domain, rec.user_id, {rec.owner_app_id},
-                       {"type": "item.deleted", "item_id": rec.item_id}, "items")
+        step("删除", f"删除原文 {rec.item_id}" + (f"（已归入素材线 {rec.observation_id}：打墓碑第 {tomb.version} 版，等 T2 作废重切）"
+                                                if tomb else "（还没归入素材线：直接删除）")
+             + "、它的说话人归属" + (f"，以及不再被引用的文件 {removed}" if removed else ""),
+             item=rec, tombstone_version=tomb.version if tomb else None, removed_blobs=removed)
 
     @staticmethod
     def _match(rec: ItemRecord, f) -> bool:
@@ -642,7 +682,7 @@ class ItemAppService:
             return False
         return True
 
-    def delete_by_filter(self, caller: Caller, req: DataDeleteRequest) -> dict:
+    def delete_by_filter(self, caller: Caller, req: DataDeleteRequest, trace: str = "-") -> dict:
         if not caller.is_aksk:
             raise forbidden("只接受 AK/SK 调用")
         domain, user = require_user(caller)
@@ -651,24 +691,31 @@ class ItemAppService:
         kinds = list(f.kinds or []) if f else []
         ext = list(f.external_ids or []) if f else []
         after = ""
-        while True:  # 按 item_id 游标分页读：kind、external_id 下推到查询，其余条件逐页判断，不一次读全量
-            page_ = self.ctx.items.page_of_owner(domain, user, caller.app_id, after, DELETE_PAGE, kinds, ext)
-            for r in page_:
-                if not self._match(r, f):
-                    continue
-                if self._is_evidence(r):
-                    skipped += 1
-                    step("按条件删除", f"原文 {r.item_id} 已进入观察层、是证据，跳过", item_id=r.item_id)
-                    continue
-                self._remove(r)
-                deleted += 1
-            if len(page_) < DELETE_PAGE:
-                break
-            after = page_[-1].item_id
+        tombstones: list[tuple[ItemRecord, ItemRecord]] = []
+        try:
+            while True:  # 按 item_id 游标分页读：kind、external_id 下推到查询，其余条件逐页判断，不一次读全量
+                page_ = self.ctx.items.page_of_owner(domain, user, caller.app_id, after, DELETE_PAGE, kinds, ext)
+                for r in page_:
+                    if not self._match(r, f):
+                        continue
+                    if r.observation_id and not self.ctx.items.supports_tombstones():
+                        skipped += 1  # 表结构还没升级：已进入观察层的先不删（同单条删除的 409）
+                        continue
+                    if self._delete_latest(r, tombstones):
+                        deleted += 1
+                    else:
+                        skipped += 1
+                        step("按条件删除", f"原文 {r.item_id} 正在被并发修改，重试后仍冲突，跳过", _level="WARNING",
+                             item_id=r.item_id)
+                if len(page_) < DELETE_PAGE:
+                    break
+                after = page_[-1].item_id
+        finally:
+            self._after_delete(tombstones, trace)
         did = self.ctx.ids.next("del")
         self.ctx.deletions.save({"deletion_id": did, "status": "done", "deleted": deleted, "skipped": skipped,
                                  "_app_id": caller.app_id, "_domain": domain})
-        step("按条件删除", f"删除任务 {did}：删除 {deleted} 条，{skipped} 条是证据跳过", deletion_id=did, filter=f,
+        step("按条件删除", f"删除任务 {did}：删除 {deleted} 条，{skipped} 条并发冲突跳过", deletion_id=did, filter=f,
              deleted=deleted, skipped=skipped)
         audit(self.ctx, caller, "data.delete", "allow", [did], owners=[caller.app_id])
         return {"deletion_id": did}
