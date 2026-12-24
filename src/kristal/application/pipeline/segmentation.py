@@ -4,6 +4,7 @@
 一次 T2 先调完模型，再在一个事务里提交全部新段和被替代的段（事务里不做慢操作）。
 
 两个记号保证每个单元都有确定的去处：Item.received_version（已收进素材线的版本）和 Observation.pending（尾部缓冲的引用）。
+删除墓碑按“覆盖成空”收进来：不展开单元，它参与的段作废、其余单元重切，提交时同一事务物理删除（concepts §6.7）。
 """
 
 from __future__ import annotations
@@ -50,20 +51,21 @@ class SegmentObservation(TaskHandler):
         profile = rt.profiles.get(obs.profile)
         now = rt.clock.now()
 
-        # 1. 收新素材：新写入的、被覆盖的、要重新生成的
+        # 1. 收新素材：新写入的、被覆盖的、要重新生成的、被删除的（墓碑：不展开，只用来找要作废的段）
         # 一并读出还停在 running 的原文：收尾时没在尾部缓冲里的都改成 done（重复的 T1、旧版本留下的状态在这里追平）
         unsettled = ctx.items.unsettled(d, u, oid)
         fresh = [i for i in unsettled if i.received_version < i.version]
         fresh_ids = {i.item_id for i in fresh}
-        items: dict[str, ItemRecord] = {i.item_id: i for i in fresh}
-        new_units = [x for i in fresh for x in profile.units.extract(i)]
-        step("1 收新素材", f"素材线 {oid}（清洗规则包 {obs.profile}）：{len(unsettled)} 条原文还没收尾，其中 {len(fresh)} 条有新版本，"
-             f"展开成 {len(new_units)} 个新单元", observation=obs,
+        tombstones = [i for i in fresh if i.deleted]
+        items: dict[str, ItemRecord] = {i.item_id: i for i in fresh if not i.deleted}
+        new_units = [x for i in items.values() for x in profile.units.extract(i)]
+        step("1 收新素材", f"素材线 {oid}（清洗规则包 {obs.profile}）：{len(unsettled)} 条原文还没收尾，其中 {len(fresh)} 条有新版本"
+             f"（{len(tombstones)} 条是删除墓碑），展开成 {len(new_units)} 个新单元", observation=obs,
              unsettled=[{"item_id": i.item_id, "version": i.version, "received_version": i.received_version,
-                         "processing": i.processing} for i in unsettled],
-             fresh_items=fresh, new_units=new_units)
+                         "processing": i.processing, "deleted": i.deleted} for i in unsettled],
+             fresh_items=fresh, tombstones=[(i.item_id, i.version) for i in tombstones], new_units=new_units)
 
-        # 2. 被覆盖 / 重新生成的原文：来自它的旧段作废，旧段里别的原文的单元拉回工作集
+        # 2. 被覆盖 / 重新生成 / 删除的原文：来自它的旧段作废，旧段里别的原文的单元拉回工作集
         superseded: dict[str, Segment] = {s.segment_id: s for s in rt.segments.using_items(d, u, list(fresh_ids))}
         # 3. 新单元挨着的已闭合段要重切（段要接着往下长 / 插到中间）
         if new_units:
@@ -73,7 +75,7 @@ class SegmentObservation(TaskHandler):
             for s in profile.segmentation.affected(closed, new_units):
                 superseded[s.segment_id] = s
 
-        step("2 找要重切的段", f"{len(superseded)} 段要作废重切（来自被覆盖、重新生成的原文，或挨着新单元）"
+        step("2 找要重切的段", f"{len(superseded)} 段要作废重切（来自被覆盖、重新生成、删除的原文，或挨着新单元）"
              if superseded else "没有要重切的已闭合段", superseded=list(superseded.values()))
 
         # 4. 工作集 = 尾部缓冲 + 新单元 + 拉回的单元（来自没变的原文，按引用重新展开）
@@ -88,7 +90,7 @@ class SegmentObservation(TaskHandler):
         for iid in {r.item_id for r in keep_refs}:
             it = items.get(iid)
             if it is None:
-                continue  # 原文被删了（没进入观察层的才能删），它的单元自然消失
+                continue  # 原文被删了：它的单元自然消失
             for x in profile.units.extract(it):
                 if (x.item_id, x.ref.locator) in wanted:
                     work[x.ref] = x
@@ -171,14 +173,15 @@ class SegmentObservation(TaskHandler):
         waiting = [u for d in deferred for u in d.units] + list(plan.tail)
         obs.pending = [u.ref for u in waiting]
         obs.tail_days = sorted({timeutil.local_day(u.at, u.utc_offset).isoformat() for u in waiting})
-        arrivals = [timeutil.parse(i.updated_at) for i in fresh]
+        arrivals = [timeutil.parse(i.updated_at) for i in fresh if not i.deleted]  # 删除不算新到达
         if arrivals:
             obs.last_arrival_at = max([*arrivals, *([obs.last_arrival_at] if obs.last_arrival_at else [])])
         for x in work.values():
             obs.stretch(x.at, x.end)
         tail_items = {r.item_id for r in obs.pending}
         for i in unsettled:
-            items.setdefault(i.item_id, i)
+            if not i.deleted:
+                items.setdefault(i.item_id, i)
         progress, done_now = [], []
         for iid, it in items.items():
             if iid not in fresh_ids and iid not in tail_items and it.processing.get(Stage.SEGMENTING) is StageStatus.DONE:
@@ -188,7 +191,7 @@ class SegmentObservation(TaskHandler):
             progress.append(ItemProgress(iid, received, status, oid))
             if status is StageStatus.DONE and it.processing.get(Stage.SEGMENTING) is not StageStatus.DONE:
                 done_now.append(it)
-        changes = rt.segments.commit(CommitBatch(obs, new_segments, list(superseded.values()), progress))
+        changes = rt.segments.commit(CommitBatch(obs, new_segments, list(superseded.values()), progress, tombstones))
         # 段的人物索引（合并、订正后找要重写的段，画像找某人出现过的叙事都靠它）：提交之后写，重复写幂等
         ctx.people.index_segments(d, u, [SegmentPerson(x.segment_id, code, int(x.start_at.timestamp() * 1000))
                                          for x in new_segments for code in dict.fromkeys(x.persons)
@@ -197,8 +200,9 @@ class SegmentObservation(TaskHandler):
             ctx.add_change(d, u, {it.owner_app_id}, {"type": "processing.completed", "item_id": it.item_id,
                                                      "version": it.version, "stage": Stage.SEGMENTING}, "items")
         step("7 提交", f"提交：新段 {len(new_segments)}、作废 {len(superseded)}、原文进度 {len(progress)} 条（其中 {len(done_now)} 条完成），"
-             f"revision {[c.revision for c in changes]}；尾部 {len(obs.pending)} 个单元",
+             f"物理删除墓碑 {len(tombstones)} 条，revision {[c.revision for c in changes]}；尾部 {len(obs.pending)} 个单元",
              new_segment_ids=[x.segment_id for x in new_segments], superseded_ids=sorted(superseded), progress=progress,
+             purged=[(i.item_id, i.version) for i in tombstones],
              changes=changes, done_items=[(i.item_id, i.version) for i in done_now], pending=obs.pending,
              tail_days=obs.tail_days, last_arrival_at=obs.last_arrival_at, state=state)
 

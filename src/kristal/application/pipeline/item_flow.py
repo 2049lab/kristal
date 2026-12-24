@@ -1,7 +1,7 @@
 """T1 `item.process`（internals/pipeline.md §6.1）：一条原文的一个版本 → 判定密级 → 选清洗规则包 → 挂到素材线 → 投递 T2。
 
 只改原文的状态字段（set_segmenting，不整行写回），不改内容、不复制；对所有 kind 通用，具体怎么清洗由 ObservationProfile 决定。
-重复的便签不重做：这一版已完成 / 已失败 → 结束；已归入素材线还在处理中 → 只唤醒 T2。
+重复的便签不重做：这一版已完成 / 已失败 → 结束；已归入素材线还在处理中、或是删除墓碑 → 只唤醒 T2。
 没有配置生产链路时，process_item 做同步的最小处理（只判定密级，segmenting = skipped）。
 """
 
@@ -42,10 +42,13 @@ class ItemProcess(TaskHandler):
     def run(self, task: Task) -> None:
         a, rt = task.args, self.rt
         ctx = rt.ctx
-        item = ctx.items.get(a["account_domain"], a["user_id"], a["item_id"])
+        item = ctx.items.get(a["account_domain"], a["user_id"], a["item_id"], with_deleted=True)
         if item is None or item.version != a["version"]:
             step("1 读原文", "便签上的版本已过期或原文已删除，结束（新版本有自己的便签）", args=a,
                  current_version=item.version if item else None)
+            return
+        if item.deleted:
+            self._tombstone(item, task)
             return
         step("1 读原文", f"读到原文 {item.item_id} 第 {item.version} 版（{item.kind}/{item.subtype}）", item=item)
         # 同版本的重复便签（巡检补发、消息重投）：这一版已经处理过就不重做。版本号只挡得住旧版本的便签
@@ -91,6 +94,13 @@ class ItemProcess(TaskHandler):
         step("3 挂到素材线", f"归入素材线 {obs.observation_id}（thread {thread}），segmenting 记为 running，唤醒 T2",
              item_id=item.item_id, version=item.version, thread=thread, observation=obs, lane=task.lane)
         rt.submit_segment(item.account_domain, item.user_id, obs.observation_id, task.lane, task.trace)
+
+    def _tombstone(self, item: ItemRecord, task: Task) -> None:
+        """删除墓碑（巡检补发的便签）：只唤醒它所在素材线的 T2，由 T2 作废它参与的段、重切后物理删除（concepts §6.7）。
+        墓碑只打在已归入素材线的原文上，所以一定有 observation_id。"""
+        step("1 读原文", f"原文 {item.item_id} 已删除（墓碑第 {item.version} 版）：唤醒素材线 {item.observation_id} 的 T2 撤回",
+             item_id=item.item_id, version=item.version, observation_id=item.observation_id)
+        self.rt.submit_segment(item.account_domain, item.user_id, item.observation_id, task.lane, task.trace)
 
     def on_poison(self, task: Task, error: BaseException) -> None:
         a, ctx = task.args, self.rt.ctx

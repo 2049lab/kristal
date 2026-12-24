@@ -100,6 +100,7 @@ CREATE TABLE `kristal_items` (
 	`segmenting_status` varchar(16) NOT NULL COMMENT '分段状态',
 	`observation_id` varchar(40) DEFAULT NULL COMMENT '所属素材包id',
 	`received_version` int(11) NOT NULL DEFAULT '0' COMMENT 'T2 已经收进素材线的版本',
+	`deleted_ms` bigint(20) DEFAULT NULL COMMENT '删除时间，毫秒；非空表示已删除、等待切段撤回，切段提交时物理删除',
 	`shard` smallint(6) NOT NULL COMMENT '用户哈希分片，巡检用',
 	`touched_ms` bigint(20) NOT NULL COMMENT '最近一次写入或状态变化，毫秒；巡检判断卡住',
 	PRIMARY KEY (`item_id`),

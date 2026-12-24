@@ -17,6 +17,8 @@ from kristal.domain.models import BlobRecord, ItemRecord, Stage, StageStatus
 
 
 class MemoryItemRepo:
+    """读取方法默认过滤删除墓碑（ItemRepo 的约定）；_mine 含墓碑，_live 不含。"""
+
     def __init__(self) -> None:
         self._items: dict[str, ItemRecord] = {}
         self._lock = threading.RLock()
@@ -24,10 +26,18 @@ class MemoryItemRepo:
     def _mine(self, domain: str, user: str):
         return [i for i in self._items.values() if (i.account_domain, i.user_id) == (domain, user)]
 
-    def get(self, domain: str, user: str, item_id: str) -> ItemRecord | None:
+    def _live(self, domain: str, user: str):
+        return [i for i in self._mine(domain, user) if not i.deleted]
+
+    def supports_tombstones(self) -> bool:
+        return True
+
+    def get(self, domain: str, user: str, item_id: str, with_deleted: bool = False) -> ItemRecord | None:
         with self._lock:
             i = self._items.get(item_id)
-            return copy.deepcopy(i) if i and (i.account_domain, i.user_id) == (domain, user) else None
+            if i is None or (i.account_domain, i.user_id) != (domain, user) or (i.deleted and not with_deleted):
+                return None
+            return copy.deepcopy(i)
 
     def get_many(self, domain: str, user: str, item_ids: Sequence[str]) -> dict[str, ItemRecord]:
         out = {}
@@ -37,22 +47,24 @@ class MemoryItemRepo:
                 out[iid] = rec
         return out
 
-    def find(self, domain: str, user: str, app_id: str, kind: str, external_id: str) -> ItemRecord | None:
+    def find(self, domain: str, user: str, app_id: str, kind: str, external_id: str,
+             with_deleted: bool = False) -> ItemRecord | None:
         with self._lock:
-            hit = next((i for i in self._mine(domain, user)
+            hit = next((i for i in (self._mine if with_deleted else self._live)(domain, user)
                         if (i.owner_app_id, i.kind, i.external_id) == (app_id, kind, external_id)), None)
             return copy.deepcopy(hit) if hit else None
 
     def thread_sibling(self, domain: str, user: str, app_id: str, thread_id: str,
                        exclude: str | None) -> ItemRecord | None:
         with self._lock:
-            hit = next((i for i in self._mine(domain, user) if i.owner_app_id == app_id and i.thread_id == thread_id
+            hit = next((i for i in self._live(domain, user) if i.owner_app_id == app_id and i.thread_id == thread_id
                         and i.item_id != exclude), None)
             return copy.deepcopy(hit) if hit else None
 
     def insert(self, rec: ItemRecord) -> bool:
         with self._lock:
-            if self.find(rec.account_domain, rec.user_id, rec.owner_app_id, rec.kind, rec.external_id) is not None:
+            if self.find(rec.account_domain, rec.user_id, rec.owner_app_id, rec.kind, rec.external_id,
+                         with_deleted=True) is not None:
                 return False
             self._items[rec.item_id] = copy.deepcopy(rec)
             return True
@@ -70,32 +82,35 @@ class MemoryItemRepo:
         with self._lock:
             self._items[rec.item_id] = copy.deepcopy(rec)
 
-    def delete(self, domain: str, user: str, item_id: str) -> None:
+    def delete_unattached(self, rec: ItemRecord) -> bool:
         with self._lock:
-            i = self._items.get(item_id)
-            if i and (i.account_domain, i.user_id) == (domain, user):
-                del self._items[item_id]
+            cur = self._items.get(rec.item_id)
+            if cur is None or (cur.account_domain, cur.user_id) != (rec.account_domain, rec.user_id) \
+                    or cur.version != rec.version or cur.observation_id is not None:
+                return False
+            del self._items[rec.item_id]
+            return True
 
     def of_user(self, domain: str, user: str, owner_app_id: str | None = None) -> list[ItemRecord]:
         with self._lock:
-            return [copy.deepcopy(i) for i in self._mine(domain, user)
+            return [copy.deepcopy(i) for i in self._live(domain, user)
                     if owner_app_id is None or i.owner_app_id == owner_app_id]
 
     def page_of_owner(self, domain, user, owner_app_id, after_item_id, limit, kinds=(), external_ids=()):
         with self._lock:
-            rows = sorted((i for i in self._mine(domain, user) if i.owner_app_id == owner_app_id
+            rows = sorted((i for i in self._live(domain, user) if i.owner_app_id == owner_app_id
                            and i.item_id > after_item_id and (not kinds or i.kind in kinds)
                            and (not external_ids or i.external_id in external_ids)), key=lambda i: i.item_id)
             return [copy.deepcopy(i) for i in rows[:limit]]
 
     def referencing_blob(self, domain: str, user: str, blob_id: str) -> list[ItemRecord]:
         with self._lock:
-            return [copy.deepcopy(i) for i in self._mine(domain, user) if blob_id in blob_refs(i.payload)]
+            return [copy.deepcopy(i) for i in self._live(domain, user) if blob_id in blob_refs(i.payload)]
 
     def catalog(self, domain: str, user: str) -> list[CatalogRow]:
         with self._lock:
             groups: dict[tuple, list[ItemRecord]] = defaultdict(list)
-            for i in self._mine(domain, user):
+            for i in self._live(domain, user):
                 groups[(i.owner_app_id, i.kind, i.subtype, i.visibility)].append(i)
             return [CatalogRow(o, str(k), s, str(v), len(xs), min((x.occurred_at for x in xs), key=timeutil.ts_key),
                                max((x.occurred_at for x in xs), key=timeutil.ts_key))
@@ -126,7 +141,7 @@ class MemoryItemRepo:
 
     def of_observation(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
         with self._lock:
-            return [copy.deepcopy(i) for i in self._mine(domain, user) if i.observation_id == observation_id]
+            return [copy.deepcopy(i) for i in self._live(domain, user) if i.observation_id == observation_id]
 
     def unsettled(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
         with self._lock:
