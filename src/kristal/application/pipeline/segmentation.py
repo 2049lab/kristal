@@ -219,9 +219,11 @@ class SegmentObservation(TaskHandler):
             rt.submit_segment(d, u, oid, task.lane, task.trace, delay=wait)
 
     def on_poison(self, task: Task, error: BaseException) -> None:
-        """反复失败的素材线：这条线上还在进行中的原文标记失败，对外可见（processing.segmenting = failed）。"""
+        """反复失败的素材线：这条线上还在进行中的原文标记失败，对外可见（processing.segmenting = failed）。
+        删除墓碑不标 failed（对外已删除，标 failed 会让巡检和 flush 不再重试撤回）：保持 pending 等下次恢复。"""
         a, ctx = task.args, self.rt.ctx
-        failed = ctx.items.unreceived(a["account_domain"], a["user_id"], a["observation_id"])
+        failed = [i for i in ctx.items.unreceived(a["account_domain"], a["user_id"], a["observation_id"])
+                  if not i.deleted]
         step("反复失败", f"素材线 {a['observation_id']} 反复失败：上面还在处理中的 {len(failed)} 条原文标记为 failed", _level="ERROR",
              items=[(i.item_id, i.version) for i in failed], error=f"{type(error).__name__}: {error}")
         for it in failed:

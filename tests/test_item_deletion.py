@@ -4,9 +4,10 @@
 提交时物理删除，记忆随之增量更新。覆盖：
 - 过去的日子：删掉一段录音的中间一个文件（重切、日叙事更新）、删掉当天唯一的录音（日叙事、人生事件删除）；
 - 今天正在录音：还没进 T1 的、还在尾部缓冲里的、刚闭合成段的文件；
-- 读取：溯源、批量读、lookup、目录、变更流；删后再写（墓碑复活 / 物理删除后新建 / 换 thread 冲突）；
+- 读取：溯源、批量读、lookup、目录、变更流；删后再写（墓碑尚未撤回 / 已物理删除 / 换 thread / 无转写新文件，一律新建）；
 - 交错与并发：T2 进行中被删除、被覆盖；多线程同时删同一条；多线程对同一 external_id 写删交错；
-- 兜底与时效：信号丢了巡检补发；flush 立即生效；社交图谱线索和角色撤回；按条件删除。
+- 兜底与时效：信号丢了巡检补发；T2 毒化不把墓碑标 failed；flush 立即生效；批量删除按素材线合并唤醒并保留实时车道；
+- 记忆与画像：人生叙事、事件、社交图谱线索和角色、用户本人深度画像与进行中事件的信号撤回。
 """
 
 from __future__ import annotations
@@ -212,32 +213,57 @@ def test_delete_just_closed_file_today_recuts_without_waiting_for_silence(env):
 
 # ---------------------------------------------------------------- 删后再写
 
-def test_rewrite_before_retraction_revives_the_tombstone(env):
+def test_rewrite_before_retraction_creates_new_item_while_tombstone_retracts(env):
+    """删除后、T2 还没跑完前用同一 external_id 再写：幂等键已在打墓碑时让出，新写入立即按全新数据插入（新 item_id、version=1），
+    旧墓碑独立由 T2 撤回并物理清理。"""
     svc, clock, queue, gen = env
     [r] = write(svc, recording("rw-a", 0, "原来的内容。"))
     queue.run_until_idle()
     svc.items.delete(REC, r["item_id"])
+    cursor = feed(svc)
     [again] = write(svc, recording("rw-a", 0, "重新写入的内容。"))
-    assert again["status"] == "accepted" and again["item_id"] == r["item_id"] and again["version"] == 3
+    assert again["status"] == "accepted" and again["item_id"] != r["item_id"] and again["version"] == 1
+    assert svc.items.lookup(REC, "media", "rw-a")["item_id"] == again["item_id"]
+    tomb = svc.ctx.items.get(D, U, r["item_id"], with_deleted=True)
+    assert tomb is not None and tomb.deleted and tomb.external_id == f"~deleted:{r['item_id']}"
+    created = [c for c in svc.observe.changes(REC, None, 50, cursor)["changes"] if c["type"] == "item.created"]
+    assert created == [m for m in created if m["item_id"] == again["item_id"] and m["version"] == 1] and created
+
     queue.run_until_idle()
+    assert svc.ctx.items.get(D, U, r["item_id"], with_deleted=True) is None
     [seg] = active(svc)
-    assert sources(seg) == {r["item_id"]} and "重新写入" in seg.text and "原来的内容" not in seg.text
-    item = svc.ctx.items.get(D, U, r["item_id"])
+    assert sources(seg) == {again["item_id"]} and "重新写入" in seg.text and "原来的内容" not in seg.text
+    item = svc.ctx.items.get(D, U, again["item_id"])
     assert item and not item.deleted and item.processing["segmenting"] == "done"
     assert "重新写入" in memory(svc, DAY).content_template
     assert_settled(svc)
 
 
-def test_rewrite_with_another_thread_while_tombstone_pending_is_rejected(env):
+def test_rewrite_with_another_thread_or_empty_transcript_while_tombstone_pending(env):
+    """墓碑还没撤回时，同一 external_id 换新 thread_id 或写入无转写的纯音频（T1 标 skipped），新数据与旧素材线互不干扰，
+    旧素材线的段和日叙事仍会被旧墓碑正常撤回。"""
     svc, clock, queue, gen = env
-    [r] = write(svc, recording("rw-t", 0, "内容。"))
+    [r] = write(svc, recording("rw-t", 0, "旧线上的内容。"))
     queue.run_until_idle()
     svc.items.delete(REC, r["item_id"])
-    [res] = svc.items.write_batch(REC, ItemsBatchRequest(items=[recording("rw-t", 0, "x", thread="other")]))["results"]
-    assert res["status"] == "rejected" and res["error"]["code"] == 40901
-    queue.run_until_idle()                                                 # 撤回完成后就是新数据了，可以换 thread
-    [ok] = write(svc, recording("rw-t", 0, "新内容。", thread="other"))
-    assert ok["status"] == "accepted" and ok["item_id"] != r["item_id"]
+    [moved] = write(svc, recording("rw-t", 0, "新线上的内容。", thread="other"))
+    assert moved["status"] == "accepted" and moved["item_id"] != r["item_id"] and moved["version"] == 1
+    queue.run_until_idle()
+    [seg] = active(svc)
+    assert sources(seg) == {moved["item_id"]} and "新线上" in seg.text and "旧线上" not in seg.text
+    assert_settled(svc)
+
+    # 删后立刻重写成无转写的纯音频（T1 会对新记录走 skipped，不触发 T2）：旧墓碑仍唤醒旧素材线把旧段和日叙事撤掉
+    svc.items.delete(REC, moved["item_id"])
+    raw_audio = recording("rw-t", 0, "", thread="other")
+    raw_audio["payload"].pop("transcript")
+    [raw] = write(svc, raw_audio)
+    assert raw["status"] == "accepted" and raw["item_id"] != moved["item_id"]
+    queue.run_until_idle()
+    assert active(svc) == [] and memory(svc, DAY) is None
+    assert svc.ctx.items.get(D, U, moved["item_id"], with_deleted=True) is None
+    assert svc.ctx.items.get(D, U, raw["item_id"]).processing["segmenting"] == "skipped"
+    assert_settled(svc)
 
 
 def test_rewrite_after_retraction_creates_a_new_item(env):
@@ -366,7 +392,7 @@ def test_lost_signal_is_recovered_by_sweeper(env):
     r0, r1 = write(svc, recording("sw-0", 0, "留下。"), recording("sw-1", 1, "删掉。"))
     queue.run_until_idle()
     p = svc.ctx.pipeline
-    p.item_deleted = lambda tomb, trace: None                              # 信号丢了
+    p.items_deleted = lambda deleted, trace: None                          # 信号丢了
     svc.items.delete(REC, r1["item_id"])
     queue.run_until_idle()
     tomb = svc.ctx.items.get(D, U, r1["item_id"], with_deleted=True)
@@ -411,12 +437,145 @@ def test_delete_by_filter_cascades_evidence(env):
     write(svc, recording("df-0", 0, "这天的第一段。"), recording("df-1", 1, "这天的第二段。"))
     write(svc, recording("df-2", 2 * 24 * 60, "另一天。", thread="other"))
     queue.run_until_idle()
+    p = svc.ctx.pipeline
+    submitted: list[list] = []
+    orig_submit_many = p.dispatcher.submit_many
+    p.dispatcher.submit_many = lambda tasks: (submitted.append(list(tasks)), orig_submit_many(tasks))[1]
     did = svc.items.delete_by_filter(REC, DataDeleteRequest.model_validate({"filter": {"occurred_at": {
         "from": "2026-11-10T00:00:00+08:00", "to": "2026-11-11T00:00:00+08:00"}}}))["deletion_id"]
     st = svc.items.deletion_status(REC, did)
     assert st["deleted"] == 2 and st["skipped"] == 0
+    # 同一条素材线上的多条墓碑合并为一次 T2 唤醒
+    assert len(submitted) == 1 and len(submitted[0]) == 1 and submitted[0][0].name == "observation.segment"
     queue.run_until_idle()
     assert memory(svc, DAY) is None and memory(svc, "day:2026-11-12") is not None
+    assert_settled(svc)
+
+
+def test_delete_long_lived_conversation_keeps_realtime_lane(env):
+    """跨天长会话（occurred_at 是几天前建会话的时间，但最后一条消息在实时窗口内）：打墓碑清空 payload 前先按原记录算车道，
+    唤醒 T2 仍走实时车道（Lane.RT），不会掉进批量慢车道。"""
+    from kristal.domain.models import Lane
+    svc, clock, queue, gen = env
+    asst = Caller("assistant", D, U, None, "aksk")
+    started = (clock.now() - timedelta(days=3)).astimezone(BEIJING).isoformat()
+    recent = (clock.now() - timedelta(minutes=5)).astimezone(BEIJING).isoformat()
+    chat = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "agent.session",
+            "external_id": "conv-rt", "thread_id": "th-conv-rt", "occurred_at": started, "visibility": "domain",
+            "payload": {"messages": [
+                {"id": "m1", "role": "user", "at": started, "content": [{"type": "text", "text": "三天前聊的。"}]},
+                {"id": "m2", "role": "user", "at": recent, "content": [{"type": "text", "text": "刚刚又问了一句。"}]}]}}
+    [res] = svc.items.write_batch(asst, ItemsBatchRequest(items=[chat]))["results"]
+    queue.run_until_idle()
+    p = svc.ctx.pipeline
+    lanes: list[Lane] = []
+    orig_submit_many = p.dispatcher.submit_many
+    p.dispatcher.submit_many = lambda tasks: (lanes.extend(t.lane for t in tasks), orig_submit_many(tasks))[1]
+    svc.items.delete(asst, res["item_id"])
+    assert lanes == [Lane.RT]
+    queue.run_until_idle()
+    assert_settled(svc)
+
+
+def test_poison_on_observation_keeps_tombstone_pending_and_recovers(env):
+    """T2 因下游模型故障反复失败触发 on_poison 时：删除墓碑不能被标成 failed（也不发 processing.failed），
+    保持 pending，模型恢复后 flush 或巡检仍能完成撤回。"""
+    from kristal.domain.ports import GenerationError
+    svc, clock, queue, gen = env
+    r0, r1 = write(svc, recording("ps-0", 0, "保留的话。"), recording("ps-1", 1, "要撤回的话。"))
+    queue.run_until_idle()
+    cursor = feed(svc)
+    orig_run = gen.run
+
+    def broken(spec, payload, *, trace="-"):
+        if spec.name.startswith("observation.understand"):
+            raise GenerationError("llm down")
+        return orig_run(spec, payload, trace=trace)
+
+    gen.run = broken
+    svc.items.delete(REC, r1["item_id"])
+    for _ in range(svc.ctx.pipeline.dispatcher.config.max_failures + 1):
+        try:
+            queue.drain()
+        except GenerationError:
+            pass
+    tomb = svc.ctx.items.get(D, U, r1["item_id"], with_deleted=True)
+    assert tomb is not None and tomb.deleted and tomb.processing["segmenting"] == StageStatus.PENDING
+    assert "processing.failed" not in change_types(svc, cursor)
+
+    gen.run = orig_run
+    out = svc.memory_flush.flush(REC, MemoryFlushRequest(memory_types=["life_timeline"]))
+    queue.run_until_idle()
+    assert svc.memory_flush.get_flush(REC, out["flush_id"])["status"] == "done"
+    [seg] = active(svc)
+    assert sources(seg) == {r0["item_id"]} and "要撤回的话" not in seg.text
+    assert "要撤回的话" not in memory(svc, DAY).content_template
+    assert_settled(svc)
+
+
+def test_delete_retracts_user_profile_signs_ongoing_events_and_interpretations(env):
+    """日叙事因删除被彻底移除时：用户本人（me）画像里那一天的信号、进行中事件同步撤回；信号全部清零时清空推断画像、快照与解读
+    （保留用户手写锁定项）；同一天再次写入再删除也能正常再次撤回。"""
+    from kristal.api.graph.persons import PersonPatchRequest
+    from kristal.domain.graph import profile as prof
+    from kristal.domain.graph.interpretation.registry import KEYS
+    svc, clock, queue, gen = env
+    asst = Caller("assistant", D, U, None, "aksk")
+    people_repo = svc.ctx.people.repo
+    me = svc.ctx.people.ensure_me(D, U).person_id
+    svc.persons.patch(asst, "me", PersonPatchRequest(profile={"tension": "用户自己锁定的张力"}))
+
+    long_10 = "十号这天我想了很久，决定先把线上检索架构的底座重构干净，哪怕排期紧一点也不留技术债。"
+    long_11 = "十一号今天开始推进新家的装修合同，和设计师把水电改造的节点一项一项敲定了下来。"
+
+    def day_rec(ext, day_offset, text):
+        at = (START + timedelta(days=day_offset)).astimezone(BEIJING).isoformat()
+        segs = [{"time_ms": [i * 5000, i * 5000 + 4000], "sender": {"id": "s2" if i % 2 == 0 else "s1"},
+                 "text": text if i % 2 == 0 else "嗯，支持你的决定。"} for i in range(10)]
+        return {"schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "recording.meeting",
+                "external_id": ext, "thread_id": f"th-{ext}", "occurred_at": at, "payload": {
+                    "media_type": "audio", "ref": {"blob_id": "blob_101"},
+                    "participants": [{"id": "s1", "person_id": "p_3", "name": "张总"}, {"id": "s2", "role": "user"}],
+                    "transcript": {"segments": segs}}}
+
+    [d10] = write(svc, day_rec("pf-10", 0, long_10))
+    queue.run_until_idle()
+    [d11] = write(svc, day_rec("pf-11", 1, long_11))
+    queue.run_until_idle()
+
+    prof_both = people_repo.get_many(D, U, [me])[me].profile
+    assert [s["day"] for s in prof.signs_of(prof_both)] == ["2026-11-10", "2026-11-11"]
+    ongoing_days = {x["latest_day"] for x in prof_both.get("life_timeline_ongoing", {}).get("value", [])}
+    assert "2026-11-11" in ongoing_days
+
+    # 1. 删掉 11 日唯一的录音：11 日的信号与进行中事件撤回，10 日的保留
+    svc.items.delete(REC, d11["item_id"])
+    queue.run_until_idle()
+    assert memory(svc, "day:2026-11-11") is None and memory(svc, DAY) is not None
+    prof_one = people_repo.get_many(D, U, [me])[me].profile
+    assert [s["day"] for s in prof.signs_of(prof_one)] == ["2026-11-10"]
+    ongoing_after = {x["latest_day"] for x in prof_one.get("life_timeline_ongoing", {}).get("value", [])}
+    assert "2026-11-11" not in ongoing_after
+    assert [s["day"] for s in prof.signs_of(people_repo.snapshots_of(D, U, me)[-1].profile)] == ["2026-11-10"]
+
+    # 2. 再删掉 10 日唯一的录音：信号清零 → 推断画像、快照、解读全部清空，用户锁定项保留
+    svc.items.delete(REC, d10["item_id"])
+    queue.run_until_idle()
+    assert memory(svc, DAY) is None
+    prof_empty = people_repo.get_many(D, U, [me])[me].profile
+    assert prof.signs_of(prof_empty) == [] and "core" not in prof_empty and "life_timeline_ongoing" not in prof_empty
+    assert prof_empty["tension"]["value"] == "用户自己锁定的张力" and prof_empty["tension"]["locked"]
+    assert people_repo.snapshots_of(D, U, me) == []
+    assert people_repo.latest_interpretation_items(D, U, me, KEYS) == {}
+
+    # 3. 同一天再次写入、再次删除：不会因任务完成标记缓存而漏撤回
+    [d10_again] = write(svc, day_rec("pf-10-again", 0, long_10))
+    queue.run_until_idle()
+    assert [s["day"] for s in prof.signs_of(people_repo.get_many(D, U, [me])[me].profile)] == ["2026-11-10"]
+    svc.items.delete(REC, d10_again["item_id"])
+    queue.run_until_idle()
+    assert prof.signs_of(people_repo.get_many(D, U, [me])[me].profile) == []
+    assert people_repo.snapshots_of(D, U, me) == []
     assert_settled(svc)
 
 
@@ -520,7 +679,10 @@ def test_repo_tombstones_are_hidden_from_reads_and_purged_on_commit(repos):
     assert items.get(d, u, attached.item_id, with_deleted=True).deleted
     assert items.get_many(d, u, [attached.item_id]) == {}
     assert items.find(d, u, "recorder", "media", "b") is None
-    assert items.find(d, u, "recorder", "media", "b", with_deleted=True).version == 2
+    assert items.find(d, u, "recorder", "media", "b", with_deleted=True) is None
+    assert items.find(d, u, "recorder", "media", f"~deleted:{attached.item_id}", with_deleted=True).version == 2
+    reborn = _item(d, u, "b")
+    assert items.insert(reborn) and items.delete_unattached(reborn)
     assert attached.item_id not in {i.item_id for i in items.of_user(d, u)}
     assert attached.item_id not in {i.item_id for i in items.page_of_owner(d, u, "recorder", "", 50)}
     assert attached.item_id not in {i.item_id for i in items.of_observation(d, u, oid)}

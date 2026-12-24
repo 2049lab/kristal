@@ -127,8 +127,9 @@ class BuildUnit(TaskHandler):
             self._chapters(d, u, model, rec, typ)
         # 要用这条记忆更新谁的画像由记忆类型定（默认没有）。只在素材收完后的那一版触发：素材线一直开着、到了等待上限强制写的
         # 中间版不触发（internals/life-events.md）。收完后内容没变也要触发：中间版和最终版内容相同时，中间版没触发过画像；
-        # 同一天的多次请求由画像任务按天防抖合并
-        if ready and drafts:
+        # 记忆被删除（这一天的素材全部作废）同样触发，让画像服务撤回这个单元以前记下的信号；同一天的多次请求由画像任务按天防抖合并
+        deleted = change is not None and change[0] == "memory.deleted"
+        if ready and (drafts or deleted):
             rec = change[1] if change is not None else rt.memories.get(d, u, mt, unit)
             if rec is not None:
                 rt.request_profiles(d, u, mt, model.profile_requests(unit, rec), task.trace)
