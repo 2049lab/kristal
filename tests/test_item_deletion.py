@@ -166,6 +166,75 @@ def test_delete_the_only_recording_of_a_day_removes_that_day_and_its_events(env)
     assert_settled(svc)
 
 
+def test_cross_day_delete_and_edit_then_delete_exclude_superseded_source_segments(env):
+    """跨天承接：第 2 天日叙事把第 1 天的段作为承接记进 sources（weight=0）。
+    无论对第 1 天“直接删除”还是“先改再删”并刷新后，查第 2 天的记忆（life_timeline:get / :list / context:query，
+    含 include_segments=True）时，sources、sources_total 与附带的 segments 都不能再出现第 1 天已作废段的旧文本。"""
+    from kristal.api.memory.context import ContextQueryRequest
+    from kristal.api.memory.types.life_timeline import LifeTimelineGetRequest, LifeTimelineListRequest
+    svc, clock, queue, gen = env
+
+    # 场景 A：直接删除第 1 天
+    [d1] = write(svc, recording("cd-1", 0, "第一天秘密代号海王星。", thread="th-d1"))
+    [d2] = write(svc, recording("cd-2", 24 * 60, "第二天评审上线清单。", thread="th-d2"))
+    queue.run_until_idle()
+    assert len(memory(svc, "day:2026-11-11").sources) == 2  # 含第 1 天的承接段（weight=0）
+
+    svc.items.delete(REC, d1["item_id"])
+    svc.memory_flush.flush(REC, MemoryFlushRequest(memory_types=["life_timeline"]))
+    queue.run_until_idle()
+
+    got = svc.life_timeline.get(REC, LifeTimelineGetRequest(periods=["2026-11-11"], include_segments=True))
+    [m2] = got["memories"]
+    assert len(m2["sources"]) == 1 and m2["sources_total"] == 1
+    assert {x["item_id"] for s in m2["sources"] for x in s["items"]} == {d2["item_id"]}
+    assert len(got["segments"]) == 1 and "海王星" not in got["segments"][0]["text"]
+    listed = svc.life_timeline.list(REC, LifeTimelineListRequest(levels=["day"], include_segments=True))
+    assert all("海王星" not in s["text"] for s in listed["segments"])
+    pkg = svc.context.query(REC, ContextQueryRequest(
+        memory_types=["life_timeline"],
+        time_range={"from": "2026-11-11T00:00:00+08:00", "to": "2026-11-12T00:00:00+08:00"},
+        include_segments=True,
+    ))
+    assert all("海王星" not in s["text"] for s in pkg["segments"])
+    assert [m["sources_total"] for m in pkg["sections"][0]["memories"]] == [1]
+
+    # 场景 B：先改再删（第 3 天 -> 第 4 天承接第 3 天；第 3 天先覆盖改写，再删除）
+    [d3] = write(svc, recording("cd-3", 3 * 24 * 60, "第三天初版代号冥王星。", thread="th-d3"))
+    [d4] = write(svc, recording("cd-4", 4 * 24 * 60, "第四天推进灰度发布。", thread="th-d4"))
+    queue.run_until_idle()
+
+    write(svc, recording("cd-3", 3 * 24 * 60, "第三天改版代号木卫二。", thread="th-d3"))
+    svc.memory_flush.flush(REC, MemoryFlushRequest(memory_types=["life_timeline"]))
+    queue.run_until_idle()
+
+    svc.items.delete(REC, d3["item_id"])
+    svc.memory_flush.flush(REC, MemoryFlushRequest(memory_types=["life_timeline"]))
+    queue.run_until_idle()
+
+    got4 = svc.life_timeline.get(REC, LifeTimelineGetRequest(periods=["2026-11-14"], include_segments=True))
+    [m4] = got4["memories"]
+    assert len(m4["sources"]) == 2 and m4["sources_total"] == 2  # 只剩仍存活的 d4 与跨天事件前情 d2，已作废的 d3 已剔除
+    assert {x["item_id"] for s in m4["sources"] for x in s["items"]} == {d2["item_id"], d4["item_id"]}
+    assert len(got4["segments"]) == 2
+    assert all(w not in seg_out["text"] for seg_out in got4["segments"] for w in ("冥王星", "木卫二"))
+
+    # 场景 C：第 5 天两条录音合并成一段 S5，第 6 天承接 S5；删掉第 5 天其中一条后 S5 作废、另一条重切成 S5'，
+    # 第 6 天的 source_items 不再通过已作废的 S5 关联到第 5 天的原文
+    d5_a, d5_b = write(svc, recording("cd-5a", 5 * 24 * 60, "第五天保留句。", thread="th-d5"),
+                       recording("cd-5b", 5 * 24 * 60 + 1, "第五天待删句。", thread="th-d5"))
+    [d6] = write(svc, recording("cd-6", 6 * 24 * 60, "第六天复盘。", thread="th-d6"))
+    queue.run_until_idle()
+    m6_id = memory(svc, "day:2026-11-16").memory_id
+    svc.items.delete(REC, d5_b["item_id"])
+    svc.memory_flush.flush(REC, MemoryFlushRequest(memory_types=["life_timeline"]))
+    queue.run_until_idle()
+    src_iids = {x.item_id for x in svc.ctx.pipeline.memories.source_items(D, U, [m6_id])}
+    assert src_iids == {d2["item_id"], d4["item_id"], d6["item_id"]}
+    assert not ({d5_a["item_id"], d5_b["item_id"]} & src_iids)
+    assert_settled(svc)
+
+
 # ---------------------------------------------------------------- 今天正在录音
 
 def test_live_recording_delete_pending_and_tail_files(env):

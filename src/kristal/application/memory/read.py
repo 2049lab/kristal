@@ -296,19 +296,19 @@ class MemoryReadService:
 
     def load_segments(self, scope: ReadScope, memories: Sequence[MemoryRecord], full: bool,
                       limit: int | None = None) -> dict[str, Segment]:
-        """记忆引用的 Segment，一次批量取。full=False 只取轻字段（标题、时间、来源），够渲染 Memory.sources；
+        """记忆引用的有效 Segment（排除已作废的段），一次批量取。full=False 只取轻字段（标题、时间、来源），够渲染 Memory.sources；
         要附上 Segment（include_segments）时取完整的一次，渲染 sources 也用它，不再查第二遍。"""
         if scope.rt is None or not memories:
             return {}
         key = scope.key
-        ids = list(dict.fromkeys(sid for m in memories for sid, _ in m.sources[:limit]))
+        ids = list(dict.fromkeys(sid for m in memories for sid, _ in (m.sources[:limit] if limit else m.sources)))
         return {s.segment_id: s for s in scope.rt.segments.get_many(key.account_domain, key.user_id, ids,
-                                                                    light=not full)}
+                                                                    light=not full) if not s.superseded}
 
     def render(self, scope: ReadScope, memories: Sequence[MemoryRecord],
                include_segments: bool) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
         """(Memory 对象, include_segments 时的 Segment 对象)。"""
-        segs = self.load_segments(scope, memories, include_segments, None if include_segments else MAX_SOURCES)
+        segs = self.load_segments(scope, memories, include_segments)
         return self.memories_out(scope, memories, segs), \
             (self.segments_out(scope, memories, segs) if include_segments else None)
 
@@ -320,23 +320,23 @@ class MemoryReadService:
         if not memories:
             return []
         if segs is None:
-            segs = self.load_segments(scope, memories, False, MAX_SOURCES)
+            segs = self.load_segments(scope, memories, False)
         lookup = scope.people(self.ctx).prefetch(codes_of(memories, segs.values()))  # 整页一次批量取人物
         out = []
         for m in memories:
             model = self.models.get(m.memory_type)
             render_fn = renderer_for(self.ctx, self.models, m, lookup)
-            sources = [{"segment_id": sid, "title": render_fn(s.title),
+            live = [s for sid, _ in m.sources if (s := segs.get(sid)) is not None and not s.superseded]
+            sources = [{"segment_id": s.segment_id, "title": render_fn(s.title),
                         "time_range": [timeutil.iso(s.start_at), timeutil.iso(s.end_at)],
-                        "items": self._segment_sources(s)}
-                       for sid, _ in m.sources[:MAX_SOURCES] if (s := segs.get(sid)) is not None]
+                        "items": self._segment_sources(s)} for s in live[:MAX_SOURCES]]
             mentions = self._mentions(lookup, m.content_template)
             out.append({"memory_id": m.memory_id, "memory_type": m.memory_type, "version": m.version,
                         "content": render_fn(m.content_template), "content_template": m.content_template,
                         "data": model.present(m, render_fn) if model else dict(m.data),
                         "time_range": [timeutil.iso(m.start_at), timeutil.iso(m.end_at)], "mentions": mentions,
                         "identity_confirmed": all(x["confirmed"] for x in mentions), "sources": sources,
-                        "sources_total": len(m.sources), "visibility": str(m.visibility), "created_at": m.created_at,
+                        "sources_total": len(live), "visibility": str(m.visibility), "created_at": m.created_at,
                         "updated_at": m.updated_at,
                         **({"score": round(scores[m.memory_id], 4)} if scores and m.memory_id in scores else {})})
         return out
@@ -355,7 +355,7 @@ class MemoryReadService:
         render_fn = self._renderer(lookup)
         out = []
         for s in sorted(segs.values(), key=lambda s: s.start_at):
-            if s.label_id not in scope.visible.readable:
+            if s.superseded or s.label_id not in scope.visible.readable:
                 continue
             out.append({
                 "segment_id": s.segment_id, "observation_id": s.observation_id, "owner_app_id": s.owner_app_id,
