@@ -68,7 +68,9 @@ class RepoSources:
                 subject = ProfileSubject(self.person.person_id, frozenset(codes | ({ME} if self.is_user else set())),
                                          self.is_user)
                 for model in self.rt.models:
-                    m = model.interpretation_material(UserKey(self.d, self.u), subject, kind, self.as_of, self.rt.reader)
+                    m = model.interpretation_material(
+                        UserKey(self.d, self.u), subject, kind, self.as_of, self.rt.reader_for(model)
+                    )
                     if m is not None and m.text:
                         out.append(m)
             self._materials[kind] = out

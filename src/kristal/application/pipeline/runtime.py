@@ -137,6 +137,10 @@ class PipelineRuntime:
         for h in handlers:
             self.dispatcher.register(h)
 
+    def reader_for(self, model: Any):
+        """给指定 MemoryModel 绑定的受限读取器（自动执行 memory.assess 水线隔离与认知透镜裁剪）。"""
+        return self.reader.scoped(model)
+
     # ---------------- 投递 ----------------
     def _lane(self, item: ItemRecord) -> Lane:
         # 看最新内容的发生时间：几个月前开始的会话今天接着聊，新消息仍走实时车道

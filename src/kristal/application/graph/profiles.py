@@ -143,7 +143,7 @@ class PersonProfiles:
     def input_fingerprint(self, d: str, u: str, source: str, unit: str) -> str | None:
         """快照任务的输入指纹（分发器据此跳过重复投递，application/pipeline/tasks.py）。"""
         model = self.rt.models.get(source) if self.rt is not None else None
-        return model.profile_input_version(UserKey(d, u), unit, self.rt.reader) if model is not None else None
+        return model.profile_input_version(UserKey(d, u), unit, self.rt.reader_for(model)) if model is not None else None
 
     def _material(self, d: str, u: str, p: PersonRecord, source: str, unit: str):
         """模板方法的前几步，向供料的记忆类型要：材料包、读法说明（钩子 2、3）、它负责的几节（钩子 4）。
@@ -154,7 +154,7 @@ class PersonProfiles:
         codes = set(self.people.with_merged(d, u, [p.person_id])[p.person_id])
         is_user = p.person_type == "user"
         subject = ProfileSubject(p.person_id, frozenset(codes | ({ME} if is_user else set())), is_user)
-        material = model.profile_material(UserKey(d, u), unit, subject, self.rt.reader)
+        material = model.profile_material(UserKey(d, u), unit, subject, self.rt.reader_for(model))
         all_sections = model.profile_sections(subject)
         sections = all_sections if material else [s for s in all_sections if s.by == "code"]
         return material, model.profile_guide, sections, subject
@@ -242,7 +242,9 @@ class PersonProfiles:
         return values, new_signs
 
     def _derived(self, d: str, u: str, unit: str, subject, sections, source: str, as_of: str) -> dict[str, Any]:
-        return {prof.section_key(source, s.key): s.compute(UserKey(d, u), unit, subject, self.rt.reader,
+        model = self.rt.models.get(source) if self.rt is not None and source else None
+        rd = self.rt.reader_for(model) if model is not None else self.rt.reader
+        return {prof.section_key(source, s.key): s.compute(UserKey(d, u), unit, subject, rd,
                                                            date.fromisoformat(as_of))
                 for s in sections if s.by == "code" and s.compute is not None}
 

@@ -19,7 +19,6 @@ from kristal.domain.errors import invalid_request
 from kristal.domain.memory.model import MemoryRecord, UserKey
 from kristal.domain.memory.registry import MemoryModelRegistry
 from kristal.domain.memory.types.life_timeline.model import split_unit, unit_of_period
-from kristal.domain.memory.types.life_timeline.events import CONSUMER
 from kristal.domain.models import LifeLevel, MemoryType
 from kristal.infrastructure.telemetry.logs import step
 
@@ -202,9 +201,12 @@ class LifeTimelineAppService:
 
 
 def _waiting_events(rt, domain: str, user: str, day: date, model) -> bool:
-    """这一天还有段没归过事件（日叙事要等它们归完，internals/life-events.md）：归事件的游标小于这天的段的最大 revision。"""
-    revs = [s.revision for s in rt.segments.on_day(domain, user, day) if model is None or model.consumes(s.kind, s.subtype, s.owner_app_id)]
-    return bool(revs) and rt.cursors.get(domain, user, CONSUMER) < max(revs)
+    """这一天还有有效段没归过事件（经认知透镜过滤，跳过 none 段与未过评估水线的段）。"""
+    if model is None:
+        return False
+    from ...reader import RepoMemoryReader
+    reader = rt.reader_for(model) if hasattr(rt, "reader_for") else RepoMemoryReader(rt).scoped(model)
+    return not model.events_assigned(UserKey(domain, user), day, reader)
 
 
 # ---------------- 游标 ----------------

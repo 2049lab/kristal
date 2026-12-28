@@ -93,9 +93,6 @@ class RepoMemoryReader:
     def labels(self, key: UserKey) -> dict[str, Any]:
         return self.rt.labels.all_of(key.account_domain, key.user_id)
 
-    def segment_changes(self, key: UserKey, after_revision: int, limit: int) -> list[SegmentChange]:
-        return self.rt.segments.log_after(key.account_domain, key.user_id, after_revision, limit)
-
     def consumer_cursor(self, key: UserKey, consumer: str) -> int:
         return self.rt.cursors.get(key.account_domain, key.user_id, consumer)
 
@@ -109,11 +106,33 @@ class RepoMemoryReader:
     def open_threads(self, key: UserKey, day: date, consumes: Any = None) -> int:
         return open_on_day(self.rt.observations.open_of_user(key.account_domain, key.user_id), day, consumes)
 
+    def scoped(self, model: MemoryModel) -> "ScopedMemoryReader":
+        """返回与具体 MemoryModel 绑定的受限视图：即使新写的记忆类型直接调用 segments_on_day / segments_before / person_segments，
+        也自动遵守 memory.assess 水线与认知透镜裁剪（none 剔除、index 清空原文），物理上无法越权读取未评估段。"""
+        return ScopedMemoryReader(self, model)
+
     # ---------------- 认知透镜公共切面 ----------------
+
+    def _assess_watermark(self, key: UserKey, model: MemoryModel) -> int | None:
+        """返回该记忆切面允许读取的最高已评估 revision 水线；None 表示该切面不启用认知透镜。"""
+        if not model.uses_lens or self.rt.attentions is None:
+            return None
+        d, u = key.account_domain, key.user_id
+        cap = self.rt.cursors.get(d, u, ASSESS_CONSUMER)
+        latest = self.rt.segments.latest_revision(d, u)
+        if cap < latest:
+            tail = self.rt.segments.log_after(d, u, cap, 200)
+            # 若 cap 之后全是 REMOVE 作废事件（无需 JEV 判别），直接无损推进评估水线；
+            # 若存在尚未过 T2.5 评估的新增 ADD 段，严格卡在 cap，绝不让下游记忆偷跑读取未评估的新段
+            if tail and all(c.op == SegmentChange.REMOVE for c in tail):
+                new_cap = tail[-1].revision
+                self.rt.cursors.advance(d, u, ASSESS_CONSUMER, cap, new_cap)
+                cap = self.rt.cursors.get(d, u, ASSESS_CONSUMER)
+        return cap
 
     def _ensure_attentions(self, key: UserKey, model: MemoryModel,
                            segment_ids: Sequence[str]) -> dict[str, SegmentAttention]:
-        """批量读取该切面对这些段的关注档位；若存在存量未评段（如新启用的记忆类型补历史或直接提交单测），按需补评并落表。"""
+        """批量读取该切面对这些已评估段的关注档位；若为后续新开启的记忆切面补消费历史已评估段，按需补齐该切面行。"""
         d, u = key.account_domain, key.user_id
         ids = list(dict.fromkeys(segment_ids))
         if not ids or not model.uses_lens or self.rt.attentions is None:
@@ -130,24 +149,10 @@ class RepoMemoryReader:
 
     def projected_changes(self, key: UserKey, model: MemoryModel, after_revision: int,
                           limit: int) -> ProjectedChanges:
-        """公共增量日志切面：对齐评估水线并按认知档位过滤。"""
+        """公共增量日志切面（唯一读取 segment_log 的下游入口）：强制对齐 memory.assess 水线并过滤 none。"""
         d, u = key.account_domain, key.user_id
-        if model.uses_lens and self.rt.attentions is not None:
-            cap = self.rt.cursors.get(d, u, ASSESS_CONSUMER)
-            latest = self.rt.segments.latest_revision(d, u)
-            if cap < latest:
-                # 兜底：若调用方绕过 T2 直接 commit 并调用了 submit_consume（或补历史尚未跑 T2.5），内联推进评估水线
-                from ..pipeline.tasks import TaskName
-                from kristal.domain.models import Lane
-                from kristal.domain.ports import Task
-                self.rt.dispatcher.run_inline(Task(
-                    TaskName.ASSESS,
-                    {"account_domain": d, "user_id": u, "allow_degrade": True},
-                    f"assess-sync:{d}:{u}:{cap}",
-                    Lane.RT,
-                    "-",
-                ))
-                cap = self.rt.cursors.get(d, u, ASSESS_CONSUMER)
+        cap = self._assess_watermark(key, model)
+        if cap is not None:
             if cap <= after_revision:
                 return ProjectedChanges((), after_revision, more=False)
             raw = self.rt.segments.log_after(d, u, after_revision, limit)
@@ -177,7 +182,7 @@ class RepoMemoryReader:
                 continue
             if not model.consumes(c.kind, c.subtype, c.owner_app_id):
                 continue
-            if model.uses_lens and self.rt.attentions is not None:
+            if cap is not None:
                 att = att_map.get(c.segment_id)
                 if att is not None and att.level is AttentionLevel.NONE:
                     continue
@@ -186,11 +191,17 @@ class RepoMemoryReader:
 
     def project_segments(self, key: UserKey, model: MemoryModel,
                          segments: Sequence[Segment]) -> list[ProjectedSegment]:
-        """将候选段按 model 的认知透镜裁剪为 ProjectedSegment（剔除 none，index 置空 text/entries）。"""
-        allowed = [s for s in segments if not s.superseded and model.consumes(s.kind, s.subtype, s.owner_app_id)]
+        """将候选段按 model 的认知透镜与 memory.assess 水线裁剪为 ProjectedSegment（越过水线的未评段、none 段一律剔除）。"""
+        cap = self._assess_watermark(key, model)
+        allowed = [
+            s for s in segments
+            if not s.superseded
+            and model.consumes(s.kind, s.subtype, s.owner_app_id)
+            and (cap is None or s.revision == 0 or s.revision <= cap)
+        ]
         if not allowed:
             return []
-        if not model.uses_lens or self.rt.attentions is None:
+        if cap is None:
             return [ProjectedSegment(s, AttentionLevel.FULL) for s in allowed]
 
         att_map = self._ensure_attentions(key, model, [s.segment_id for s in allowed])
@@ -226,6 +237,43 @@ class RepoMemoryReader:
             )
 
         return group_by_observation(projected, earlier_loader=_load_earlier)
+
+
+class ScopedMemoryReader:
+    """绑定了目标 MemoryModel 的受限读取器：所有段查询自动遵守 memory.assess 水线与切面投影。"""
+
+    def __init__(self, base: RepoMemoryReader, model: MemoryModel):
+        self._base = base
+        self._model = model
+
+    def segments_on_day(self, key: UserKey, day: date) -> list[Segment]:
+        return [ps.segment for ps in self._base.projected_on_day(key, self._model, day)]
+
+    def segments_before(self, key: UserKey, before: datetime, limit: int) -> list[Segment]:
+        raw = self._base.segments_before(key, before, limit)
+        return [ps.segment for ps in self._base.project_segments(key, self._model, raw)]
+
+    def person_segments(self, key: UserKey, codes: Sequence[str], lo: datetime, hi: datetime) -> list[Segment]:
+        raw = self._base.person_segments(key, codes, lo, hi)
+        return [ps.segment for ps in self._base.project_segments(key, self._model, raw)]
+
+    def projected_changes(self, key: UserKey, model: MemoryModel, after_revision: int,
+                          limit: int) -> ProjectedChanges:
+        return self._base.projected_changes(key, model, after_revision, limit)
+
+    def project_segments(self, key: UserKey, model: MemoryModel,
+                         segments: Sequence[Segment]) -> list[ProjectedSegment]:
+        return self._base.project_segments(key, model, segments)
+
+    def projected_on_day(self, key: UserKey, model: MemoryModel, day: date) -> list[ProjectedSegment]:
+        return self._base.projected_on_day(key, model, day)
+
+    def group_observations(self, key: UserKey,
+                           projected: Sequence[ProjectedSegment]) -> list[ObservationGroup]:
+        return self._base.group_observations(key, projected)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
 
 
 def open_on_day(observations: Sequence[Any], day: date, consumes: Any = None) -> int:

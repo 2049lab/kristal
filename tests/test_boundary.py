@@ -94,6 +94,35 @@ def test_subdomains_talk_through_services():
     assert not bad, bad
 
 
+def test_memory_consumers_never_bypass_cognitive_lens_watermark():
+    """认知透镜水线守护（decisions/0002）：
+    1. MemoryReader 与 RepoMemoryReader 不得暴露裸读日志方法 segment_changes（唯一日志入口为 projected_changes）；
+    2. 在 domain/memory 与 application/memory 下，除前哨评估器 assess.py 与公共切面 reader.py 外，
+       任何记忆消费/提取/构建代码严禁直接调用 .log_after( 或绕过 reader 直接查 .segments.on_day( / .segments.before(。"""
+    from kristal.application.memory.reader import RepoMemoryReader, ScopedMemoryReader
+    from kristal.domain.memory.base import MemoryReader
+
+    assert not hasattr(MemoryReader, "segment_changes"), "MemoryReader 不得暴露裸 segment_changes"
+    assert not hasattr(RepoMemoryReader, "segment_changes"), "RepoMemoryReader 不得暴露裸 segment_changes"
+    assert not hasattr(ScopedMemoryReader, "segment_changes"), "ScopedMemoryReader 不得暴露裸 segment_changes"
+
+    allowed = {
+        Path("application/memory/assess.py"),
+        Path("application/memory/reader.py"),
+    }
+    bad: list[str] = []
+    for root in (PKG / "domain" / "memory", PKG / "application" / "memory"):
+        for f in root.rglob("*.py"):
+            rel = f.relative_to(PKG)
+            if rel in allowed:
+                continue
+            text = f.read_text(encoding="utf-8")
+            for forbidden in (".log_after(", "segments.on_day(", "segments.before("):
+                if forbidden in text:
+                    bad.append(f"{rel} 越过认知切面直接调用了 {forbidden}")
+    assert not bad, bad
+
+
 # 第三方导入只能是 pyproject.toml 里声明过的依赖（核心或可选依赖），numpy 是装了就用的加速
 DECLARED = {"pydantic", "pydantic_settings", "loguru", "dotenv", "httpx", "fastapi", "starlette", "uvicorn",
             "sqlalchemy", "pymysql", "redis", "boto3", "botocore", "pymilvus", "langfuse", "openai", "pypinyin",

@@ -46,20 +46,18 @@ class BuildUnit(TaskHandler):
         if rev is None:  # 重新生成不依赖脏标记：标记可能已被同一单元先执行的 T4 清掉
             rev = rt.segments.latest_revision(d, u)
         key = UserKey(d, u)
+        scoped_reader = rt.reader_for(model)
         existing = rt.memories.get(d, u, mt, unit)
-        ready = model.ready(key, unit, rt.reader)
+        ready = model.ready(key, unit, scoped_reader)
         step("1 读脏标记", f"{mt} / {unit}：脏标记 revision={rev}，" + ("重新生成，" if regen else "") +
              ("已有一版（v" + str(existing.version) + "，依据 revision " + str(existing.built_revision) + "）" if existing
               else "还没生成过") + f"，素材{'已收完' if ready else '还没收完'}", memory_type=mt, unit=unit, revision=rev,
              stamp=stamp, regenerate=regen, ready=ready, existing=existing, args=a)
         if not ready:  # 素材还没收完：保留脏标记，过一个防抖周期再来；等待有上限
-            # 上限从“这一轮开始等”算（第一次发现没收完时记进任务的 _waiting_since，重投时带着），但不早于上一版写成的时间：
-            # 写好很久后才来的变动（补传、订正归属）不会一来就被当成等满了；重投的过期任务带着上一轮的起点，也不会让新一轮提前收工。
-            # 一直在录时，每轮从上一版写完后不久开始，最多每隔这么久更新一次
             now = rt.clock.now().timestamp()
             last = timeutil.parse(existing.updated_at).timestamp() if existing and existing.updated_at else 0.0
             since = max(float(a.get("_waiting_since", now)), last)
-            why = model.wait_reason(key, unit, rt.reader)
+            why = model.wait_reason(key, unit, scoped_reader)
             if now - since < rt.config.ready_max_wait_hours * 3600:
                 rt.submit_build(d, u, mt, unit, task.lane, task.trace, delay=model.debounce(unit),
                                 reason=a.get("reason"), extra={"_waiting_since": since})
@@ -73,13 +71,11 @@ class BuildUnit(TaskHandler):
         # 先记下此刻的 revision 再读素材：这一版读到的素材至少新到这里，记作它的依据（避免之后的标脏再重写一遍）
         built = max(rev, rt.segments.latest_revision(d, u))
         if existing is not None and not regen and not model.reads_memories(unit) and existing.built_revision >= rev:
-            # 直接读段的单元：已有的结果生成时读到的段已经不比这次标脏时旧（上一次生成时新段已经在了），不用再写一遍。
-            # 读下一级记忆的单元（月、年）不按 revision 判断：下一级变了，素材的 revision 可能没变；重新生成也不跳过
             rt.dirty.clear(d, u, mt, unit, rev, stamp)
             step("3 判断是否最新", f"已有的一版依据 revision {existing.built_revision} ≥ 这次标脏的 {rev}，已是最新，清脏标记、不重写",
                  unit=unit, revision=rev, built_revision=existing.built_revision)
             return
-        inp = model.gather(key, unit, rt.reader)   # 判断完“已是最新”再读素材：跳过的那次不白读一整天的段
+        inp = model.gather(key, unit, scoped_reader)   # 判断完“已是最新”再读素材：跳过的那次不白读一整天的段
         step("4 收集素材", f"{unit} 的输入：主素材 {len(inp.primary)}、上下文 {len(inp.context)}、下一级记忆 {len(inp.children)}，"
              f"配料表 {inp.label.label_id(d, u)}", unit=unit, input=inp)
         drafts = model.generate(inp, rt.generator, task.trace)

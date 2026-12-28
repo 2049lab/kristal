@@ -56,10 +56,6 @@ class MemoryReader(Protocol):
         """这个用户的全部配料表：label_id → Label。"""
         ...
 
-    def segment_changes(self, key: UserKey, after_revision: int, limit: int) -> list[Any]:
-        """revision 日志里 after_revision 之后的段变化（SegmentChange，含作废），按 revision 排序。"""
-        ...
-
     def consumer_cursor(self, key: UserKey, consumer: str) -> int:
         """某个消费者（记忆类型或其后续任务，如 life_timeline.assign、social_graph.extract）已推进到的 revision。"""
         ...

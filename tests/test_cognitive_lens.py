@@ -713,3 +713,69 @@ def test_concurrent_multi_user_multi_kind_pipeline_and_flush_safety(tmp_path):
     finally:
         queue.close()
         db.close()
+
+
+# ==============================================================================
+# 6. 认知水线硬隔离：T2 新提交尚未经 memory.assess 评估的段对所有下游切面（含裸调 segments_on_day）严格不可见
+# ==============================================================================
+
+def test_unassessed_segments_are_strictly_invisible_until_assess_watermark_advances():
+    clock = ManualClock(BASE_TIME)
+    queue = LocalTaskQueue(clock)
+    svc = build_services(
+        mock_data_dir=None, public_base_url="http://test", pipeline=True,
+        clock=clock, queue=queue, generator=MockGenerator(), debounce_seconds=5,
+        extra_models=[_CustomWorkMemory()],
+    )
+    from kristal.infrastructure.mock.seed import load_seed
+    from pathlib import Path
+    load_seed(svc.ctx, Path(__file__).parent / "fixtures" / "mock_data")
+    prof_data = dict(svc.ctx.profiles.get("assistant"))
+    prof_data.pop("memory_types", None)
+    svc.ctx.profiles.put("assistant", prof_data)
+    svc.ctx.routing.invalidate("assistant")
+
+    # 先正常跑完第 1 条（rev=1，assess_cursor=1）
+    svc.items.write_batch(CALLER, ItemsBatchRequest(items=[
+        _doc_item("note", "wm-1", "第一条笔记", "已过认知评估水线的合法内容", minutes=1),
+    ]))
+    _settle(clock, queue, rounds=3, step_seconds=300)
+    rt = svc.ctx.pipeline
+    assert rt.cursors.get("demo", "u_lens", ASSESS_CONSUMER) == 1
+
+    # 再写入第 2 条，只推进 T1 + T2（生成 rev=2），故意停在 T2.5 AssessSegments 执行之前！
+    from kristal.application.pipeline.tasks import TaskName
+    import heapq as _hq
+    svc.items.write_batch(CALLER, ItemsBatchRequest(items=[
+        _doc_item("note", "wm-2", "第二条未评笔记", "我写下的尚未经过 JEV 评估的新增内容 UNASSESSED_SECRET", minutes=10),
+    ]))
+    clock.advance(5)
+    while queue._heaps["*"]:
+        _, _, nxt = queue._heaps["*"][0]
+        if nxt.name == TaskName.ASSESS:
+            break
+        _hq.heappop(queue._heaps["*"])
+        rt.dispatcher.handle(nxt)
+
+    # 此时底层段表已有 rev=2，但 memory.assess 水线仍在 1
+    assert rt.segments.latest_revision("demo", "u_lens") == 2
+    assert rt.cursors.get("demo", "u_lens", ASSESS_CONSUMER) == 1
+
+    lt_model = rt.models.get("life_timeline")
+    key = UserKey("demo", "u_lens")
+    from datetime import date as _date
+
+    # 1) 增量切面 projected_changes 严格停在 rev=1，看不到 rev=2
+    pch = rt.reader.projected_changes(key, lt_model, 1, 100)
+    assert pch.changes == () and pch.cursor_to == 1
+
+    # 2) 按天切面 projected_on_day 与受限 ScopedMemoryReader.segments_on_day 同样只返回 rev=1，看不到 rev=2！
+    scoped = rt.reader_for(lt_model)
+    day_segs = scoped.segments_on_day(key, _date(2026, 12, 20))
+    assert len(day_segs) == 1 and "UNASSESSED_SECRET" not in day_segs[0].text
+
+    # 3) 一旦放行执行 T2.5 memory.assess，水线升至 2，下游立即可见！
+    _settle(clock, queue, rounds=3, step_seconds=300)
+    assert rt.cursors.get("demo", "u_lens", ASSESS_CONSUMER) == 2
+    day_segs_after = scoped.segments_on_day(key, _date(2026, 12, 20))
+    assert len(day_segs_after) == 2 and any("UNASSESSED_SECRET" in s.text for s in day_segs_after)
