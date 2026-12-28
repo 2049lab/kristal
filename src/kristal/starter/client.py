@@ -173,6 +173,32 @@ class KristalClient:
     def memory_types(self) -> dict[str, Any]:
         return self._call("GET", "/v1/memories/types", None)
 
+    def flush_status(self, user_id: str, flush_id: str) -> dict[str, Any]:
+        return self._call("GET", f"/v1/memories/flushes/{flush_id}", user_id)
+
+    def flush(self, user_id: str, timeout: float = 600, *, memory_types: list[str] | None = None,
+              poll_interval: float = 0.5) -> bool:
+        """触发 HTTP `POST /v1/memories:flush` 并轮询等待完成，与本地 SDK `Kristal.flush()` 对称。"""
+        import time as _time
+        body: dict[str, Any] = {}
+        if memory_types is not None:
+            body["memory_types"] = list(memory_types)
+        started = self._call("POST", "/v1/memories:flush", user_id, body)
+        if started.get("status") == "done":
+            return True
+        fid = started["flush_id"]
+        deadline = _time.monotonic() + timeout
+        while _time.monotonic() < deadline:
+            cur = self.flush_status(user_id, fid)
+            st = cur.get("status")
+            if st == "done":
+                return True
+            if st == "failed":
+                err = cur.get("error") or "memory flush failed"
+                raise DomainError(500, "internal", str(err))
+            _time.sleep(min(poll_interval, max(0.05, deadline - _time.monotonic())))
+        return False
+
     def catalog(self, user_id: str, *, owner_app_id: str | None = None, scope: str | None = None,
                 limit: int = 50, cursor: str | None = None) -> dict[str, Any]:
         return self._call("GET", "/v1/catalog", user_id,
