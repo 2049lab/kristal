@@ -318,8 +318,10 @@ def _recognition(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generat
     画像解读。"""
     from kristal.application.container import memory_recognition
     from kristal.application.graph.support import attach_profiles, attach_recognition
+    from kristal.domain.graph.interpretation.registry import build_pieces
     from kristal.infrastructure.graph.media import FfmpegClipper, MemoryMediaStore, S3MediaStore
-    attach_profiles(ctx, generator, s.interpretation_enabled)
+    attach_profiles(ctx, generator, s.interpretation_enabled,
+                    build_pieces(s.letter_first_min_hours, s.letter_min_interval_hours))
     if not s.recognition_enabled:
         return
     if plan.deployment != "cluster":  # 比对单是几分钟的临时状态：单机放进程内存，重启丢了让调用方重提
