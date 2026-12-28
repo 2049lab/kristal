@@ -48,16 +48,18 @@ def attach_recognition(ctx: AppContext, identifications, media_store, clipper, g
                                         generator)
 
 
-def attach_profiles(ctx: AppContext, generator, interpretation: bool = True) -> None:
+def attach_profiles(ctx: AppContext, generator, interpretation: bool = True, pieces=None) -> None:
     """组装画像生产；合并之后要重新蒸馏画像，挂到人物服务的“身份变了”上。
     画像的第二层（解读）挂在画像“写成新的一版”上：画像服务只调回调，不认识解读（单向，concepts §8.8）。
-    interpretation=False：不组装解读（可选能力，默认关），画像照常。"""
+    interpretation=False：不组装解读（可选能力，默认关），画像照常。pieces：按部署配置组装的解读项，不给用默认的。"""
     from .profiles import PersonProfiles
     ctx.person_profiles = PersonProfiles(ctx, generator)
     ctx.people.on_identity_changed(ctx.person_profiles.identity_changed)
     if interpretation:
+        from kristal.domain.graph.interpretation.registry import PIECES
+
         from .interpretation.service import PersonInterpretations
-        ctx.person_interpretations = PersonInterpretations(ctx, generator)
+        ctx.person_interpretations = PersonInterpretations(ctx, generator, PIECES if pieces is None else pieces)
         ctx.person_profiles.on_written(ctx.person_interpretations.profile_written)
 
 

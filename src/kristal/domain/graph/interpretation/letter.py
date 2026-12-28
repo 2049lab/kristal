@@ -3,16 +3,18 @@
 
 取材：最近几天的真实生活现场与小确幸瞬间、近期互动的身边人、第一层的精简底色画像（当下处境、情绪与压力、压力指数、
 正在经历的事；人物内核、张力、弱点）、MBTI（只用来决定怎么跟你说话）、最近几封信的大纲、引文和开头（不重复）。
-与成长变化、平行时空完全解耦独立运行，第一层出了新的一版就写一封，每天至多一封。
+第一层出了新的一版就写一封，每天至多留一封；部署可以配首封门槛和最短间隔（hold）。
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Mapping
 
+from ... import timeutil
 from ...ports import PromptSpec
 from . import layout
-from .base import Brief, InterpretationPiece, Sources
+from .base import Brief, InterpretationPiece, PieceState, Sources
 from .voice import spec
 
 NOW = ("situation", "emotional_state", "stress_index", "life_timeline_ongoing")
@@ -96,6 +98,21 @@ class Letter(InterpretationPiece):
     key = "letter"
     label = "人生来信"
     stage = "person.interpret.letter"
+
+    def __init__(self, first_min_hours: float = 0, min_interval_hours: float = 0):
+        """first_min_hours：用户第一次出现满多少小时才写第一封；min_interval_hours：距上一封写成至少多少小时。0 = 不限制。"""
+        self.first_min, self.min_interval = timedelta(hours=first_min_hours), timedelta(hours=min_interval_hours)
+
+    def hold(self, last: PieceState | None, first_seen: str, as_of: str, now: datetime) -> str:
+        """间隔从上一封写成（updated_at）算，不从最近一次调模型算：模型给了空串不重新计时。
+        开了间隔时同一天的画像只写一封：补传让旧日子的画像又更新时，不覆盖那天已经写好的信。"""
+        if last is None or not last.value:
+            return "用户第一次出现还没满首封门槛" if self.first_min and now - timeutil.parse(first_seen) < self.first_min else ""
+        if not self.min_interval:
+            return ""
+        if as_of <= last.based_on:
+            return "这一天的画像已经写过一封"
+        return "距上一封没到最短间隔" if now - timeutil.parse(last.updated_at) < self.min_interval else ""
 
     def brief(self, src: Sources, done: Mapping[str, str | None]) -> Brief | None:
         cur = src.profile(NOW + SELF + ("mbti",))

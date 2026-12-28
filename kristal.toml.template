@@ -96,8 +96,11 @@ queue_claim_idle_seconds = 1800
 # ==================== 5. 可选能力开关（默认关闭） ====================
 # 多模态样本身份比对（/v1/person:identify，开启后需为 person.identify / person.describe 配多模态模型及本机 ffmpeg）
 recognition_enabled = false
-# 用户本人画像的第二层解读（成长变化、平行时空、人生来信，开启后激活 person.interpret.* 阶段）
+# 用户本人画像的第二层解读（人生来信，开启后激活 person.interpret.* 阶段）
 interpretation_enabled = false
+# 人生来信的频控，0 = 不限制：用户第一次出现满多少小时才写第一封；距上一封写成至少多少小时
+letter_first_min_hours = 0
+letter_min_interval_hours = 0
 
 # ==================== 6. 大模型提供方开关 ====================
 # config：按下方 [models.*] 与 [stages] 路由；auto：有配置走配置、否则读 OPENAI_API_KEY；mock：离线确定性桩
@@ -201,8 +204,6 @@ default = { model = "fast" }
 # "person.describe" = { model = "multimodal", max_tokens = 1024 }
 
 # —— 可选阶段 B：仅当 interpretation_enabled = true（开启本人画像第二层解读：人生来信等）时生效 ——
-# "person.interpret.growth" = { model = "writer", max_tokens = 16000 }
-# "person.interpret.parallel" = { model = "writer", max_tokens = 16000 }
 # "person.interpret.letter" = { model = "writer", max_tokens = 16000 }
 
 

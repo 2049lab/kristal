@@ -270,7 +270,7 @@ class PersonService:
                 for pr, typ in profiles]
 
     def current_interpretation(self, d: str, u: str, person_id: str) -> dict[str, dict[str, Any]]:
-        """当前的解读（concepts §8.8）：每一项各自最近一次写出内容的那一版（三项可能来自不同的日子）。项 → 存储里的这一项。"""
+        """当前的解读（concepts §8.8）：每一项各自最近一次写出内容的那一版（各项可能来自不同的日子）。项 → 存储里的这一项。"""
         from kristal.domain.graph.interpretation.registry import KEYS
         return {k: r.interpretation[k] for k, r in self.repo.latest_interpretation_items(d, u, person_id, KEYS).items()}
 

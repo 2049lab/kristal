@@ -1,4 +1,4 @@
-"""解读的素材怎么排（各项共用）：变化要按维度排成时间线才看得出来，逐份快照平铺看不出演进。"""
+"""解读的素材怎么排（各项共用）。"""
 
 from __future__ import annotations
 
@@ -6,10 +6,6 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from .. import profile as prof
 from ...memory.base import InterpretationMaterial
-
-# 信号的类别：存储用英文，给模型看中文（同第一层提示词里的写法）
-SIGN_LABELS = {"choice": "选择", "repeat": "重复", "unusual": "反常", "unsaid": "逃避", "gap": "言行不一"}
-
 
 def label_of(key: str) -> str:
     dim = prof.BY_KEY.get(key)
@@ -27,57 +23,6 @@ def text_of(value: Any) -> str:
 def profile_block(values: Mapping[str, Any], keys: Sequence[str]) -> str:
     """当前画像里的几项，按给的顺序；没有的项不写。"""
     return "\n\n".join(f"[{label_of(k)}]\n{text_of(values[k])}" for k in keys if values.get(k) not in (None, "", []))
-
-
-def changed_versions(versions: Sequence[tuple[str, Mapping[str, Any]]], key: str) -> list[tuple[str, Any]]:
-    """一项在这几版里有过的不同写法：相邻两版一样的只留早的那一版。"""
-    out: list[tuple[str, Any]] = []
-    for day, values in versions:
-        v = values.get(key)
-        if v in (None, "", []):
-            continue
-        if not out or out[-1][1] != v:
-            out.append((day, v))
-    return out
-
-
-def evolution(versions: Sequence[tuple[str, Mapping[str, Any]]], keys: Sequence[str], budget: int) -> str:
-    """按维度排的时间线：每一项列出它的几种写法（带日期，最后一种是现在），只有一种写法的项不列（没变过）。
-    超过 budget 字时，每一项先去掉中间的版本，保留最早和最近的。"""
-    rows = {k: changed_versions(versions, k) for k in keys}
-    rows = {k: v for k, v in rows.items() if len(v) > 1}
-
-    def render() -> str:
-        return "\n\n".join(f"[{label_of(k)}的演进]\n" + "\n".join(
-            f"- {day}{'(现在)' if i == len(v) - 1 else ''}：{text_of(val)}" for i, (day, val) in enumerate(v))
-            for k, v in rows.items())
-    text = render()
-    while len(text) > budget and any(len(v) > 2 for v in rows.values()):
-        k = max(rows, key=lambda x: len(rows[x]))
-        rows[k] = [rows[k][0], *rows[k][2:]] if len(rows[k]) > 2 else rows[k]
-        text = render()
-    return text
-
-
-def span_days(versions: Sequence[tuple[str, Any]]) -> int:
-    from datetime import date
-    if len(versions) < 2:
-        return 0
-    return (date.fromisoformat(versions[-1][0]) - date.fromisoformat(versions[0][0])).days
-
-
-def stress_line(versions: Iterable[tuple[str, Mapping[str, Any]]]) -> str:
-    """压力指数的曲线：一版一个点（日期 分数 档位）。"""
-    pts = []
-    for day, values in versions:
-        v = values.get("stress_index")
-        if isinstance(v, Mapping) and "score" in v:
-            pts.append(f"{day} {v['score']} {v.get('level', '')}".strip())
-    return " → ".join(dict.fromkeys(pts))
-
-
-def signs_block(signs: Iterable[Mapping[str, Any]]) -> str:
-    return "\n".join(f"- {s.get('day')}({SIGN_LABELS.get(str(s.get('kind')), s.get('kind'))}){s.get('what')}" for s in signs)
 
 
 def materials_block(items: Iterable[InterpretationMaterial]) -> str:
