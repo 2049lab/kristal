@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kristal"
-version = "0.1.21rc1"
+version = "0.2.0rc1"
 description = "A multi-faceted memory framework for AI: pluggable memory facets on a shared multi-source substrate, unified consumption, auditable across apps."
 readme = "README.md"
 license = "MIT"
@@ -45,6 +45,7 @@ zh = ["pypinyin>=0.51,<1", "lunar_python>=1.4.9,<2"]
 # 外部记忆框架（docs/internals/external-memory.md）：按需独立安装，默认不启用
 mem0 = ["mem0ai==2.2.1"]
 graphiti = ["graphiti-core==0.32.1", "falkordb==1.2.2", "redis>=6.0,<7"]
+timem = ["timem-core==0.6.1"]
 all = ["kristal[server,mysql,redis,s3,milvus,langfuse,zh,mem0]"]
 dev = ["kristal[all]", "pytest>=8", "pyflakes>=3.2,<4", "fakeredis>=2.26,<2.41", "pytest-cov==7.1.0", "coverage==7.17.3"]
 

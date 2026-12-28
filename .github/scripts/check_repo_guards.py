@@ -67,7 +67,9 @@ SECRET_LINE_PATTERNS = (
     ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{24,}\b")),
 )
 
-FORBIDDEN_CORE_DEPS = frozenset({"mem0ai", "mem0", "graphiti-core", "falkordb", "neo4j", "qdrant-client"})
+FORBIDDEN_CORE_DEPS = frozenset(
+    {"mem0ai", "mem0", "graphiti-core", "falkordb", "neo4j", "qdrant-client", "timem-core", "timem"}
+)
 
 DOCS_ONLY_PATTERNS = (
     re.compile(r"^(?:README(?:\.zh-CN)?|AGENTS|contribution)\.md$"),

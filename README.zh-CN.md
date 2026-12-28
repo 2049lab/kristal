@@ -20,10 +20,15 @@
 
 ## 快速上手
 
-Python 3.11 / 3.12 · MIT · Pre-alpha
+Python 3.11 / 3.12 · MIT · Pre-alpha（`0.2.0rc1` 预发布版）
 
 ```bash
-pip install kristal
+# 安装本分支预发布版（PEP 440 RC 版本：不影响默认 pip install kristal 正式版用户）
+pip install "kristal==0.2.0rc1"
+
+# 按需安装可选外部记忆内核或 HTTP 服务端
+pip install "kristal[timem]==0.2.0rc1"
+pip install "kristal[server]==0.2.0rc1"
 ```
 
 智能体一次查询 `runbook` 的发布规则和 `ops` 的部署日志。使用本地 SQLite 和模拟模型，无需 API 密钥。
@@ -78,9 +83,14 @@ with Kristal(app="agent", llm_provider="mock") as k:
 
 ## 记忆切面
 
-Kristal 按各数据源的规则清洗和切分原始记录，保留每个片段的来源。不同的记忆内核可以独立处理同一批片段，形成多个**记忆切面**。
+Kristal 支持 8 类标准多模态输入（`conversation/transcript.ambient`、`conversation/agent.session`、`document/note`、`document/doc`、`media/image`、`media/audio`、`media/video` 以及支持 PDF/Office/HTML/EPUB/代码的 `media/file`），统一清洗切分为中立、可溯源的观察段 **Segment**（含来源语境 `source_context`、标题、摘要、事件级独立要点 `points` 与原文 `entries`/`text`）。
 
-写入时，部署配置和写入方共同决定数据分发到哪些切面。读取时，应用按任务选择切面，通过一次查询获取跨来源、跨内核的上下文。
+在记忆消费前，公共 **JEV 认知透镜** 会根据每个已启用记忆切面声明的关注维度自动判定每段素材的消费深度：
+- `none` —— 与该切面无关（如纯外部参考文档或对社交图谱无意义的纯代码调试），直接跳过，零下游模型开销；
+- `index` —— 仅消费轻量级 `points`、`summary` 与来源背景（自动滤除冗长代码或噪音原文）；
+- `full` —— 同时消费完整一手原话与结构化要点指引。
+
+读取时，应用按任务选择切面，通过一次查询获取跨来源、跨内核的上下文。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" type="image/svg+xml" srcset="docs/assets/kristal-flow.svg">
@@ -112,8 +122,9 @@ Kristal 按调用方权限并行检索各切面，按需对检索结果重排和
 | --- | --- | --- |
 | Life Timeline | 事件与多粒度时间线 | 内置 |
 | Social Graph | 人物、关系与共同经历 | 内置 |
-| Mem0 | 独立事实与偏好 | Python 库或 HTTP |
-| Graphiti | 实体关系及其有效时间 | Python 库，连接 FalkorDB 或 Neo4j |
+| [TiMem](https://github.com/2049lab/timem) | 多模态时序演化片段与版本化证据 | Python 库（`kristal[timem]`，按命名空间独立 SQLite） |
+| Mem0 | 独立事实与偏好 | Python 库（`kristal[mem0]`）或 HTTP |
+| Graphiti | 实体关系及其有效时间 | Python 库（`kristal[graphiti]`），连接 FalkorDB 或 Neo4j |
 | Hindsight | 归纳结果及其支持证据 | HTTP |
 | 自定义 | 领域模型与检索策略 | 实现并注册 [`MemoryModel`](src/kristal/domain/memory/base.py) |
 
@@ -126,9 +137,9 @@ Kristal 按调用方权限并行检索各切面，按需对检索结果重排和
 
 `source.origin` 和 `source.device_id` 分别标识来源系统和设备。自定义清洗与分段策略通过 [`ObservationProfile`](src/kristal/domain/observation/profiles.py) 注册。
 
-本地接入时，按需运行 `pip install "kristal[mem0]"` 或 `pip install "kristal[graphiti]"`。HTTP 适配器无需安装对应框架的客户端。
+本地接入时，按需运行 `pip install "kristal[timem]==0.2.0rc1"`、`pip install "kristal[mem0]==0.2.0rc1"` 或 `pip install "kristal[graphiti]==0.2.0rc1"`。HTTP 适配器无需安装对应框架的客户端。
 
-在 `kristal.toml` 的 `[memory_types.<name>]` 下配置 `enabled`、`sources` 和 `options`，分别控制内核启用状态、输入范围和专属参数。外部内核默认关闭。自定义适配器实现 `apply`、`search`、`drop` 后注册到 `MemoryModelRegistry`。
+在 `kristal.toml` 的 `[memory_types.<name>]` 下可配置 `enabled`、认知透镜声明覆盖（`lens_enabled`、`what`、`focus`、`ignore`）、输入范围（`sources`，默认全放开 `["*/*"]`）和专属参数 `options`。外部内核默认关闭，启用后自动获得默认原子事实与偏好过滤。自定义适配器实现 `apply`、`search`、`drop` 后注册到 `MemoryModelRegistry`。
 
 </details>
 
@@ -177,11 +188,11 @@ kristal serve --host 127.0.0.1 --port 8000
 <details>
 <summary>模型路由与可选依赖</summary>
 
-`kristal.toml` 通过 `[models.<name>]` 定义模型连接，`[stages]` 为各处理阶段指定模型，`[embedding]` 和 `[rerank]` 分别配置向量化与重排。内置提示词目前生成中文叙事。
+真实环境在 `kristal.toml` 中配置 6 大模型模块：`[models.<name>]` + `[stages]`（文本生成与阶段路由）、`[multimodal]`（图像/视频多模态理解）、`[asr]`（语音转写与说话人分离）、`[jev]`（TypeSafe `/v1/systemone` 或兼容网关的快速结构化认知路由）、`[embedding]` 与 `[rerank]`；本地离线运行可设 `llm_provider = "mock"`（或单模块设 `provider = "mock"`）。
 
 配置优先级从高到低为构造参数、环境变量、TOML 文件、默认值。Milvus 和 Langfuse 分别提供可选的向量存储和模型调用追踪。
 
-`pip install "kristal[all]"` 包含服务端、基础设施集成、中文辅助工具和 Mem0。Graphiti 需单独安装。
+`pip install "kristal[all]==0.2.0rc1"` 包含服务端、基础设施集成、中文辅助工具和 Mem0。`kristal[timem]` 与 `kristal[graphiti]` 按需单独安装。
 
 </details>
 

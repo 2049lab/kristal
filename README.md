@@ -20,10 +20,15 @@
 
 ## Quickstart
 
-Python 3.11 / 3.12 · MIT · Pre-alpha
+Python 3.11 / 3.12 · MIT · Pre-alpha (`0.2.0rc1` pre-release)
 
 ```bash
-pip install kristal
+# Install this pre-release (PEP 440 RC: does not affect default `pip install kristal` users)
+pip install "kristal==0.2.0rc1"
+
+# Optional memory engines and HTTP server (install on demand)
+pip install "kristal[timem]==0.2.0rc1"
+pip install "kristal[server]==0.2.0rc1"
 ```
 
 The agent queries release rules from `runbook` and deployment logs from `ops` in one call.
@@ -85,10 +90,13 @@ set `OPENAI_API_KEY` or configure a provider in [`kristal.toml`](https://github.
 
 ## Memory facets
 
-Kristal normalizes records from each source into segments and preserves links to the originals.
-Each **memory facet** builds its own representation of those segments.
+Kristal normalizes multimodal records across eight standard source types (`conversation/transcript.ambient`, `conversation/agent.session`, `document/note`, `document/doc`, `media/image`, `media/audio`, `media/video`, and `media/file` including PDF, Office, HTML, EPUB, and source code) into neutral, facet-agnostic **Segments** (`source_context`, `title`, `summary`, event-granular `points`, and traceable `entries`/`text`).
 
-At write time, the deployment and the writing app determine which facets receive each segment.
+Before downstream consumption, a shared **JEV Cognitive Lens** evaluates each segment against every enabled facet's declared focus and classifies it into one of three attention levels:
+- `none` — skipped before any downstream LLM or external engine call;
+- `index` — passes only lightweight `points`, `summary`, and `source_context` (zero raw transcript/code noise);
+- `full` — passes full first-hand text alongside structured points and reading directives.
+
 At read time, an app can query any combination of enabled facets across sources and engines in one call.
 
 <picture>
@@ -126,8 +134,9 @@ the query interface, access checks, or audit trail.
 | --- | --- | --- |
 | Life Timeline | Events and time-based summaries | Built in |
 | Social Graph | People, relationships, and shared experiences | Built in |
-| Mem0 | Individual facts and preferences | Python library or HTTP |
-| Graphiti | Temporal knowledge graphs | Python library with FalkorDB or Neo4j |
+| [TiMem](https://github.com/2049lab/timem) | Temporal memory with evolving episodes and versioned evidence | Python library (`kristal[timem]`, SQLite per namespace) |
+| Mem0 | Individual facts and preferences | Python library (`kristal[mem0]`) or HTTP |
+| Graphiti | Temporal knowledge graphs | Python library (`kristal[graphiti]`) with FalkorDB or Neo4j |
 | Hindsight | Observations and their supporting evidence | HTTP |
 | Custom | Custom schemas and retrieval | Implement and register a [`MemoryModel`](https://github.com/2049lab/kristal/blob/main/src/kristal/domain/memory/base.py) |
 
@@ -144,12 +153,10 @@ accepts a payload schema, field descriptions, and the fields to use for memory m
 `source.origin` and `source.device_id` identify the originating system and device. Register an
 [`ObservationProfile`](https://github.com/2049lab/kristal/blob/main/src/kristal/domain/observation/profiles.py) to customize normalization and segmentation.
 
-For local integrations, run `pip install "kristal[mem0]"` or `pip install "kristal[graphiti]"`.
+For local integrations, run `pip install "kristal[timem]==0.2.0rc1"`, `pip install "kristal[mem0]==0.2.0rc1"`, or `pip install "kristal[graphiti]==0.2.0rc1"`.
 HTTP adapters need no additional client packages.
 
-In `kristal.toml`, each `[memory_types.<name>]` section controls activation (`enabled`), input routing
-(`sources`), and engine-specific settings (`options`). External engines are off by default. Custom adapters
-implement `apply`, `search`, and `drop` and register with `MemoryModelRegistry`.
+In `kristal.toml`, each `[memory_types.<name>]` section controls activation (`enabled`), cognitive lens filtering (`lens_enabled`, `what`, `focus`, `ignore`), input routing (`sources`, defaults to `["*/*"]`), and engine-specific settings (`options`). External engines are off by default; once enabled, they automatically inherit JEV atomic-fact filtering. Custom adapters implement `apply`, `search`, and `drop` and register with `MemoryModelRegistry`.
 
 </details>
 
@@ -208,15 +215,12 @@ at `/healthz`, a read-only workbench at `/workbench`, and interactive API docume
 <details>
 <summary>Model routing and optional dependencies</summary>
 
-In `kristal.toml`, define model connections under `[models.<name>]` and assign them to processing stages
-under `[stages]`. Use `[embedding]` and `[rerank]` for retrieval models. The built-in prompts currently
-produce narratives in Chinese.
+In `kristal.toml`, configure the six model modules for live deployments: `[models.<name>]` + `[stages]` (text generation), `[multimodal]` (image/video understanding), `[asr]` (speech diarization), `[jev]` (TypeSafe `/v1/systemone` or OpenAI-compatible structured decision routing), `[embedding]`, and `[rerank]`. Set `llm_provider = "mock"` (or per-module `provider = "mock"`) for offline runs.
 
 Constructor arguments take precedence over environment variables, then TOML settings, then defaults.
 Optional integrations include Milvus for vector storage and Langfuse for model tracing.
 
-`pip install "kristal[all]"` includes the server, infrastructure integrations, Chinese language utilities,
-and Mem0. Install Graphiti separately.
+`pip install "kristal[all]==0.2.0rc1"` includes the server, infrastructure integrations, Chinese language utilities, and Mem0. Install `kristal[timem]` or `kristal[graphiti]` separately on demand.
 
 </details>
 

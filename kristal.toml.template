@@ -233,3 +233,7 @@ sources = ["*/*"]
 # enabled = true
 # sources = ["conversation/*", "media/audio"]
 # options = { provider = "falkordb", host = "127.0.0.1", port = 6379, use_kristal_models = true }
+#
+# [memory_types.timem]                                                                      # 需先 pip install "kristal[timem]"
+# enabled = true
+# options = { top_k = 20, budget = 2400, use_kristal_similarity = false, use_kristal_model = false }

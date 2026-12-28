@@ -173,6 +173,11 @@ custom_instructions = ""      # 交给 mem0 的抽取说明，附加在 Kristal 
 - 命名空间映射为 `group_id`；按段调 `add_episode`（传入段发生时间 `reference_time` 计算双时态边 `valid_at` / `invalid_at`），检索时自动标注生效窗口与替代状态，凭 `edge.episodes` 对照账本 `episode.uuid` 还原来源 `Segment`。
 - 改写/撤出调 `remove_episode` 精确移除对应事件及孤立图边；注销按 `group_id` 清理全部节点与边。
 
+#### TiMem（`memory_type: timem`，轻量库形态 + 命名空间独立 SQLite）
+- 代码：`infrastructure/memory_frameworks/timem.py`；独立可选依赖 `kristal[timem]`（`timem-core==0.6.1`，纯 Python + SQLite 零必选第三方包，MIT 协议）；测试：`tests/test_timem.py`。
+- **物理分库隔离**：每个权限命名空间对应独立 SQLite 文件 `{KRISTAL_DATA_DIR}/timem/{namespace}.db`，与 Kristal 主库完全解耦；`drop(namespace)`（密级收紧重建或用户注销）直接物理删除对应的 `.db / -wal / -shm` 文件，确保零历史版本残留。
+- **JEV 认知透镜与演化召回**：启用后默认挂载通用原子事实与计划切面（`none` 垃圾段零入库，`index` 静态段写入精炼要点）；检索调 `Memory.recall` 按时间演化轴摘录并返回 `kristal_ref` 精确溯源。支持按需开启 `use_kristal_similarity`（复用 Kristal 向量模型余弦重打分）与 `use_kristal_model`（复用阶段 `timem.link`）。
+
 ### 8.6 组合规则里的按需过滤（`min_score`）
 
 同时启用多种外部记忆框架并配置精排模型（`[rerank]`）时，可在 `ContextRecipe` 的类型参数中设置 `params = { min_score = 0.2 }`：统一精排得分低于 `min_score` 的无关命中自动丢弃；若某框架对当前问题无达标命中则本轮返回空列表，避免噪音挤占上下文或带出无关 `Segment`。

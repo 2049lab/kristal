@@ -363,6 +363,9 @@ def extra_models(s: Settings, generator: Generator | None = None, embedder: Any 
     if "graphiti" in s.memory_types:
         from kristal.infrastructure.memory_frameworks.graphiti import GraphitiModel
         out.append(GraphitiModel(generator, embedder, reranker, secret=env_value))
+    if "timem" in s.memory_types:
+        from kristal.infrastructure.memory_frameworks.timem import TiMemModel
+        out.append(TiMemModel(s.data_path / "timem", generator, embedder, shared))
     return out
 
 
