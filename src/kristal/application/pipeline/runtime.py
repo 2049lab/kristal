@@ -137,9 +137,9 @@ class PipelineRuntime:
         for h in handlers:
             self.dispatcher.register(h)
 
-    def reader_for(self, model: Any):
+    def reader_for(self, model: Any, *, read_only: bool = False):
         """给指定 MemoryModel 绑定的受限读取器（自动执行 memory.assess 水线隔离与认知透镜裁剪）。"""
-        return self.reader.scoped(model)
+        return self.reader.scoped(model, read_only=read_only)
 
     # ---------------- 投递 ----------------
     def _lane(self, item: ItemRecord) -> Lane:

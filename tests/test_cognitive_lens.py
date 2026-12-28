@@ -1139,3 +1139,486 @@ def test_s3_stream_only_blob_unpack_jev_numeric_robustness_and_parallel_tier_flu
     finally:
         queue.close()
         db.close()
+
+
+def test_legacy_v0_1_user_upgrade_cursor_alignment_regenerate_continue_and_readonly_safety(tmp_path):
+    """全场景模拟从 v0.1.20 存量数据库平滑升级至 v0.2.0（Wearable conversation/transcript.ambient 真实形态）：
+    1. PIPELINE=off 只读实例查 :status / :get(include_segments=True) / workbench 零报错、零写库、零 JEV 调用；
+    2. 存量已追平老用户首次调 :status、:flush、Sweeper 巡检：memory.assess 自动对齐至既有消费水位，0 次历史冗余 JEV 风暴；
+    3. 升级后第 0 秒（memory.assess 尚为 0 时）直接对历史日期调 :regenerate 与画像更新：自动懒对齐并按需单日补评，绝不误删历史日叙事；
+    4. 升级半途滞后态（T3 已到 N 并标脏新一天，但 assign 仍在 N-1）：对齐到 max(下游游标)=N，新一天段不丢失、正常等待 assign 后产出日叙事；
+    5. 同一条历史 conversation/transcript.ambient 素材线跨版本追加新消息：旧段哈希幂等不重切，仅对新闭合段调 1 次 JEV；
+    6. 全新用户（下游游标全 0）依然严格受 cap=0 水线保护；已下线旧规则包素材线删原文墓碑安全收尾不崩。
+    """
+    import json as _json
+    import time as _time
+    from datetime import date as _date
+    from pathlib import Path
+    from kristal.api.capture.items import ItemsBatchRequest
+    from kristal.api.common import Caller
+    from kristal.api.memory.flush import MemoryFlushRequest
+    from kristal.api.memory.types.life_timeline import (
+        LifeTimelineGetRequest,
+        LifeTimelineStatusRequest,
+    )
+    from kristal.application.container import assemble, memory_pipeline, memory_retrieval, sql_context, sql_repos
+    from kristal.application.graph.support import attach_profiles
+    from kristal.application.pipeline.sweeper import SweepConfig, Sweeper
+    from kristal.application.pipeline.tasks import TaskName
+    from kristal.domain.memory.lens import ASSESS_CONSUMER
+    from kristal.domain.models import Lane
+    from kristal.domain.observation.kinds.common import GapDurationSegmentation
+    from kristal.domain.ports import NoopMediaAnalyzer, NoopMediaDescriber, Task
+    from kristal.infrastructure.clients.connections import Infra
+    from kristal.infrastructure.clients.sqlite import SQLite
+    from kristal.infrastructure.llm.jev import MockDecisionModel
+    from kristal.infrastructure.llm.mock import MockGenerator
+    from kristal.infrastructure.memory.pipeline import MemoryLocker
+    from kristal.infrastructure.mock.seed import load_seed
+    from kristal.infrastructure.observation.file_unpacker import XbergFileUnpacker
+    from kristal.infrastructure.storage.catalog import bootstrap_catalog
+    from kristal.infrastructure.storage.mysql.standalone import SqlVectorIndex
+    from kristal.infrastructure.storage.mysql.sweep import MySQLSweepSource
+    from kristal.infrastructure.storage.schema import ensure_schema
+    from kristal.infrastructure.tasks.local import LocalTaskQueue, SystemClock
+    from kristal.starter.config import Settings as KristalSettings
+    from kristal.starter.runtime import build_runtime
+
+    db_file = tmp_path / "legacy_upgrade.sqlite3"
+    db = SQLite(path=db_file)
+    ensure_schema(db)
+
+    caller = Caller("assistant", "demo", "u_legacy_wearable", None, "aksk")
+
+    class CountingJev(MockDecisionModel):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[str] = []
+
+        def ask(self, content, questions, *, system="", trace="-"):
+            s = content if isinstance(content, str) else _json.dumps(content, ensure_ascii=False)
+            self.calls.append(s)
+            return super().ask(content, questions, system=system, trace=trace)
+
+    # ---------- 阶段 0：先造出真实的“v0.1.20 存量状态” ----------
+    clock0 = SystemClock()
+    q0 = LocalTaskQueue(clock0, autostart=True, workers={"main": 2, "heavy": 2})
+    try:
+        ctx0 = sql_context(db, "http://test")
+        bootstrap_catalog(ctx0)
+        load_seed(ctx0, Path(__file__).parent / "fixtures" / "mock_data")
+        gen0 = MockGenerator()
+        ctx0.decision = MockDecisionModel()
+        ctx0.media_describer = NoopMediaDescriber()
+        ctx0.media_analyzer = NoopMediaAnalyzer()
+        ctx0.file_unpacker = XbergFileUnpacker()
+        ctx0.retrieval = memory_retrieval(gen0)
+        ctx0.retrieval.vectors = SqlVectorIndex(db)
+        repos0 = sql_repos(db)
+        ctx0.derived = [repos0.memories, repos0.dirty, repos0.cursors, repos0.attentions, repos0.labels,
+                        repos0.segments, repos0.observations, repos0.life_events, repos0.social_graph]
+        attach_profiles(ctx0, gen0, interpretation=False)
+        rt0 = memory_pipeline(
+            ctx0, clock0, q0, gen0, repos=repos0,
+            segmentation=GapDurationSegmentation(gap=300, max_duration=900, silence=0),
+            debounce_seconds=9999, assign_delay=9999, social_delay=9999,
+        )
+        svc0 = assemble(ctx0, rt0.models)
+
+        # 写入两天（2026-12-19 与 2026-12-20）的 Wearable 环境转写
+        svc0.items.write_batch(caller, ItemsBatchRequest(items=[
+            {
+                "schema_version": "1.0",
+                "kind": "conversation",
+                "kind_version": "1",
+                "subtype": "transcript.ambient",
+                "external_id": "wearable-rec-d1",
+                "thread_id": "wearable-th-d1",
+                "occurred_at": "2026-12-19T10:00:00+08:00",
+                "source": {"origin": "wearable"},
+                "payload": {
+                    "messages": [
+                        {"id": "m1", "role": "user", "at": "2026-12-19T10:00:00+08:00",
+                         "content": [{"type": "text", "text": "今天上午我和同事张明敲定了四季度架构升级的时间表。"}]},
+                        {"id": "m2", "role": "participant", "at": "2026-12-19T10:01:00+08:00",
+                         "content": [{"type": "text", "text": "我是张明，下周二我先把压测脚本跑完。"}]},
+                    ],
+                },
+            },
+            {
+                "schema_version": "1.0",
+                "kind": "conversation",
+                "kind_version": "1",
+                "subtype": "transcript.ambient",
+                "external_id": "wearable-rec-d2",
+                "thread_id": "wearable-th-d2",
+                "occurred_at": "2026-12-20T20:00:00+08:00",
+                "source": {"origin": "wearable"},
+                "payload": {
+                    "messages": [
+                        {"id": "m1", "role": "user", "at": "2026-12-20T20:00:00+08:00",
+                         "content": [{"type": "text", "text": "晚上和妈妈通电话，商量元旦一起去海边度假。"}]},
+                        {"id": "m1_other", "role": "participant", "at": "2026-12-20T20:00:30+08:00",
+                         "content": [{"type": "text", "text": "三亚那边的酒店我来帮你看。"}]},
+                    ],
+                },
+            },
+        ]))
+        fl0 = svc0.memory_flush.flush(caller, MemoryFlushRequest())
+        for _ in range(100):
+            if svc0.memory_flush.get_flush(caller, fl0["flush_id"])["status"] == "done":
+                break
+            _time.sleep(0.05)
+
+        legacy_rev = repos0.segments.latest_revision("demo", "u_legacy_wearable")
+        assert legacy_rev == 2
+        d1_before = repos0.memories.get("demo", "u_legacy_wearable", "life_timeline", "day:2026-12-19")
+        d2_before = repos0.memories.get("demo", "u_legacy_wearable", "life_timeline", "day:2026-12-20")
+        assert d1_before is not None and d1_before.version == 1
+        assert d2_before is not None and d2_before.version == 1
+
+        # 将数据库严格回退成 v0.1.20 存量形态：
+        # 1) 删除 memory.assess 游标与全部 segment_attention 行；
+        # 2) 将 segments.data 改回 "{}"，并在 understanding 列写入 v0.1.20 的 topics JSON（其中第 2 段故意设为空 topics 测原文兜底）！
+        segs_all = sorted(
+            repos0.segments.query_user("demo", "u_legacy_wearable", light=False),
+            key=lambda s: s.start_at,
+        )
+        assert len(segs_all) == 2
+        db.execute(
+            f"DELETE FROM {db.table('consumer_cursors')} WHERE account_domain=%s AND user_id=%s AND consumer=%s",
+            ("demo", "u_legacy_wearable", ASSESS_CONSUMER),
+        )
+        repos0.attentions.delete_user("demo", "u_legacy_wearable")
+        db.execute(
+            f"UPDATE {db.table('segments')} SET data=%s, understanding=%s WHERE segment_id=%s",
+            ("{}", _json.dumps({"scene": "会议", "topics": [{"what": "{{me}}与同事敲定架构升级时间表"}], "mood": ""}),
+             segs_all[0].segment_id),
+        )
+        db.execute(
+            f"UPDATE {db.table('segments')} SET data=%s, understanding=%s WHERE segment_id=%s",
+            ("{}", _json.dumps({"scene": "电话", "topics": [], "mood": ""}),
+             segs_all[1].segment_id),
+        )
+        assert repos0.cursors.get("demo", "u_legacy_wearable", ASSESS_CONSUMER) == 0
+    finally:
+        q0.close()
+        db.close()
+
+    # ---------- 场景 1：PIPELINE=off 只读实例访问存量老用户（零报错、零写库、零 JEV） ----------
+    ro_rt = build_runtime(
+        KristalSettings(
+            _env_file=None,
+            storage="sqlite",
+            sqlite_path=str(db_file),
+            pipeline="off",
+            llm_provider="mock",
+            db_auto_schema=False,
+        ),
+        Infra(),
+        "http://test",
+    )
+    try:
+        ro_jev = CountingJev()
+        ro_rt.services.ctx.decision = ro_jev
+        st_ro = ro_rt.services.life_timeline.status(
+            caller, LifeTimelineStatusRequest(periods=["2026-12-19", "2026-12-20"])
+        )
+        assert [u["state"] for u in st_ro["units"]] == ["ready", "ready"]
+        assert [u["waiting_events"] for u in st_ro["units"]] == [False, False]
+        assert len(ro_jev.calls) == 0, "PIPELINE=off 只读查询绝不可触发 JEV"
+
+        # include_segments=True 读取存量旧段：data="{}" 自动从 understanding.topics 回退提取 points
+        got_d1 = ro_rt.services.life_timeline.get(
+            caller, LifeTimelineGetRequest(periods=["2026-12-19"], include_segments=True)
+        )
+        assert len(got_d1["memories"]) == 1
+        assert got_d1["segments"][0]["points"] == ["我与同事敲定架构升级时间表"]
+
+        # 工作台只读视图也能准确展示对齐后的有效游标，且数据库里依然未写死（纯只读无副作用）
+        ov_ro = ro_rt.services.workbench.overview("demo", "u_legacy_wearable")
+        cur_map = {c.consumer: c.cursor for c in ov_ro.pipeline.consumers}
+        assert cur_map[ASSESS_CONSUMER] == legacy_rev
+        assert ro_rt.services.ctx.derived_view.cursors.get("demo", "u_legacy_wearable", ASSESS_CONSUMER) == 0
+    finally:
+        ro_rt.stop()
+
+    # ---------- 场景 2~8：启动 v0.2.0 生产链路验证老用户各项升级行为 ----------
+    db = SQLite(path=db_file)
+    clock = SystemClock()
+    queue = LocalTaskQueue(clock, autostart=True, workers={"main": 2, "heavy": 2})
+    try:
+        ctx = sql_context(db, "http://test")
+        gen = MockGenerator()
+        jev = CountingJev()
+        ctx.decision = jev
+        ctx.media_describer = NoopMediaDescriber()
+        ctx.media_analyzer = NoopMediaAnalyzer()
+        ctx.file_unpacker = XbergFileUnpacker()
+        ctx.retrieval = memory_retrieval(gen)
+        ctx.retrieval.vectors = SqlVectorIndex(db)
+        repos = sql_repos(db)
+        ctx.derived = [repos.memories, repos.dirty, repos.cursors, repos.attentions, repos.labels,
+                       repos.segments, repos.observations, repos.life_events, repos.social_graph]
+        attach_profiles(ctx, gen, interpretation=False)
+        rt = memory_pipeline(
+            ctx, clock, queue, gen, repos=repos,
+            segmentation=GapDurationSegmentation(gap=300, max_duration=900, silence=0),
+            debounce_seconds=9999, assign_delay=9999, social_delay=9999,
+        )
+        svc = assemble(ctx, rt.models)
+
+        def _wait_quiet(timeout: float = 5.0) -> None:
+            deadline = _time.time() + timeout
+            while _time.time() < deadline:
+                if queue.quiet(1.0):
+                    return
+                _time.sleep(0.03)
+            raise AssertionError("队列未在时限内静默")
+
+        # 场景 2A：在线同步调 life_timeline:status（纯只读，0 次 JEV、0 次写库）
+        st_live = svc.life_timeline.status(
+            caller, LifeTimelineStatusRequest(periods=["2026-12-19", "2026-12-20"])
+        )
+        assert [u["waiting_events"] for u in st_live["units"]] == [False, False]
+        assert len(jev.calls) == 0
+        assert repos.cursors.get("demo", "u_legacy_wearable", ASSESS_CONSUMER) == 0
+
+        # 场景 2B：升级第 0 秒（memory.assess 仍为 0）直接对存量历史日 2026-12-19 调 rt.regenerate -> 绝不误删历史记忆！
+        submitted = rt.regenerate("demo", "u_legacy_wearable", "life_timeline", ["day:2026-12-19"], "tr-regen")
+        assert submitted == 1
+        _wait_quiet()
+        assert repos.cursors.get("demo", "u_legacy_wearable", ASSESS_CONSUMER) == legacy_rev
+        d1_after_regen = repos.memories.get("demo", "u_legacy_wearable", "life_timeline", "day:2026-12-19")
+        assert d1_after_regen is not None, "升级后重生成历史日期绝不能因水线过滤误删历史日叙事！"
+        assert len(jev.calls) == 1, "只按需补评了被重生成的 2026-12-19 当天那 1 段，未触发另一天 2026-12-20 的 JEV"
+        assert ctx.person_profiles.run("demo", "u_legacy_wearable", ctx.people.ensure_me("demo", "u_legacy_wearable").person_id,
+                                       "life_timeline", "day:2026-12-19", "tr-prof-legacy") in (True, False)
+
+        # 场景 3：模拟另一位老用户（或把游标重置为 0）被后台 Sweeper 扫到 -> 一步对齐游标、0 次历史 JEV 风暴！
+        jev.calls.clear()
+        db.execute(
+            f"DELETE FROM {db.table('consumer_cursors')} WHERE account_domain=%s AND user_id=%s AND consumer=%s",
+            ("demo", "u_legacy_wearable", ASSESS_CONSUMER),
+        )
+        sweeper = Sweeper(rt, MySQLSweepSource(db), MemoryLocker(), SweepConfig(900, 900, 1))
+        sweeper.sweep_all()
+        _wait_quiet()
+        assert repos.cursors.get("demo", "u_legacy_wearable", ASSESS_CONSUMER) == legacy_rev
+        assert len(jev.calls) == 0, "Sweeper 触发 AssessSegments 对齐已消费老用户时必须 0 次 JEV 调用"
+        # 第二轮巡检已完全追平，不再命中落后游标
+        sweep2 = Sweeper(rt, MySQLSweepSource(db), MemoryLocker(), SweepConfig(900, 900, 1)).sweep_all()
+        assert sweep2["lagging"] == 0
+
+        # 场景 4：已追平老用户调 POST /v1/memories:flush -> 直接返回 already_up_to_date=True，0 次 JEV
+        db.execute(
+            f"DELETE FROM {db.table('consumer_cursors')} WHERE account_domain=%s AND user_id=%s AND consumer=%s",
+            ("demo", "u_legacy_wearable", ASSESS_CONSUMER),
+        )
+        fl_noop = svc.memory_flush.flush(caller, MemoryFlushRequest())
+        assert fl_noop["already_up_to_date"] is True and fl_noop["status"] == "done"
+        assert repos.cursors.get("demo", "u_legacy_wearable", ASSESS_CONSUMER) == legacy_rev
+        assert len(jev.calls) == 0
+
+        # 场景 5：滚动升级半途滞后态（模拟 revision=2 的那一段在 v0.1.20 里已被 life_timeline 消费标脏到 rev=2，
+        # 但延迟的 life_timeline.assign 还停在 rev=1，且 memory.assess 为 0）
+        later_seg = max(segs_all, key=lambda s: s.revision)
+        assert later_seg.revision == 2
+        later_unit = f"day:{later_seg.local_day.isoformat()}"
+        db.execute(
+            f"DELETE FROM {db.table('consumer_cursors')} WHERE account_domain=%s AND user_id=%s AND consumer=%s",
+            ("demo", "u_legacy_wearable", ASSESS_CONSUMER),
+        )
+        db.execute(
+            f"DELETE FROM {db.table('segment_attention')} WHERE account_domain=%s AND user_id=%s AND segment_id=%s",
+            ("demo", "u_legacy_wearable", later_seg.segment_id),
+        )
+        db.execute(
+            f"UPDATE {db.table('consumer_cursors')} SET revision=1 WHERE account_domain=%s AND user_id=%s AND consumer=%s",
+            ("demo", "u_legacy_wearable", "life_timeline.assign"),
+        )
+        db.execute(
+            f"DELETE FROM {db.table('life_event_entries')} WHERE segment_id=%s",
+            (later_seg.segment_id,),
+        )
+        db.execute(
+            f"DELETE FROM {db.table('life_event_loose')} WHERE segment_id=%s",
+            (later_seg.segment_id,),
+        )
+        db.execute(
+            f"DELETE FROM {db.table('memories')} WHERE account_domain=%s AND user_id=%s AND unit=%s",
+            ("demo", "u_legacy_wearable", later_unit),
+        )
+        repos.dirty.mark("demo", "u_legacy_wearable", "life_timeline", {later_unit: 2})
+
+        # 先跑 BuildUnit(later_unit)：因 memory.assess 对齐到 max(下游)=2，rev=2 的段可见，BuildUnit 识别到需等 assign 而不丢弃！
+        rt.dispatcher.run_inline(Task(
+            TaskName.BUILD,
+            {"account_domain": "demo", "user_id": "u_legacy_wearable", "memory_type": "life_timeline", "unit": later_unit},
+            "midflight-build-1", lane=Lane.RT,
+        ))
+        assert repos.dirty.get("demo", "u_legacy_wearable", "life_timeline", later_unit) == 2, \
+            "半途滞后态下 BuildUnit 必须看到 rev=2 的段并保留脏标记等待 assign，绝不能误判为空段清除脏标记！"
+
+        # 再跑 AssignEvents（自动对缺失 attention 的段按需补评并推进到 2）-> BuildUnit 顺利生成该日叙事！
+        rt.dispatcher.run_inline(Task(
+            TaskName.ASSIGN,
+            {"account_domain": "demo", "user_id": "u_legacy_wearable"},
+            "midflight-assign", lane=Lane.RT,
+        ))
+        assert repos.cursors.get("demo", "u_legacy_wearable", "life_timeline.assign") == 2
+        rt.dispatcher.run_inline(Task(
+            TaskName.BUILD,
+            {"account_domain": "demo", "user_id": "u_legacy_wearable", "memory_type": "life_timeline", "unit": later_unit},
+            "midflight-build-2", lane=Lane.RT,
+        ))
+        assert repos.memories.get("demo", "u_legacy_wearable", "life_timeline", later_unit) is not None
+        assert repos.dirty.get("demo", "u_legacy_wearable", "life_timeline", later_unit) is None
+
+        # 场景 6：同一条历史 Wearable 素材线（wearable-th-d2）跨版本续写新消息（间隔 > 5 分钟切出新段，旧段哈希完全一致不重切）
+        jev.calls.clear()
+        old_d2_seg_id = segs_all[1].segment_id
+        svc.items.write_batch(caller, ItemsBatchRequest(items=[{
+            "schema_version": "1.0",
+            "kind": "conversation",
+            "kind_version": "1",
+            "subtype": "transcript.ambient",
+            "external_id": "wearable-rec-d2",
+            "thread_id": "wearable-th-d2",
+            "occurred_at": "2026-12-20T20:00:00+08:00",
+            "source": {"origin": "wearable"},
+            "payload": {
+                "messages": [
+                    {"id": "m2", "role": "user", "at": "2026-12-20T20:20:00+08:00",
+                     "content": [{"type": "text", "text": "刚订好了元旦去三亚的机票和海景民宿。"}]},
+                ],
+            },
+        }]))
+        fl_cont = svc.memory_flush.flush(caller, MemoryFlushRequest())
+        for _ in range(100):
+            if svc.memory_flush.get_flush(caller, fl_cont["flush_id"])["status"] == "done":
+                break
+            _time.sleep(0.05)
+
+        live_d2_segs = [s for s in repos.segments.on_day("demo", "u_legacy_wearable", _date(2026, 12, 20)) if not s.superseded]
+        assert len(live_d2_segs) == 2
+        assert live_d2_segs[0].segment_id == old_d2_seg_id, "跨版本续写同一素材线时，已闭合历史旧段必须幂等保留不作废！"
+        assert 1 <= len(jev.calls) <= 2  # 新段评估 1 次 + 若当天历史旧段尚未懒评过则 BuildUnit 按需补 1 次
+
+        # 再次续写第 3 段：此时当天历史段均已在 segment_attention 缓存就绪，严格只调 1 次 JEV！
+        jev.calls.clear()
+        svc.items.write_batch(caller, ItemsBatchRequest(items=[{
+            "schema_version": "1.0",
+            "kind": "conversation",
+            "kind_version": "1",
+            "subtype": "transcript.ambient",
+            "external_id": "wearable-rec-d2",
+            "thread_id": "wearable-th-d2",
+            "occurred_at": "2026-12-20T20:00:00+08:00",
+            "source": {"origin": "wearable"},
+            "payload": {
+                "messages": [
+                    {"id": "m3", "role": "user", "at": "2026-12-20T20:40:00+08:00",
+                     "content": [{"type": "text", "text": "顺便给妈妈买了防晒帽和沙滩鞋。"}]},
+                ],
+            },
+        }]))
+        fl_cont2 = svc.memory_flush.flush(caller, MemoryFlushRequest())
+        for _ in range(100):
+            if svc.memory_flush.get_flush(caller, fl_cont2["flush_id"])["status"] == "done":
+                break
+            _time.sleep(0.05)
+        assert len(jev.calls) == 1, f"历史段缓存就绪后再次续写必须严格只调 1 次 JEV，实际调用={len(jev.calls)}"
+
+        # 场景 7：全新用户（所有游标全为 0）写入新段但尚未跑 AssessSegments 时，水线严格保持为 0，绝不放水！
+        new_caller = Caller("assistant", "demo", "u_brand_new", None, "aksk")
+        from kristal.domain.memory.model import UserKey
+        assert rt.reader._assess_watermark(UserKey("demo", "u_brand_new"), rt.models.get("life_timeline")) == 0
+        svc.items.write_batch(new_caller, ItemsBatchRequest(items=[{
+            "schema_version": "1.0",
+            "kind": "conversation",
+            "kind_version": "1",
+            "subtype": "transcript.ambient",
+            "external_id": "new-u-1",
+            "occurred_at": "2026-12-22T09:00:00+08:00",
+            "payload": {
+                "messages": [{"id": "m1", "role": "user", "at": "2026-12-22T09:00:00+08:00",
+                              "content": [{"type": "text", "text": "新用户的第一句话。"}]}],
+            },
+        }]))
+        _wait_quiet()
+        assert repos.cursors.get("demo", "u_brand_new", ASSESS_CONSUMER) == 1
+
+        # 场景 8：16 线程高并发同时触发存量老用户游标对齐（验证 CAS 幂等单调、零死锁、零回退）
+        import concurrent.futures as _cf
+        from kristal.application.memory.assess import align_legacy_assess_cursor
+        db.execute(
+            f"INSERT INTO {db.table('user_revisions')} (account_domain, user_id, revision, shard) VALUES (%s,%s,88,0)",
+            ("demo", "u_race_legacy"),
+        )
+        repos.cursors.advance("demo", "u_race_legacy", "life_timeline", 0, 88)
+        repos.cursors.advance("demo", "u_race_legacy", "social_graph", 0, 85)
+        with _cf.ThreadPoolExecutor(max_workers=16) as pool:
+            aligned_vals = list(pool.map(
+                lambda i: align_legacy_assess_cursor(rt, "demo", "u_race_legacy", persist=(i % 3 != 0)),
+                range(32),
+            ))
+        assert all(v == 88 for v in aligned_vals), f"并发对齐结果必须全部为 88：{set(aligned_vals)}"
+        assert repos.cursors.get("demo", "u_race_legacy", ASSESS_CONSUMER) == 88
+
+        # 场景 9：删除存量 v0.1.20 原文（wearable-rec-d1）-> 纯 REMOVE 事件自动推进水线并级联撤回旧段与单日记忆
+        d1_item = svc.items.lookup(caller, "conversation", "wearable-rec-d1")
+        svc.items.delete(caller, d1_item["item_id"], "tr-del-legacy")
+        fl_del = svc.memory_flush.flush(caller, MemoryFlushRequest())
+        for _ in range(100):
+            if svc.memory_flush.get_flush(caller, fl_del["flush_id"])["status"] == "done":
+                break
+            _time.sleep(0.05)
+        assert repos.memories.get("demo", "u_legacy_wearable", "life_timeline", "day:2026-12-19") is None, \
+            "删除存量 v0.1.20 唯一原文后，对应的历史日叙事必须干净撤回！"
+        assert repos.memories.get("demo", "u_legacy_wearable", "life_timeline", "day:2026-12-20") is not None, \
+            "其他日期的叙事不受影响！"
+
+        # 场景 10：对存量 v0.1.20 转写消息事后订正说话人身份（Wearable 多人录音认领合流）-> 自动重切旧段、过透镜并更新叙事与社交图谱
+        from kristal.api.graph.persons import AssignRequest, PersonCreateRequest
+        d2_item_id = svc.items.lookup(caller, "conversation", "wearable-rec-d2")["item_id"]
+        asg = svc.persons.assign(
+            caller,
+            AssignRequest(
+                item_id=d2_item_id,
+                locator={"message_id": "m1_other"},
+                new_person=PersonCreateRequest(name="陈舅舅", relation_to_user="舅舅"),
+            ),
+        )
+        assert asg["person"]["name"] == "陈舅舅"
+        # 人物订正回刷默认带防抖延迟，催熟后调用 flush 一步追平
+        queue.promote_due()
+        _wait_quiet()
+        fl_corr = svc.memory_flush.flush(caller, MemoryFlushRequest())
+        for _ in range(100):
+            if svc.memory_flush.get_flush(caller, fl_corr["flush_id"])["status"] == "done":
+                break
+            _time.sleep(0.05)
+        got_d2_after_corr = svc.life_timeline.get(
+            caller, LifeTimelineGetRequest(periods=["2026-12-20"], include_segments=True)
+        )
+        assert any("陈舅舅" in (s.get("text") or "") for s in got_d2_after_corr["segments"]), \
+            "事后订正存量转写说话人后，重切的新观察段必须正确渲染出真实姓名！"
+
+        # 场景 11：库中若残留已下线旧规则包（如 profile='chat'）的历史 Observation，T2 安全清理不崩溃
+        db.execute(
+            f"INSERT INTO {db.table('observations')} (observation_id, account_domain, user_id, owner_app_id, kind, subtype, "
+            f"thread_id, profile, state, pending, tail_days, version, shard, created_ms, updated_ms) "
+            f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,0,1000,1000)",
+            ("obs_retired_chat", "demo", "u_legacy_wearable", "assistant", "conversation", "chat.im",
+             "retired-th", "chat", "{}", '[{"item_id":"itm_ret","item_version":1,"locator":{}}]', '["2026-12-01"]'),
+        )
+        rt.dispatcher.run_inline(Task(
+            TaskName.SEGMENT,
+            {"account_domain": "demo", "user_id": "u_legacy_wearable", "observation_id": "obs_retired_chat"},
+            "retired-seg-clean", lane=Lane.BULK,
+        ))
+        assert repos.observations.get("demo", "u_legacy_wearable", "obs_retired_chat").pending == []
+    finally:
+        queue.close()
+        db.close()

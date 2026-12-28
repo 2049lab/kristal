@@ -210,16 +210,20 @@ class WorkbenchAppService:
         latest_rev = rt.segments.latest_revision(d, u) if hasattr(rt.segments, "latest_revision") else 0
         consumers: list[WorkbenchConsumerCursor] = []
         if hasattr(rt, "cursors") and rt.cursors is not None:
-            names: list[str] = []
+            downstream: list[str] = []
+            for m in self.models:
+                downstream.append(m.memory_type)
+                for fn in getattr(m, "followups", {}) or {}:
+                    if fn not in downstream:
+                        downstream.append(fn)
             if any(m.uses_lens for m in self.models):
                 from kristal.domain.memory.lens import ASSESS_CONSUMER
-                names.append(ASSESS_CONSUMER)
-            for m in self.models:
-                names.append(m.memory_type)
-                for fn in getattr(m, "followups", {}) or {}:
-                    if fn not in names:
-                        names.append(fn)
-            consumers = [WorkbenchConsumerCursor(consumer=c, cursor=rt.cursors.get(d, u, c)) for c in names]
+                from ..memory.assess import align_legacy_assess_cursor
+                assess_cur = align_legacy_assess_cursor(
+                    rt, d, u, fallback_consumers=downstream, persist=False,
+                )
+                consumers.append(WorkbenchConsumerCursor(consumer=ASSESS_CONSUMER, cursor=assess_cur))
+            consumers.extend(WorkbenchConsumerCursor(consumer=c, cursor=rt.cursors.get(d, u, c)) for c in downstream)
         return WorkbenchPipelineStatus(latest_revision=latest_rev, consumers=consumers)
 
     # ---- 记忆列表（支持全部记忆类型） ----

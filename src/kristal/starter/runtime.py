@@ -591,4 +591,6 @@ def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any
     logger.info("运行时已组装 {} llm={}", plan.describe(), s.llm_provider)
     models = rt.models if rt else default_registries(None, memory_types=memory_type_overrides(s),
                                                      extra_models=_external(plan, s, ctx, generator))[1]
+    if ctx.derived_view is not None:
+        ctx.derived_view.models = models
     return Runtime(assemble(ctx, models), rt, queue, plan, db, lease)

@@ -201,11 +201,15 @@ class LifeTimelineAppService:
 
 
 def _waiting_events(rt, domain: str, user: str, day: date, model) -> bool:
-    """这一天还有有效段没归过事件（经认知透镜过滤，跳过 none 段与未过评估水线的段）。"""
+    """这一天还有有效段没归过事件（经认知透镜只读过滤，跳过 none 段与未过评估水线的段，绝不在查询接口内触发写库或调模型）。"""
     if model is None:
         return False
     from ...reader import RepoMemoryReader
-    reader = rt.reader_for(model) if hasattr(rt, "reader_for") else RepoMemoryReader(rt).scoped(model)
+    reader = (
+        rt.reader_for(model, read_only=True)
+        if hasattr(rt, "reader_for")
+        else RepoMemoryReader(rt).scoped(model, read_only=True)
+    )
     return not model.events_assigned(UserKey(domain, user), day, reader)
 
 

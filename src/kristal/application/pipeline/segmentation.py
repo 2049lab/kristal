@@ -53,8 +53,22 @@ class SegmentObservation(TaskHandler):
         if obs is None:
             step("0 读素材线", f"素材线 {oid} 已不存在，跳过")
             return
-        profile = rt.profiles.get(obs.profile)
+        profile = rt.profiles.find(obs.profile)
         now = rt.clock.now()
+        if profile is None:
+            unsettled = ctx.items.unsettled(d, u, oid)
+            tombstones = [i for i in unsettled if i.deleted and i.received_version < i.version]
+            superseded = {s.segment_id: s for s in rt.segments.using_items(d, u, [i.item_id for i in tombstones])} if tombstones else {}
+            progress = [ItemProgress(i.item_id, i.version, StageStatus.SKIPPED, oid) for i in unsettled if not i.deleted]
+            obs.pending, obs.tail_days = [], []
+            changes = rt.segments.commit(CommitBatch(obs, [], list(superseded.values()), progress, tombstones))
+            if superseded:
+                ctx.people.index_segments(d, u, [], superseded)
+            step("0 读素材线", f"素材线 {oid} 的规则包 {obs.profile!r} 已下线：清理墓碑 {len(tombstones)} 条、作废 {len(superseded)} 段、其余 {len(progress)} 条记为 skipped",
+                 _level="WARNING", observation_id=oid, profile=obs.profile, changes=changes)
+            if changes:
+                rt.submit_assess(d, u, task.lane, task.trace)
+            return
 
         # 1. 收新素材：前置文件解包 + 块级多模态充实（删除墓碑不解包、不展开单元，只用来找要作废的段并收尾物理清理）
         # 一并读出还停在 running 的原文：收尾时没在尾部缓冲里的都改成 done（重复的 T1、旧版本留下的状态在这里追平）

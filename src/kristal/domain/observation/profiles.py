@@ -55,6 +55,9 @@ class ProfileRegistry:
         """按 Observation 记下的名字取回；名字是持久化的，改名要做迁移。"""
         return self._profiles[name]
 
+    def find(self, name: str) -> ObservationProfile | None:
+        return self._profiles.get(name)
+
     def names(self) -> list[str]:
         return sorted(self._profiles)
 

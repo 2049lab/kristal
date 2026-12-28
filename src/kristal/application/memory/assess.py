@@ -35,6 +35,48 @@ ASSESS_CONCURRENCY = 8          # 单批多段并行调 JEV 的最大并发线�
 DEGRADE_AFTER_FAILURES = 2      # 前 2 次任务失败交队列重试，第 3 次起安全降级为 index 保活【初值】
 
 
+def align_legacy_assess_cursor(
+    rt: Any,
+    domain: str,
+    user: str,
+    *,
+    fallback_consumers: Sequence[str] = (),
+    persist: bool = True,
+) -> int:
+    """向前兼容存量老用户：当 `memory.assess` 游标尚未建立（为 0），但下游记忆切面已存在消费进度（> 0）时，
+    将 `memory.assess` 水线一次性对齐至既有下游最大已消费水位，避免升级瞬间全库历史段重跑 JEV 或水线阻断历史重生成。"""
+    cap = rt.cursors.get(domain, user, ASSESS_CONSUMER)
+    if cap > 0:
+        return cap
+    models = getattr(rt, "models", None)
+    if models is not None:
+        names = list(dict.fromkeys([
+            *(m.memory_type for m in models if m.uses_lens),
+            *(fn for m in models if m.uses_lens for fn in m.followups),
+            *fallback_consumers,
+        ]))
+    else:
+        names = list(dict.fromkeys(fallback_consumers))
+    if not names:
+        return 0
+    legacy_rev = max((rt.cursors.get(domain, user, c) for c in names), default=0)
+    if legacy_rev <= 0:
+        return 0
+    latest = rt.segments.latest_revision(domain, user)
+    target = min(legacy_rev, latest) if latest > 0 else legacy_rev
+    if target <= 0:
+        return 0
+    if not persist:
+        return target
+    if rt.cursors.advance(domain, user, ASSESS_CONSUMER, 0, target):
+        step(
+            "游标对齐",
+            f"存量用户升级对齐：memory.assess 游标 0 → {target}（承接既有下游消费水位）",
+            cursor_to=target,
+        )
+    return rt.cursors.get(domain, user, ASSESS_CONSUMER)
+
+
 def assess_segments_for_models(
     rt: Any,
     d: str,
@@ -129,7 +171,7 @@ class AssessSegments(TaskHandler):
     def run(self, task: Task, *, force_degrade: bool = False) -> None:
         a, rt = task.args, self.rt
         d, u = a["account_domain"], a["user_id"]
-        cursor = rt.cursors.get(d, u, ASSESS_CONSUMER)
+        cursor = align_legacy_assess_cursor(rt, d, u)
         changes = rt.segments.log_after(d, u, cursor, ASSESS_BATCH)
         if not changes:
             step("1 读变化", f"认知评估游标 {cursor} 之后没有新的段变化，结束", cursor=cursor)

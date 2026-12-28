@@ -30,6 +30,7 @@ from kristal.infrastructure.telemetry.logs import step
 from ..pipeline.media_prep import parallel_map
 from ..pipeline.tasks import LockBusy, TaskHandler, TaskName
 from ..support import AppContext, audit, now_iso, require_scope, require_user
+from .assess import align_legacy_assess_cursor
 
 ACTIVE_STALE_SECONDS = 1800  # 运行中刷新单超过 30 分钟视为过期，允许重新发起【初值】
 SYNC_LOCK_WAIT_SECONDS = 660.0  # 真实强模型单单元生成（style + write + revise 含重试）可达 1~3 分钟，锁等待需覆盖单次模型超时窗口
@@ -85,7 +86,7 @@ class MemoryFlushAppService:
             model = rt.models.get(mt)
             if model is None:
                 continue
-            if model.uses_lens and rt.cursors.get(domain, user, ASSESS_CONSUMER) < latest_rev:
+            if model.uses_lens and align_legacy_assess_cursor(rt, domain, user) < latest_rev:
                 return True, latest_rev
             if rt.cursors.get(domain, user, mt) < latest_rev:
                 return True, latest_rev
