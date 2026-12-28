@@ -132,15 +132,19 @@ class RepoMemoryReader:
 
     def _ensure_attentions(self, key: UserKey, model: MemoryModel,
                            segment_ids: Sequence[str]) -> dict[str, SegmentAttention]:
-        """批量读取该切面对这些已评估段的关注档位；若为后续新开启的记忆切面补消费历史已评估段，按需补齐该切面行。"""
+        """批量读取该切面对这些已评估段的关注档位；若存在新启用切面或切面配置更新（spec_hash 变更），按需重评并更新表。"""
         d, u = key.account_domain, key.user_id
         ids = list(dict.fromkeys(segment_ids))
         if not ids or not model.uses_lens or self.rt.attentions is None:
             return {}
         found = self.rt.attentions.get_for_type(d, u, model.memory_type, ids)
-        missing = [sid for sid in ids if sid not in found]
-        if missing:
-            live = [s for s in self.rt.segments.get_many(d, u, missing, light=True)
+        target_hash = model.facet.spec_hash if model.facet is not None else ""
+        stale = [
+            sid for sid in ids
+            if sid not in found or (target_hash and found[sid].spec_hash != target_hash)
+        ]
+        if stale:
+            live = [s for s in self.rt.segments.get_many(d, u, stale, light=True)
                     if not s.superseded and model.consumes(s.kind, s.subtype, s.owner_app_id)]
             if live:
                 assess_segments_for_models(self.rt, d, u, live, [model], allow_degrade=True)
@@ -220,23 +224,81 @@ class RepoMemoryReader:
                 out.append(ProjectedSegment(s, AttentionLevel.FULL, aspects, directive))
         return out
 
-    def projected_on_day(self, key: UserKey, model: MemoryModel, day: date) -> list[ProjectedSegment]:
-        raw = self.segments_on_day(key, day)
-        return self.project_segments(key, model, raw)
-
-    def group_observations(self, key: UserKey,
-                           projected: Sequence[ProjectedSegment]) -> list[ObservationGroup]:
-        """按 observation_id 分组排序，并为存在跳段前序的组头查询同素材线轻量前情。"""
+    def projected_by_ids(self, key: UserKey, model: MemoryModel, segment_ids: Sequence[str], *,
+                         need_text: bool = True) -> list[ProjectedSegment]:
+        """两阶段按需加载：先用 light=True 读索引过透镜（none 与 index 全程不碰 MEDIUMTEXT 大字段），仅对 full 段补读原文。"""
         d, u = key.account_domain, key.user_id
+        ids = list(dict.fromkeys(segment_ids))
+        if not ids:
+            return []
+        light_segs = self.rt.segments.get_many(d, u, ids, light=True)
+        proj = self.project_segments(key, model, light_segs)
+        if not need_text or not proj:
+            return proj
+        full_ids = [ps.segment_id for ps in proj if ps.level is AttentionLevel.FULL]
+        if not full_ids:
+            return proj
+        heavy_map = {s.segment_id: s for s in self.rt.segments.get_many(d, u, full_ids, light=False)}
+        return [
+            ProjectedSegment(heavy_map[ps.segment_id], ps.level, ps.aspects, ps.directive)
+            if ps.level is AttentionLevel.FULL and ps.segment_id in heavy_map else ps
+            for ps in proj
+        ]
+
+    def projected_on_day(self, key: UserKey, model: MemoryModel, day: date, *,
+                         need_text: bool = True) -> list[ProjectedSegment]:
+        """两阶段按天加载：先用 light=True 扫当天段索引过透镜，仅对最终需要原文的 full 段按主键批量取回正文。"""
+        d, u = key.account_domain, key.user_id
+        light_segs = self.rt.segments.on_day(d, u, day, light=True)
+        proj = self.project_segments(key, model, light_segs)
+        if not need_text or not proj:
+            return proj
+        full_ids = [ps.segment_id for ps in proj if ps.level is AttentionLevel.FULL]
+        if not full_ids:
+            return proj
+        heavy_map = {s.segment_id: s for s in self.rt.segments.get_many(d, u, full_ids, light=False)}
+        return [
+            ProjectedSegment(heavy_map[ps.segment_id], ps.level, ps.aspects, ps.directive)
+            if ps.level is AttentionLevel.FULL and ps.segment_id in heavy_map else ps
+            for ps in proj
+        ]
+
+    def group_observations(self, key: UserKey, projected: Sequence[ProjectedSegment], *,
+                           model: MemoryModel | None = None) -> list[ObservationGroup]:
+        """按 observation_id 分组排序；预先收集所有存在跳段缺口的 observation_id 合并为最多 1 次轻量 SQL 查询（消除 N+1），
+        且前情段同样遵守 memory.assess 水线隔离。"""
+        if not projected:
+            return []
+        d, u = key.account_domain, key.user_id
+        cap = self._assess_watermark(key, model) if model is not None else None
+
+        by_obs: dict[str, list[ProjectedSegment]] = {}
+        for ps in projected:
+            by_obs.setdefault(ps.observation_id, []).append(ps)
+
+        gap_oids: list[str] = []
+        for oid, xs in by_obs.items():
+            ordered = sorted(xs, key=lambda x: (x.segment.start_at, x.segment.seq, x.segment_id))
+            if ordered[0].segment.seq > 0 or any(
+                ordered[i].segment.seq > ordered[i - 1].segment.seq + 1 for i in range(1, len(ordered))
+            ):
+                gap_oids.append(oid)
+
+        prefetched: dict[str, list[Segment]] = {}
+        if gap_oids:
+            for s in self.rt.segments.query_user(d, u, observation_ids=gap_oids, light=True):
+                if not s.superseded and (cap is None or s.revision == 0 or s.revision <= cap):
+                    prefetched.setdefault(s.observation_id, []).append(s)
+            for lst in prefetched.values():
+                lst.sort(key=lambda s: (s.start_at, s.seq, s.segment_id))
 
         def _load_earlier(oid: str, before_start: datetime, before_seq: int) -> Sequence[Segment]:
-            rows = self.rt.segments.query_user(d, u, observation_ids=[oid], light=True)
-            return sorted(
-                (s for s in rows if not s.superseded and (s.start_at, s.seq) < (before_start, before_seq)),
-                key=lambda s: (s.start_at, s.seq, s.segment_id),
-            )
+            return [
+                s for s in prefetched.get(oid, ())
+                if (s.start_at, s.seq) < (before_start, before_seq)
+            ]
 
-        return group_by_observation(projected, earlier_loader=_load_earlier)
+        return group_by_observation(projected, earlier_loader=_load_earlier if gap_oids else None)
 
 
 class ScopedMemoryReader:
@@ -265,12 +327,13 @@ class ScopedMemoryReader:
                          segments: Sequence[Segment]) -> list[ProjectedSegment]:
         return self._base.project_segments(key, model, segments)
 
-    def projected_on_day(self, key: UserKey, model: MemoryModel, day: date) -> list[ProjectedSegment]:
-        return self._base.projected_on_day(key, model, day)
+    def projected_on_day(self, key: UserKey, model: MemoryModel, day: date, *,
+                         need_text: bool = True) -> list[ProjectedSegment]:
+        return self._base.projected_on_day(key, model, day, need_text=need_text)
 
-    def group_observations(self, key: UserKey,
-                           projected: Sequence[ProjectedSegment]) -> list[ObservationGroup]:
-        return self._base.group_observations(key, projected)
+    def group_observations(self, key: UserKey, projected: Sequence[ProjectedSegment], *,
+                           model: MemoryModel | None = None) -> list[ObservationGroup]:
+        return self._base.group_observations(key, projected, model=model or self._model)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._base, name)

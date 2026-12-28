@@ -276,14 +276,14 @@ class MySQLSegmentRepo:
             rows = [x for x in rows if str(getattr(x, attr)) in wanted]
         return rows
 
-    def on_day(self, domain: str, user: str, day: date) -> list[Segment]:
+    def on_day(self, domain: str, user: str, day: date, light: bool = False) -> list[Segment]:
         segs = [self._seg(r) for r in self.db.fetch_all(self._select(
-            "s.account_domain=%s AND s.user_id=%s AND s.local_day=%s AND s.superseded=0"), (domain, user, day))]
+            "s.account_domain=%s AND s.user_id=%s AND s.local_day=%s AND s.superseded=0", light=light), (domain, user, day))]
         # 加 local_day 列之前写的行（回填前为空）：按开始时间在“这一天可能的全部时刻”里找，再按各自的时区精确筛
         lo, hi = timeutil.any_zone_window(day)
         segs += [s for s in (self._seg(r) for r in self.db.fetch_all(self._select(
             "s.account_domain=%s AND s.user_id=%s AND s.start_ms >= %s AND s.start_ms < %s AND s.local_day IS NULL "
-            "AND s.superseded=0"), (domain, user, ms(lo), ms(hi)))) if s.local_day == day]
+            "AND s.superseded=0", light=light), (domain, user, ms(lo), ms(hi)))) if s.local_day == day]
         return sorted(segs, key=lambda s: (s.start_at, s.seq, s.segment_id))
 
     def before(self, domain: str, user: str, before: datetime, limit: int) -> list[Segment]:
@@ -312,7 +312,6 @@ class MySQLSegmentRepo:
     def count_using_item(self, domain: str, user: str, item_id: str) -> int:
         return len(self.using_items(domain, user, [item_id]))
 
-    @deadlock_retry
     @deadlock_retry
     def relabel(self, domain: str, user: str, labels: dict[str, tuple[str, Label]]) -> list[SegmentChange]:
         """改段的配料表，并在 revision 日志里记一对 remove（旧配料表）+ add（新配料表）：按配料表划分单元的消费者
@@ -456,15 +455,25 @@ class MySQLSegmentAttentionRepo:
     def put_many(self, rows: Sequence[SegmentAttention]) -> None:
         if not rows:
             return
+        # 按主键去重取最后一条，再按 100 行一批合并为单条多值 INSERT，避免大批量回填时数百次数据库往返
+        deduped = {(r.account_domain, r.user_id, r.memory_type, r.segment_id): r for r in rows}
+        batch_rows = list(deduped.values())
+        row_ph = "(%s,%s,%s,%s,%s,%s,%s,%s,%s)"
         with self.db.transaction() as tx:
-            for r in rows:
+            for part in chunks(batch_rows, 100):
+                values_sql = ",".join([row_ph] * len(part))
+                params: list[Any] = []
+                for r in part:
+                    params.extend((
+                        r.account_domain, r.user_id, r.memory_type, r.segment_id,
+                        str(r.level), dumps(list(r.aspects)), r.spec_hash[:40], int(r.degraded), int(r.created_ms),
+                    ))
                 tx.execute(
                     f"INSERT INTO {self.t} (account_domain, user_id, memory_type, segment_id, level, aspects, "
-                    f"spec_hash, degraded, created_ms) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                    f"spec_hash, degraded, created_ms) VALUES {values_sql} "
                     f"ON DUPLICATE KEY UPDATE level=VALUES(level), aspects=VALUES(aspects), "
                     f"spec_hash=VALUES(spec_hash), degraded=VALUES(degraded), created_ms=VALUES(created_ms)",
-                    (r.account_domain, r.user_id, r.memory_type, r.segment_id, str(r.level), dumps(list(r.aspects)),
-                     r.spec_hash[:40], int(r.degraded), int(r.created_ms)),
+                    tuple(params),
                 )
 
     def get_for_type(self, domain: str, user: str, memory_type: str,

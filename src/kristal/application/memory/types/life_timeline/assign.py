@@ -76,16 +76,19 @@ class AssignEvents(TaskHandler):
         new_rev = proj.cursor_to if hit_all else taken[-1].revision
         removed = list(dict.fromkeys(c.segment_id for c in taken if c.op == SegmentChange.REMOVE))
         add_ids = list(dict.fromkeys(c.segment_id for c in taken if c.op == SegmentChange.ADD))
-        raw_segs = [s for s in rt.segments.get_many(d, u, add_ids) if not s.superseded] if add_ids else []
-        done = repo.processed(d, u, [s.segment_id for s in raw_segs])
-        fresh_segs = [s for s in raw_segs if s.segment_id not in done]
-        projected = rt.reader.project_segments(key, model, fresh_segs) if fresh_segs else []
-        groups = rt.reader.group_observations(key, projected) if projected else []
-        ordered_ps = [ps for g in groups for ps in g.segments]
-        segs = [ps.segment for ps in ordered_ps]
+        done = repo.processed(d, u, add_ids) if add_ids else set()
+        todo_ids = [sid for sid in add_ids if sid not in done]
+        projected = rt.reader.projected_by_ids(key, model, todo_ids, need_text=False) if todo_ids else []
+        # 仅当存量历史旧段无 points 需要回退读 FALLBACK_TEXT 原文时，按需补拉那几段的全文
+        legacy_ids = [ps.segment_id for ps in projected if not ps.segment.points]
+        if legacy_ids:
+            full_map = {s.segment_id: s for s in rt.segments.get_many(d, u, legacy_ids, light=False)}
+            segs = [full_map.get(ps.segment_id, ps.segment) for ps in projected]
+        else:
+            segs = [ps.segment for ps in projected]
         now_ms = ms(rt.clock.now())
         affected = {x.event_id for x in repo.entries_of_segments(d, u, removed)} if removed else set()
-        step("1 读变化", f"游标 {cursor} → {new_rev}：有效变化 {len(taken)} 条，新段 {len(segs)} 段（分属 {len(groups)} 条素材线）要归"
+        step("1 读变化", f"游标 {cursor} → {new_rev}：有效变化 {len(taken)} 条，新段 {len(segs)} 段要归"
              f"（{len(done)} 段已归过、跳过），作废 {len(removed)} 段（碰到 {len(affected)} 个事件）" + ("；还有更多，做完立即再来" if more else ""),
              cursor=cursor, changes=taken, segments=segs, already_processed=sorted(done), removed=removed,
              affected_events=sorted(affected))
@@ -168,9 +171,11 @@ class AssignEvents(TaskHandler):
         thread_contexts: dict[str, str] = {}
         if model is not None:
             proj = rt.reader.project_segments(key, model, segs)
-            groups = rt.reader.group_observations(key, proj)
+            # 保留调用方已补齐的存量无 points 段原文，防止 project_segments 在 index 档位下清空 fallback text
+            orig_by_id = {s.segment_id: s for s in segs if not s.points and s.text}
+            groups = rt.reader.group_observations(key, proj, model=model)
             ordered_ps = [ps for g in groups for ps in g.segments]
-            segs = [ps.segment for ps in ordered_ps]
+            segs = [orig_by_id.get(ps.segment_id, ps.segment) for ps in ordered_ps]
             directives = {ps.segment_id: ps.directive for ps in ordered_ps if ps.directive}
             thread_contexts = {g.segments[0].segment_id: g.thread_context for g in groups if g.thread_context}
         cands = [e for e in repo.candidates(d, u, candidate_window(segs), MAX_CANDIDATES * 2)

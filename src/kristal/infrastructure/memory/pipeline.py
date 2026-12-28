@@ -176,10 +176,15 @@ class MemorySegmentRepo:
                 out.append(copy.deepcopy(s))
             return out
 
-    def on_day(self, domain: str, user: str, day: date) -> list[Segment]:
+    def on_day(self, domain: str, user: str, day: date, light: bool = False) -> list[Segment]:
         with self.lock:
-            return sorted((copy.deepcopy(s) for s in self._mine(domain, user) if not s.superseded and s.local_day == day),
-                          key=lambda s: (s.start_at, s.seq, s.segment_id))
+            rows = sorted(
+                (copy.deepcopy(s) for s in self._mine(domain, user) if not s.superseded and s.local_day == day),
+                key=lambda s: (s.start_at, s.seq, s.segment_id),
+            )
+            if light:
+                return [replace(s, entries=[], text="", unit_refs=[]) for s in rows]
+            return rows
 
     def before(self, domain: str, user: str, before: datetime, limit: int) -> list[Segment]:
         with self.lock:

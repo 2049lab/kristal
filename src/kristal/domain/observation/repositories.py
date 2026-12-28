@@ -74,8 +74,8 @@ class SegmentRepo(Protocol):
                    light: bool = True) -> list[Segment]:
         """按用户与可下推的配料表、类型、写入方、素材线、候选段 ID 及时间交集查询未作废的段。"""
 
-    def on_day(self, account_domain: str, user_id: str, day: date) -> list[Segment]:
-        """挂在用户这一天（Segment.local_day）、还没作废的段，按开始时间排（叙事按天收集素材）。"""
+    def on_day(self, account_domain: str, user_id: str, day: date, light: bool = False) -> list[Segment]:
+        """挂在用户这一天（Segment.local_day）、还没作废的段，按开始时间排（light=True 时跳过大文本列）。"""
 
     def before(self, account_domain: str, user_id: str, before: datetime, limit: int) -> list[Segment]:
         """开始时间早于 before 的最近几段（按时间从早到晚返回）。"""

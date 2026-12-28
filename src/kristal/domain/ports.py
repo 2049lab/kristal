@@ -168,6 +168,9 @@ class DecisionModel(ABC):
             questions: Mapping[str, QuestionSpec | Mapping[str, Any]], *,
             system: str = "", trace: str = "-") -> dict[str, Any]: ...
 
+    def close(self) -> None:
+        """释放底层连接池资源；默认无操作。"""
+
 
 @dataclass(frozen=True)
 class MediaDescribeInput:

@@ -112,7 +112,12 @@ class OpenAIJevModel(DecisionModel):
     def __init__(self, ep: Endpoint, model: str, client: httpx.Client | None = None):
         self.ep = ep
         self.model = model
+        self._owns_client = client is None
         self.client = OpenAICompatClient(ep, client=client)
+
+    def close(self) -> None:
+        if self._owns_client:
+            self.client._client.close()
 
     def request_body(self, content: str | list[dict[str, Any]],
                      questions: Mapping[str, QuestionSpec | Mapping[str, Any]], *,
@@ -145,8 +150,13 @@ class TypeSafeJevModel(DecisionModel):
     def __init__(self, ep: Endpoint, model: str, client: httpx.Client | None = None):
         self.ep = ep
         self.model = model
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=httpx.Timeout(ep.timeout_seconds, connect=10), trust_env=False)
         self._slots = threading.BoundedSemaphore(max(1, ep.concurrency))
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
 
     @property
     def url(self) -> str:

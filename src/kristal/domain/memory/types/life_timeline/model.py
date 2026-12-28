@@ -642,7 +642,8 @@ class LifeTimelineModel(MemoryModel):
         out = []
         if (n := reader.open_threads(key, day, self.consumes)):
             out.append(f"还开着的素材线 {n} 条")
-        proj = read_projected_on_day(reader, key, self, day)
+        fn = getattr(reader, "projected_on_day", None)
+        proj = fn(key, self, day, need_text=False) if fn is not None else read_projected_on_day(reader, key, self, day)
         if proj:
             top = max(p.segment.revision for p in proj)
             for consumer, cur in self.lagging_consumers(key, top, reader):
@@ -651,7 +652,8 @@ class LifeTimelineModel(MemoryModel):
 
     def events_assigned(self, key: UserKey, day: date, reader: MemoryReader) -> bool:
         """这一天经认知透镜留下的有效段是否已被所有已启用的上游消费者（归事件、社交图谱提取）处理完。"""
-        proj = read_projected_on_day(reader, key, self, day)
+        fn = getattr(reader, "projected_on_day", None)
+        proj = fn(key, self, day, need_text=False) if fn is not None else read_projected_on_day(reader, key, self, day)
         if not proj:
             return True
         return not self.lagging_consumers(key, max(p.segment.revision for p in proj), reader)

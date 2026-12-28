@@ -96,9 +96,8 @@ class ExtractSocialGraph(TaskHandler):
         fresh_changes = [c for c in taken if c.revision > state.extracted_rev]
         removed = list(dict.fromkeys(c.segment_id for c in fresh_changes if c.op == SegmentChange.REMOVE))
         add_ids = list(dict.fromkeys(c.segment_id for c in fresh_changes if c.op == SegmentChange.ADD))
-        raw_segs = [s for s in rt.segments.get_many(d, u, add_ids) if not s.superseded] if add_ids else []
-        projected = rt.reader.project_segments(key, model, raw_segs) if raw_segs else []
-        groups = rt.reader.group_observations(key, projected) if projected else []
+        projected = rt.reader.projected_by_ids(key, model, add_ids, need_text=True) if add_ids else []
+        groups = rt.reader.group_observations(key, projected, model=model) if projected else []
         ordered_ps = [ps for g in groups for ps in g.segments]
         segs = [ps.segment for ps in ordered_ps]
         directives = {ps.segment_id: ps.directive for ps in ordered_ps if ps.directive}

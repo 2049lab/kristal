@@ -779,3 +779,124 @@ def test_unassessed_segments_are_strictly_invisible_until_assess_watermark_advan
     assert rt.cursors.get("demo", "u_lens", ASSESS_CONSUMER) == 2
     day_segs_after = scoped.segments_on_day(key, _date(2026, 12, 20))
     assert len(day_segs_after) == 2 and any("UNASSESSED_SECRET" in s.text for s in day_segs_after)
+
+
+# ==============================================================================
+# 7. Code Review 专项回归：spec_hash 变更自动重评、250+ 行批量 Upsert、零 N+1 查询与两阶段轻读性能护栏
+# ==============================================================================
+
+def test_spec_hash_reassessment_batch_upsert_no_n_plus_one_and_light_first_io(tmp_path):
+    import time as _time
+    from datetime import date as _date
+    from kristal.domain.memory.lens import SegmentAttention
+
+    db = SQLite(path=tmp_path / "perf_review.sqlite3")
+    ensure_schema(db)
+    try:
+        clock = ManualClock(BASE_TIME)
+        queue = LocalTaskQueue(clock)
+        svc = build_services(
+            mock_data_dir=None, public_base_url="http://test", pipeline=True,
+            clock=clock, queue=queue, generator=MockGenerator(), db=db,
+            debounce_seconds=5, assign_delay=2, social_delay=2,
+        )
+        from kristal.infrastructure.mock.seed import load_seed
+        from pathlib import Path
+        load_seed(svc.ctx, Path(__file__).parent / "fixtures" / "mock_data")
+        rt = svc.ctx.pipeline
+
+        # A. 验证 MySQLSegmentAttentionRepo.put_many > 250 行多值分批 Upsert 幂等与覆盖准确性
+        bulk_rows = [
+            SegmentAttention("demo", "u_bulk", "life_timeline", f"seg_{i:04d}",
+                             AttentionLevel.INDEX if i % 2 == 0 else AttentionLevel.NONE,
+                             ("pursuit",) if i % 2 == 0 else (), "hash_v1", False, 1000 + i)
+            for i in range(260)
+        ]
+        t0 = _time.perf_counter()
+        rt.attentions.put_many(bulk_rows)
+        # 覆盖更新其中 50 条为 FULL + hash_v2
+        rt.attentions.put_many([
+            SegmentAttention("demo", "u_bulk", "life_timeline", f"seg_{i:04d}",
+                             AttentionLevel.FULL, ("scene",), "hash_v2", False, 2000 + i)
+            for i in range(50)
+        ])
+        upsert_ms = (_time.perf_counter() - t0) * 1000
+        assert upsert_ms < 500, f"260+50 行批量 upsert 应远快于 500ms，实际 {upsert_ms:.1f}ms"
+        got_bulk = rt.attentions.get_for_type("demo", "u_bulk", "life_timeline", [f"seg_{i:04d}" for i in range(260)])
+        assert len(got_bulk) == 260
+        assert got_bulk["seg_0010"].level is AttentionLevel.FULL and got_bulk["seg_0010"].spec_hash == "hash_v2"
+        assert got_bulk["seg_0101"].level is AttentionLevel.NONE and got_bulk["seg_0101"].spec_hash == "hash_v1"
+
+        # B. 验证两阶段轻读（none/index 段绝不拉取重字段）+ 多条跳段素材线合并为单次 SQL（零 N+1）+ spec_hash 变更自动重评
+        # 构造 6 条不同 thread，每条 thread 各 2 段（seq=0 判 none，seq=1 判 index，另加 1 条 note 判 full）
+        mode = {"note_level": "index"}
+
+        def rev_jev(state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
+            is_seq0 = "前置铺垫段落" in state
+            is_note = "素材类型：document/note" in state
+            lv = mode["note_level"] if is_note else ("none" if is_seq0 else "index")
+            out: dict[str, Any] = {}
+            for qk, q in questions.items():
+                if q["type"] == "choice":
+                    opts = list(q["criteria"])
+                    out[qk] = {"type": "choice", "choice": lv, "confidence": 1.0,
+                               "probabilities": {k: (1.0 if k == lv else 0.0) for k in opts}}
+                else:
+                    out[qk] = {"type": "noul", "noul": 0.1 if lv == "none" else 0.85}
+            return out
+
+        svc.ctx.decision = MockDecisionModel(decider=rev_jev)
+        batch_items = []
+        for idx in range(5):
+            batch_items.append(_conv_item("transcript.ambient", f"g0-{idx}", [
+                {"id": "m1", "role": "user", "at": _ts(idx * 2), "content": [{"type": "text", "text": f"前置铺垫段落 {idx} " + ("背景" * 500)}]},
+            ], thread=f"th-gap-{idx}", origin="wearable"))
+            batch_items.append(_conv_item("transcript.ambient", f"g1-{idx}", [
+                {"id": "m2", "role": "user", "at": _ts(40 + idx * 2), "content": [{"type": "text", "text": f"后续进展段落 {idx} " + ("正文" * 500)}]},
+            ], thread=f"th-gap-{idx}", origin="wearable"))
+        batch_items.append(_doc_item("note", "only-note", "关键随笔", "我记下的关键随笔正文 FULL_ONLY_TARGET", minutes=90))
+
+        svc.items.write_batch(CALLER, ItemsBatchRequest(items=batch_items))
+        _settle(clock, queue, rounds=5, step_seconds=600)
+
+        lt_model = rt.models.get("life_timeline")
+        key = UserKey("demo", "u_lens")
+
+        # 拦截 segments.get_many(light=False) 与 segments.query_user 调用次数
+        heavy_fetches: list[list[str]] = []
+        query_user_calls: list[list[str]] = []
+        orig_get_many = rt.segments.get_many
+        orig_query_user = rt.segments.query_user
+
+        def spy_get_many(d_arg, u_arg, sids, light=False):
+            if not light:
+                heavy_fetches.append(list(sids))
+            return orig_get_many(d_arg, u_arg, sids, light=light)
+
+        def spy_query_user(d_arg, u_arg, **kw):
+            query_user_calls.append(list(kw.get("observation_ids") or ()))
+            return orig_query_user(d_arg, u_arg, **kw)
+
+        rt.segments.get_many = spy_get_many
+        rt.segments.query_user = spy_query_user
+
+        # 当前所有留存段均为 index（包括 note），projected_on_day 应 0 次触发 heavy get_many(light=False)！
+        proj_day = rt.reader.projected_on_day(key, lt_model, _date(2026, 12, 20))
+        assert len(proj_day) == 6  # 5 条 g1 (index) + 1 条 note (index)
+        assert heavy_fetches == [], f"全为 index 段时不应触发任何重字段查询，实际：{heavy_fetches}"
+
+        # 5 条存在 seq 跳段的素材线分组：必须合并为唯一 1 次 query_user 批量查询（消除 N+1）！
+        groups = rt.reader.group_observations(key, proj_day, model=lt_model)
+        assert len(groups) == 6
+        assert len(query_user_calls) == 1 and len(query_user_calls[0]) == 5
+
+        # C. 修改 lt_model.facet（模拟运维调整切面配置，spec_hash 变化），将 note 改判为 full：
+        #    再次调用 projected_on_day 自动检测 spec_hash 过期重评，且仅对唯独 1 条 full 段拉取一次原文！
+        mode["note_level"] = "full"
+        lt_model.facet = lt_model.facet.with_overrides({"purpose": "调整后的自传用途说明以触发 spec_hash 刷新"})
+        proj_day_v2 = rt.reader.projected_on_day(key, lt_model, _date(2026, 12, 20))
+        assert len(heavy_fetches) == 1 and len(heavy_fetches[0]) == 1, f"应仅对 1 条 full 段补拉原文：{heavy_fetches}"
+        full_segs = [ps.segment for ps in proj_day_v2 if ps.level is AttentionLevel.FULL]
+        assert len(full_segs) == 1 and "FULL_ONLY_TARGET" in full_segs[0].text
+    finally:
+        db.close()

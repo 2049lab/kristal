@@ -95,6 +95,8 @@ class Runtime:
         if stopped and self.pipeline is not None:   # 记忆类型自己打开的连接（外部记忆框架的本地向量库等）
             for model in self.pipeline.models:
                 model.close()
+        if stopped and getattr(self.services.ctx, "decision", None) is not None:
+            self.services.ctx.decision.close()
         if self.lease is not None:
             self.lease.release()
             self.lease = None
