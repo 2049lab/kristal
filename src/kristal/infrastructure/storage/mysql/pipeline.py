@@ -8,6 +8,7 @@ from typing import Any, Sequence
 
 from kristal.domain import timeutil
 from kristal.domain.access.labels import Label, PermissionGroup
+from kristal.domain.memory.lens import AttentionLevel, SegmentAttention
 from kristal.domain.memory.model import MemoryRecord
 from kristal.domain.memory.repositories import SourceItem
 from kristal.domain.models import StageStatus
@@ -423,6 +424,78 @@ class MySQLCursorRepo:
                     raise
         return bool(self.db.execute(f"UPDATE {self.t} SET revision=%s WHERE account_domain=%s AND user_id=%s AND "
                                     f"consumer=%s AND revision=%s", (new, domain, user, consumer, old)))
+
+    def delete_user(self, domain: str, user: str) -> None:
+        self.db.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))
+
+
+class MySQLSegmentAttentionRepo:
+    def __init__(self, db: MySQL):
+        self.db = db
+        self.t = db.table("segment_attention")
+
+    @staticmethod
+    def _row(r: dict[str, Any]) -> SegmentAttention:
+        raw_lv = str(r.get("level") or AttentionLevel.INDEX.value).strip().lower()
+        lv = AttentionLevel(raw_lv) if raw_lv in ("none", "index", "full") else AttentionLevel.INDEX
+        raw_asp = loads(r.get("aspects"), [])
+        aspects = tuple(str(x) for x in raw_asp if isinstance(x, str) and x) if isinstance(raw_asp, list) else ()
+        return SegmentAttention(
+            account_domain=r["account_domain"],
+            user_id=r["user_id"],
+            memory_type=r["memory_type"],
+            segment_id=r["segment_id"],
+            level=lv,
+            aspects=aspects,
+            spec_hash=str(r.get("spec_hash") or ""),
+            degraded=bool(int(r.get("degraded") or 0)),
+            created_ms=int(r.get("created_ms") or 0),
+        )
+
+    @deadlock_retry
+    def put_many(self, rows: Sequence[SegmentAttention]) -> None:
+        if not rows:
+            return
+        with self.db.transaction() as tx:
+            for r in rows:
+                tx.execute(
+                    f"INSERT INTO {self.t} (account_domain, user_id, memory_type, segment_id, level, aspects, "
+                    f"spec_hash, degraded, created_ms) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                    f"ON DUPLICATE KEY UPDATE level=VALUES(level), aspects=VALUES(aspects), "
+                    f"spec_hash=VALUES(spec_hash), degraded=VALUES(degraded), created_ms=VALUES(created_ms)",
+                    (r.account_domain, r.user_id, r.memory_type, r.segment_id, str(r.level), dumps(list(r.aspects)),
+                     r.spec_hash[:40], int(r.degraded), int(r.created_ms)),
+                )
+
+    def get_for_type(self, domain: str, user: str, memory_type: str,
+                     segment_ids: Sequence[str]) -> dict[str, SegmentAttention]:
+        out: dict[str, SegmentAttention] = {}
+        for part in chunks(list(dict.fromkeys(segment_ids))):
+            rows = self.db.fetch_all(
+                f"SELECT account_domain, user_id, memory_type, segment_id, level, aspects, spec_hash, degraded, "
+                f"created_ms FROM {self.t} WHERE account_domain=%s AND user_id=%s AND memory_type=%s "
+                f"AND segment_id IN ({placeholders(len(part))})",
+                (domain, user, memory_type, *part),
+            )
+            for r in rows:
+                att = self._row(r)
+                out[att.segment_id] = att
+        return out
+
+    def get_for_segments(self, domain: str, user: str,
+                         segment_ids: Sequence[str]) -> dict[tuple[str, str], SegmentAttention]:
+        out: dict[tuple[str, str], SegmentAttention] = {}
+        for part in chunks(list(dict.fromkeys(segment_ids))):
+            rows = self.db.fetch_all(
+                f"SELECT account_domain, user_id, memory_type, segment_id, level, aspects, spec_hash, degraded, "
+                f"created_ms FROM {self.t} WHERE account_domain=%s AND user_id=%s "
+                f"AND segment_id IN ({placeholders(len(part))})",
+                (domain, user, *part),
+            )
+            for r in rows:
+                att = self._row(r)
+                out[(att.memory_type, att.segment_id)] = att
+        return out
 
     def delete_user(self, domain: str, user: str) -> None:
         self.db.execute(f"DELETE FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))

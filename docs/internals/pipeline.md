@@ -58,8 +58,9 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 |---|---|---|---|---|
 | ⓪ 写入 | web，同步 | 一批原文 | 验签 → 校验 → 原文存库（`segmenting = pending`）→ 每条原文贴一张 T1 → 返回。不挂素材线、不做任何慢操作 | — |
 | T1 | worker | 一条原文的一个版本 | 查版本（过期就作废）→ 选清洗规则包（没有匹配或音频没转写 → `skipped`）→ 判定密级 → 挂到素材线（upsert）→ `running` → 贴 T2（按素材线去重）。**只改原文的状态字段，不改内容、不复制**。以后 ASR、图片描述这类单文件的重活也放这里，结果按“原文 + 版本”另存 | 按原文并行 |
-| T2 | worker（heavy） | 一条素材线 | 收新素材 + 尾部缓冲 → 铺时间轴 → 切段 → 逐段清洗、认人（规则包配了才做，现在都不配，§6.4）、理解、提交（每段一个 revision）→ 贴 T3；尾部非空时贴延迟 T2（§6.3） | 同一素材线串行 |
-| T3 | worker | 用户 × 记忆类型 | 读 revision > 游标 的段 → 去掉这种记忆不读的素材（`sources`）→ 记忆模型判断影响了哪些工作单元（人生叙事：哪几天）→ 标脏 → 推进游标 → 贴延迟 T4（防抖） | 同一用户 × 类型串行 |
+| T2 | worker（heavy） | 一条素材线 | 收新素材 + 尾部缓冲 → 铺时间轴 → 切段 → 逐段清洗、认人（规则包配了才做，现在都不配，§6.4）、理解、提交（每段一个 revision）→ 贴 `memory.assess`；尾部非空时贴延迟 T2（§6.3） | 同一素材线串行 |
+| T2.5 `memory.assess` | worker | 用户 | 读 `consumer_cursors.consumer = memory.assess` 之后的变化：作废事件直接过；新增段轻读索引（不读 `text`）对所有启用切面调 1 次 JEV 并行判别关注档位（`none` / `index` / `full`）与命中焦点 → 批量写入 `kristal_segment_attention`（连续重试仍失败则降级记 `index, degraded=1`）→ 推进 `memory.assess` 游标 → 贴各记忆类型的 T3 | 同一用户串行（锁 `assess:{域}:{用户}`） |
+| T3 | worker | 用户 × 记忆类型 | 经公共切面读 `游标 < revision <= assess_cursor` 的变化：作废事件保留，新增段过滤 `sources` 与 `attention == none` → 记忆模型判断影响了哪些工作单元 → 标脏 → 推进游标 → 贴延迟 T4（防抖） | 同一用户 × 类型串行 |
 | T4 | worker | 用户 × 记忆类型 × 工作单元 | 用这个单元的**全部**输入从头重写（不是追加），条件写入 → 发 `memory.*` → 标脏上一级（日 → 月 → 年，只往上，不往后） | 同一单元串行 |
 | 归事件 `life_timeline.assign` | worker（heavy） | 用户 | 人生叙事声明的后续任务（`MemoryModel.followups`）：T3 消费完投递，延迟 30 分钟 `【初值】`、按用户去重。读自己的游标（`consumer_cursors.consumer = life_timeline.assign`）之后的变化，一次最多 8 段新段：作废段的记录、候补、它发现的关系删掉；已归过的段跳过（重跑幂等）；新段的话题清单 + 候选事件（最近 60 天活跃的 + 向量最像的 10 个）调一次模型 → 一个事务写记录、新事件、状态、关系、候补 → 推进游标 → 标脏 `event:<id>`；读满了立即再投；跑完检查要不要整理。巡检只补发“落后的段闭合超过 30 分钟延迟 + 10 分钟宽限还没被归”的（等待期间游标落后是正常的，不提前跑） | 同一用户串行（锁 `lt-assign:{域}:{用户}`） |
 | 整理 `life_timeline.tidy` | worker（heavy） | 用户 | 不是定时任务：归事件跑完顺带检查，满 7 天且期间有新东西，或新建 10 个事件 / 攒了 50 条候补就投 `【初值】`。先想后改：不持锁读快照、调一次模型（合并、退回、升格、关系、改类别）+ 规则（沉寂、降级）；持归事件的锁应用，事件 version 变了的跳过；护栏：只能退回重要程度 < 0.5、影响度 < 0.7 的，合并要求同类别 | 同一用户串行 |
@@ -594,7 +595,8 @@ POST /v1/tickets/{id}:read（记忆类票据，read_kind = memory）
 | `kristal_segment_log` | revision 日志：每次提交一行 `add`（新段）或 `remove`（作废），带段的开始时间、时区、素材类型（`kind`、`subtype`）和写入方（`owner_app_id`）：记忆类型按部署级的消费范围和 app 级路由（`MemoryModel.consumes`，[concepts §6.3](../concepts.md#63-记忆层按类型垂直建模)）跳过无关的变化，不必读段；还带段的配料表（`label_id`），按配料表划分单元的外部记忆类型据此定单元。密级变严、段换了配料表时记一对 remove（旧配料表）+ add（新配料表）。消费者按 revision 读，作废也看得到（只看 `segments.revision` 看不到作废） |
 | `kristal_user_revisions` | 每个用户最新的 revision；T2 提交时 `SELECT … FOR UPDATE` 行锁分配，提交顺序 = revision 顺序 |
 | `kristal_segment_sources` | 段 → 原文（血缘）；按原文反查段（覆盖、密级变化、删除前计数） |
-| `kristal_consumer_cursors` | 每个记忆类型一个游标，条件更新只前进 |
+| `kristal_segment_attention` | 认知透镜结果表：主键 `(account_domain, user_id, memory_type, segment_id)`，存 `level`（`none` / `index` / `full`）、命中的 `aspects`、`spec_hash`、`degraded`，不存原文 |
+| `kristal_consumer_cursors` | `memory.assess` 前哨评估游标 + 每个记忆类型及后续任务的消费游标，条件更新只前进 |
 | `kristal_permission_labels` | 配料表：`label_id` 由（用户, 排好序的权限组键）哈希确定，`INSERT IGNORE` |
 | `kristal_memories` / `kristal_memory_sources` / `kristal_memory_dirty` | 所有记忆类型共用；`level` 是类型自定义的过滤维度（人生叙事是层级）；写入在事务里锁行比较 `built_revision` |
 

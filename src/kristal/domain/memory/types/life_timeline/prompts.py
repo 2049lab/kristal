@@ -246,6 +246,38 @@ EDIT = edit_spec("life_timeline.revise", TASTE)
 # ---------------------------------------------------------------- 渲染
 
 
+def _render_day_segment(s: dict[str, Any]) -> str:
+    head = f"[{s['ref']} · {s['line']}] {s['time']}" if s.get("line") else f"[{s['ref']}] {s['time']} · {s['material']}"
+    if s.get("with"):
+        head += f"（同时：{'、'.join(s['with'])}）"
+    rows = [head, f"标题：{s['title']}"]
+    if s.get("source"):
+        rows.append(f"来源：{s['source']}")
+    if s.get("directive"):
+        rows.append(f"阅读重点：{s['directive']}")
+    rows.append(f"概括：{s['summary']}")
+    if s.get("points"):
+        rows.append("要点：\n" + "\n".join(f"- {pt}" for pt in s["points"]))
+    if s.get("text"):
+        rows.append(f"原文：\n{s['text']}")
+    return "\n".join(rows)
+
+
+def _render_folded_index_run(run: list[dict[str, Any]]) -> str:
+    """同一条素材线内连续多段 index（无原文）：折叠为紧凑脉络块，同时保留各段短标 cN 供关键节点引用。"""
+    t_start = run[0]["time"].split("–")[0]
+    t_end = run[-1]["time"].split("–")[-1]
+    line_tag = f" · {run[0]['line']}" if run[0].get("line") else ""
+    head = f"[{run[0]['ref']}–{run[-1]['ref']}{line_tag} · 连续事项概览] {t_start}–{t_end}"
+    if run[0].get("source"):
+        head += f"｜来源：{run[0]['source']}"
+    items = []
+    for s in run:
+        pts = "；".join(s.get("points") or ()) or s["summary"]
+        items.append(f"- [{s['ref']}] {s['time']} 《{s['title']}》：{pts}")
+    return head + "\n" + "\n".join(items)
+
+
 def _material_day(p: dict[str, Any]) -> str:
     parts = [f"这一天：{p['period']}（用户当地时间）", f"人物表：\n{p['persons']}"]
     if p.get("previous"):
@@ -254,23 +286,48 @@ def _material_day(p: dict[str, Any]) -> str:
         states = "\n".join(f"- {x['person']}：{x['text']}" for x in prev.get("state") or [])
         parts.append(f"前一个有内容的日子（{prev['period']}，只用来承接）：\n事实：\n{lines}"
                      + (f"\n那天结束时人的状态：\n{states}" if states else ""))
-    lines = p.get("lines") or []
-    if lines:
-        parts.append("当天的素材线：\n" + "\n".join(
+    lines_dir = p.get("lines") or []
+    line_meta = {x["ref"]: x for x in lines_dir}
+    if lines_dir:
+        parts.append("当天的素材线目录：\n" + "\n".join(
             f"{x['ref']} {x['name']}（{x['material']}）" + (f" · 来自 {x['source']}" if x.get("source") else "")
-            + f" · {x['span']}，{x['count']} 段\n   是什么：{x['what']}\n   怎么读：{x['how']}" for x in lines))
-    segs = []
-    for s in p["segments"]:
-        head = f"[{s['ref']} · {s['line']}] {s['time']}" if s.get("line") else f"[{s['ref']}] {s['time']} · {s['material']}"
-        if s.get("with"):
-            head += f"（同时：{'、'.join(s['with'])}）"
-        body = f"{head}\n标题：{s['title']}\n概括：{s['summary']}"
-        if s.get("text"):
-            body += f"\n原文：\n{s['text']}"
-        segs.append(body)
+            + f" · {x['span']}，{x['count']} 段\n   是什么：{x['what']}\n   怎么读：{x['how']}" for x in lines_dir))
     if p.get("events"):
         parts.append(p["events"])
-    parts.append("当天的时间线（所有素材线的片段按开始时间排在一起）：\n\n" + "\n\n".join(segs))
+
+    # 按素材线（Observation）分组依次输出，避免多条并发素材线错落跳线；同线内连续 index 段自动折叠
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for s in p["segments"]:
+        grouped.setdefault(s.get("line") or "_", []).append(s)
+
+    line_sections: list[str] = []
+    for lref, seg_list in grouped.items():
+        sec_parts: list[str] = []
+        if lref in line_meta:
+            lm = line_meta[lref]
+            src_tail = f" · 来自 {lm['source']}" if lm.get("source") else ""
+            sec_parts.append(f"=== 素材线 {lref}：{lm['name']}（{lm['span']}，共 {len(seg_list)} 段{src_tail}）===")
+        first_ctx = seg_list[0].get("thread_context") or ""
+        if first_ctx:
+            sec_parts.append(f"【同会话前情】（更早的段，仅作前因承接，不要当作本段新发生的事）：\n{first_ctx}")
+
+        idx = 0
+        while idx < len(seg_list):
+            cur = seg_list[idx]
+            is_idx_only = cur.get("attention") == "index" and not cur.get("text")
+            if is_idx_only:
+                end_idx = idx + 1
+                while end_idx < len(seg_list) and seg_list[end_idx].get("attention") == "index" and not seg_list[end_idx].get("text"):
+                    end_idx += 1
+                if end_idx - idx >= 2:
+                    sec_parts.append(_render_folded_index_run(seg_list[idx:end_idx]))
+                    idx = end_idx
+                    continue
+            sec_parts.append(_render_day_segment(cur))
+            idx += 1
+        line_sections.append("\n\n".join(sec_parts))
+
+    parts.append("当天的观察片段（按素材线分组，每条素材线内按时间排列）：\n\n" + "\n\n".join(line_sections))
     return "\n\n".join(parts)
 
 

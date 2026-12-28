@@ -211,6 +211,9 @@ class WorkbenchAppService:
         consumers: list[WorkbenchConsumerCursor] = []
         if hasattr(rt, "cursors") and rt.cursors is not None:
             names: list[str] = []
+            if any(m.uses_lens for m in self.models):
+                from kristal.domain.memory.lens import ASSESS_CONSUMER
+                names.append(ASSESS_CONSUMER)
             for m in self.models:
                 names.append(m.memory_type)
                 for fn in getattr(m, "followups", {}) or {}:
@@ -877,9 +880,22 @@ class WorkbenchAppService:
         page_rows = rows[:limit]
         nxt = f"{_ms(page_rows[-1].start_at)}:{page_rows[-1].segment_id}" if len(rows) > limit else None
         show = self._renderer(d, u)
-        return WorkbenchPage(items=[self._segment_item(s, show) for s in page_rows], next_cursor=nxt)
+        att_repo = getattr(self.rt, "attentions", None)
+        att_all = att_repo.get_for_segments(d, u, [s.segment_id for s in page_rows]) if (att_repo and page_rows) else {}
+        return WorkbenchPage(
+            items=[
+                self._segment_item(
+                    s,
+                    show,
+                    {mt: att for (mt, sid), att in att_all.items() if sid == s.segment_id},
+                )
+                for s in page_rows
+            ],
+            next_cursor=nxt,
+        )
 
-    def _segment_item(self, s: Any, show: Callable[[str | None], str]) -> WorkbenchItem:
+    def _segment_item(self, s: Any, show: Callable[[str | None], str],
+                      attentions: dict[str, Any] | None = None) -> WorkbenchItem:
         points = [show(p) for p in s.points]
         source = s.source_brief
         when = (f"{s.start_at.astimezone(timeutil.tz(s.utc_offset)).strftime('%Y-%m-%d %H:%M')} – "
@@ -889,11 +905,25 @@ class WorkbenchAppService:
         transcript = show(s.text) if s.text else ""
         tags = list(s.tags or [])
         upd_s = _fmt_iso(s.created_at, s.utc_offset)
+        att_out = {
+            mt: {
+                "level": str(att.level),
+                "aspects": list(att.aspects),
+                "degraded": bool(att.degraded),
+            }
+            for mt, att in sorted((attentions or {}).items())
+        }
+        att_md = " · ".join(
+            f"`{mt}={v['level']}`" + (f"({','.join(v['aspects'])})" if v["aspects"] else "")
+            + (" [降级]" if v["degraded"] else "")
+            for mt, v in att_out.items()
+        )
         text = _lines(
             f"### {title}",
             f"**{s.kind}/{s.subtype}** · {when} · 写入方 `{s.owner_app_id}` · 密级 `{s.visibility}` · 入库于 {upd_s}"
             + (" · 已被替代" if s.superseded else ""),
             f"**来源**：{source}" if source else "",
+            f"**切面关注档位**：{att_md}" if att_md else "",
             f"**总结**：{summary}" if summary else "",
             "**要点**\n" + "\n".join(f"- {p}" for p in points) if points else "",
             f"**话题标签**：{'、'.join(tags)}" if tags else "",
@@ -911,6 +941,7 @@ class WorkbenchAppService:
             "superseded": bool(s.superseded),
             "source": source,
             "source_context": s.source_context,
+            "attentions": att_out,
             "summary": summary,
             "points": points,
             "tags": tags,

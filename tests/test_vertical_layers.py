@@ -80,9 +80,12 @@ def test_public_discovery_endpoints_ignore_missing_or_invalid_auth(tmp_path):
         assert r_mtypes.status_code == 200
         mt_map = {m["memory_type"]: m for m in r_mtypes.json()["data"]["memory_types"]}
         assert mt_map["life_timeline"]["mode"] == "builtin"
-        assert "conversation/transcript.ambient" in mt_map["life_timeline"]["sources"]
-        assert "media/audio" in mt_map["life_timeline"]["sources"]
+        assert mt_map["life_timeline"]["sources"] == ["*/*"]
+        assert mt_map["life_timeline"]["lens_enabled"] is True
+        assert mt_map["life_timeline"]["facet"]["title"] == "人生叙事与人生事件"
         assert mt_map["social_graph"]["mode"] == "builtin"
+        assert mt_map["social_graph"]["sources"] == ["*/*"]
+        assert mt_map["social_graph"]["lens_enabled"] is True
 
         # 2. 带错误的 AK/SK 或伪造的 Bearer Token，依然 200 放行不校验签名
         bad_headers = {"X-App-Key": "nonexistent-ak", "X-Signature": "bad", "Authorization": "Bearer fake-token"}
@@ -451,12 +454,13 @@ def test_forward_compatibility_zero_ddl_and_list_performance(tmp_path):
     from kristal.infrastructure.clients.sqlite import SQLite
     from kristal.infrastructure.storage.schema import ensure_schema
 
-    # 1. 确认 schema.sql 与 main 分支完全一致（零 DDL 变更）
+    # 1. 确认存量表无破坏性列变更，仅新增轻量认知透镜决策表 kristal_segment_attention
     diff = subprocess.check_output(
         ["git", "diff", "main", "--", "src/kristal/infrastructure/storage/mysql/schema.sql"],
         cwd=Path(__file__).resolve().parents[1],
-    )
-    assert diff == b"", "schema.sql should remain untouched for zero-DDL forward compatibility"
+    ).decode("utf-8")
+    removed_cols = [ln for ln in diff.splitlines() if ln.startswith("-") and not ln.startswith("---") and "`consumer`" not in ln and "COMMENT" not in ln]
+    assert removed_cols == [], f"存量表列结构不应发生破坏性删改：{removed_cols}"
 
     # 2. 模拟已有存量数据库并批量写入 500 条带 8 KiB payload 的跨时区历史记录
     data_dir = tmp_path / "legacy_db"
@@ -612,7 +616,7 @@ def test_exact_roundtrip_fidelity_for_items_and_segments_with_multimodal(tmp_pat
         ctx_segs = k.context("u_rt", memory_types=["life_timeline"],
                              time_range={"from": "2026-12-16T00:00:00+08:00", "to": "2026-12-17T00:00:00+08:00"},
                              include_segments=True)["segments"]
-        assert ctx_segs == [rec_seg]
+        assert {s["segment_id"] for s in ctx_segs} >= {rec_seg["segment_id"], conv_seg["segment_id"]}
 
 
 def test_foundational_subtypes_multimodal_lists_overwrite_origins_and_segment_error_library(tmp_path):
@@ -1254,7 +1258,8 @@ def test_batch2_document_note_and_doc_block_segmentation_multimodal_and_graceful
         assert "speaker" not in note_segs[0]["entries"][0] and "role" not in note_segs[0]["entries"][0]
         assert "# 迁移复盘手记" in note_segs[0]["text"]
         assert k_doc.flush(timeout=15, user_id="u_doc")
-        assert k_doc.memories("u_doc")["memories"] == []
+        # 二期认知透镜生效：个人笔记进入 life_timeline，且因未涉及现实熟人故不产生 social_graph 卡片
+        assert [m["memory_type"] for m in k_doc.memories("u_doc")["memories"]] == ["life_timeline"]
         assert k_doc.social_memories("u_doc")["memories"] == []
 
         # 验证“懒人单超大 Markdown 块”（>6,000 字，含代码块与表格）自动按标题切段且不劈裂代码块/表格

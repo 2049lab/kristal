@@ -39,12 +39,21 @@ def read_toml(path: Path) -> dict[str, Any]:
 
 
 class MemoryTypeConfig(BaseModel):
-    """部署级的记忆类型配置（kristal.toml 的 [memory_types.<名字>]，concepts · 记忆类型的路由）。"""
+    """部署级的记忆类型配置（kristal.toml 的 [memory_types.<名字>]，concepts · 记忆类型的路由与按需关注）。"""
 
     model_config = ConfigDict(extra="forbid")
-    enabled: bool | None = None        # 不写：按类型的默认（自建的类型默认启用，外部记忆框架默认不启用）
-    sources: list[str] | None = None   # 覆盖类型自己声明的消费范围，如 ["conversation/*"]；不写用类型的默认值
-    options: dict[str, Any] = {}       # 类型自己的配置项（外部记忆框架的连接、模型等），由类型自己校验
+    enabled: bool | None = None             # 不写：按类型的默认（自建默认启用，外部记忆框架默认不启用）
+    sources: list[str] | None = None        # 硬边界覆盖，如 ["conversation/*"]；不写用类型的默认值（内置默认 ["*/*"]）
+    lens_enabled: bool | None = None        # 是否开启认知透镜 JEV 分档（默认 true）
+    title: str | None = None                # 可选：覆盖切面中文标题
+    what: str | None = None                 # 可选：覆盖切面定位说明
+    purpose: str | None = None              # 可选：覆盖切面用途
+    focus: list[Any] | None = None          # 可选：覆盖关注维度列表
+    ignore: list[str] | None = None         # 可选：覆盖明确忽略项列表
+    criteria_full: str | None = None        # 可选：覆盖 full 档标准
+    criteria_index: str | None = None       # 可选：覆盖 index 档标准
+    criteria_none: str | None = None        # 可选：覆盖 none 档标准
+    options: dict[str, Any] = {}            # 类型自己的配置项（外部记忆框架的连接、模型等），由类型自己校验
 
 
 class Settings(BaseSettings):

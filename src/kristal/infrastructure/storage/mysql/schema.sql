@@ -258,10 +258,24 @@ CREATE TABLE `kristal_user_revisions` (
 CREATE TABLE `kristal_consumer_cursors` (
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
-	`consumer` varchar(64) NOT NULL COMMENT '消费者：记忆类型，如 life_timeline',
+	`consumer` varchar(64) NOT NULL COMMENT '消费者：memory.assess 或记忆类型名，如 life_timeline',
 	`revision` bigint(20) NOT NULL COMMENT '已经消费到的 revision，条件更新只前进',
 	PRIMARY KEY (`account_domain`, `user_id`, `consumer`)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '各记忆类型消费 revision 日志的游标';
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '各消费者读取 revision 日志的游标';
+
+CREATE TABLE `kristal_segment_attention` (
+	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
+	`user_id` varchar(128) NOT NULL COMMENT '用户',
+	`memory_type` varchar(64) NOT NULL COMMENT '记忆类型',
+	`segment_id` varchar(40) NOT NULL COMMENT 'Segment ID',
+	`level` varchar(16) NOT NULL COMMENT '关注档位：none / index / full',
+	`aspects` text COMMENT 'JSON 数组：命中的关注维度键',
+	`spec_hash` char(40) NOT NULL COMMENT '评估时该记忆切面声明的哈希摘要',
+	`degraded` tinyint(4) NOT NULL DEFAULT '0' COMMENT '1 = JEV 连续重试失败后的安全降级结果',
+	`created_ms` bigint(20) NOT NULL COMMENT '评估时间，毫秒',
+	PRIMARY KEY (`account_domain`, `user_id`, `memory_type`, `segment_id`),
+	KEY `idx_user_seg` (`account_domain`, `user_id`, `segment_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '认知透镜：各记忆切面对观察段的关注档位与命中焦点（不存原文）';
 
 CREATE TABLE `kristal_permission_labels` (
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',

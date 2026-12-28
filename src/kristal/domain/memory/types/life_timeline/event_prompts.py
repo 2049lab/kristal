@@ -192,15 +192,20 @@ def _render_assign(p: dict[str, Any]) -> str:
         cands.append("\n".join(lines))
     segs = []
     for s in p["segments"]:
-        body = [f"[{s['ref']} · {s['line']}] {s['day']} {s['time']} · {s['material']}", f"标题：{s['title']}"]
+        body: list[str] = []
+        if s.get("thread_context"):
+            body.append(f"【素材线 {s['line']} 前序背景（仅用于看懂上下文指代，不要归入本次话题）】\n{s['thread_context']}")
+        body += [f"[{s['ref']} · {s['line']}] {s['day']} {s['time']} · {s['material']}", f"标题：{s['title']}"]
         if s.get("source"):
             body.append(f"来源：{s['source']}")
+        if s.get("directive"):
+            body.append(f"关注指引：{s['directive']}")
         body += [f"概括：{s['summary']}", "话题：", *(f"  {t['ref']} {t['what']}" for t in s["topics"])]
         if s.get("text"):
             body.append(f"原文（这一段还没有话题清单，按原文理解）：\n{s['text']}")
         segs.append("\n".join(body))
     return (f"人物表：\n{p['persons']}\n\n候选事件（已有的，按最近活跃排）：\n" + ("\n\n".join(cands) or "（还没有事件）")
-            + "\n\n这一批新闭合的片段（按时间）：\n\n" + "\n\n".join(segs))
+            + "\n\n这一批新闭合的片段（按素材线分组依次排列）：\n\n" + "\n\n".join(segs))
 
 
 def _parse_assign(out: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:

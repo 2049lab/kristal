@@ -13,6 +13,7 @@ from typing import Sequence
 
 from kristal.domain import timeutil
 from kristal.domain.access.labels import Label
+from kristal.domain.memory.lens import SegmentAttention
 from kristal.domain.memory.model import MemoryRecord
 from kristal.domain.memory.repositories import SourceItem
 from kristal.domain.models import Stage, StageStatus
@@ -278,6 +279,42 @@ class MemoryCursorRepo:
         with self._lock:
             for k in [k for k in self._c if k[:2] == (domain, user)]:
                 del self._c[k]
+
+
+class MemorySegmentAttentionRepo:
+    def __init__(self) -> None:
+        self._a: dict[tuple[str, str, str, str], SegmentAttention] = {}
+        self._lock = threading.Lock()
+
+    def put_many(self, rows: Sequence[SegmentAttention]) -> None:
+        with self._lock:
+            for r in rows:
+                self._a[(r.account_domain, r.user_id, r.memory_type, r.segment_id)] = copy.deepcopy(r)
+
+    def get_for_type(self, domain: str, user: str, memory_type: str,
+                     segment_ids: Sequence[str]) -> dict[str, SegmentAttention]:
+        wanted = list(dict.fromkeys(segment_ids))
+        with self._lock:
+            return {
+                sid: copy.deepcopy(r)
+                for sid in wanted
+                if (r := self._a.get((domain, user, memory_type, sid))) is not None
+            }
+
+    def get_for_segments(self, domain: str, user: str,
+                         segment_ids: Sequence[str]) -> dict[tuple[str, str], SegmentAttention]:
+        sset = set(segment_ids)
+        with self._lock:
+            return {
+                (mt, sid): copy.deepcopy(r)
+                for (d, u, mt, sid), r in self._a.items()
+                if (d, u) == (domain, user) and sid in sset
+            }
+
+    def delete_user(self, domain: str, user: str) -> None:
+        with self._lock:
+            for k in [k for k in self._a if k[:2] == (domain, user)]:
+                del self._a[k]
 
 
 class MemoryDirtyRepo:

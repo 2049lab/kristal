@@ -64,17 +64,22 @@ class PipelineRuntime:
     config: PipelineConfig = field(default_factory=PipelineConfig)
     life_events: Any = None  # 人生事件仓储（LifeEventRepo）；不维护事件线时也装上（读接口要用），只是不归事件
     social_graph: Any = None  # 社交图谱记忆仓储（SocialGraphRepo）
+    attentions: Any = None   # 认知透镜关注档位仓储（SegmentAttentionRepo）
 
     def __post_init__(self) -> None:
+        if self.attentions is None:
+            from kristal.infrastructure.memory.pipeline import MemorySegmentAttentionRepo
+            self.attentions = MemorySegmentAttentionRepo()
         self.reader = RepoMemoryReader(self)
-        # 生产链路自己的四段 + 向量索引；别的子域（人物）的任务由组合根经 register_handlers 挂进来，运行时不认识它们
+        # 生产链路自己的分段 + 评估 + 消费 + 构建 + 向量索引；别的子域（人物）的任务由组合根经 register_handlers 挂进来
+        from ..memory.assess import AssessSegments
         from ..memory.flush import FlushMemories
         from ..memory.types.life_timeline.assign import AssignEvents
         from ..memory.types.life_timeline.tidy import TidyEvents
         from ..memory.types.social_graph.extract import ExtractSocialGraph
         from ..memory.types.social_graph.tidy import TidySocialGraph
-        for h in (ItemProcess(self), SegmentObservation(self), ConsumeRevisions(self), BuildUnit(self),
-                  IndexMemory(self), AssignEvents(self), TidyEvents(self),
+        for h in (ItemProcess(self), SegmentObservation(self), AssessSegments(self), ConsumeRevisions(self),
+                  BuildUnit(self), IndexMemory(self), AssignEvents(self), TidyEvents(self),
                   ExtractSocialGraph(self), TidySocialGraph(self), FlushMemories(self)):
             self.dispatcher.register(h)
         if self.social_graph is not None and getattr(self.ctx, "people", None) is not None:
@@ -151,6 +156,11 @@ class PipelineRuntime:
         dedup = f"obs:{oid}:tail" if delay else f"obs:{oid}"
         self.dispatcher.submit(Task(TaskName.SEGMENT, {"account_domain": d, "user_id": u, "observation_id": oid},
                                     dedup, lane, trace), delay)
+
+    def submit_assess(self, d: str, u: str, lane: Lane, trace: str) -> None:
+        self.dispatcher.submit(
+            Task(TaskName.ASSESS, {"account_domain": d, "user_id": u}, f"assess:{d}:{u}", lane, trace)
+        )
 
     def submit_consume(self, d: str, u: str, lane: Lane, trace: str, memory_types: Sequence[str] | None = None) -> None:
         self.dispatcher.submit_many([Task(TaskName.CONSUME, {"account_domain": d, "user_id": u, "memory_type": mt},
@@ -312,8 +322,8 @@ class PipelineRuntime:
                 self.labels.ensure(d, u, all_labels)
                 moved = self.segments.relabel(d, u, {k: (v.label_id(d, u), v) for k, v in seg_labels.items()})
                 self.memories.relabel(d, u, {k: (v.label_id(d, u), v) for k, v in mem_labels.items()})
-                if moved:   # 段换了配料表：按配料表划分单元的记忆类型（外部记忆框架）要把内容移到新的单元
-                    self.submit_consume(d, u, Lane.RT, trace)
+                if moved:   # 段换了配料表：经 T2.5 推进评估水线后再通知按配料表划分单元的记忆类型迁移内容
+                    self.submit_assess(d, u, Lane.RT, trace)
                 for mt in {m.memory_type for m in mems}:  # 向量索引里的配料表随之更新（读取时仍按 MySQL 重新判定）
                     self.submit_index(d, u, mt, [m.memory_id for m in mems if m.memory_type == mt], Lane.RT, trace)
             step("密级变化", f"原文 {item.item_id} 密级变严：下游 {len(segs)} 段、{len(mems)} 条记忆的配料表已立即收紧",
@@ -329,8 +339,8 @@ class PipelineRuntime:
         label_ids = list(self.labels.all_of(d, u)) if self.labels is not None else []
         for model in self.models:   # 记忆类型在外部存的东西（外部记忆框架的命名空间）先清
             model.on_user_deleted(UserKey(d, u), label_ids)
-        for repo in (self.memories, self.dirty, self.cursors, self.labels, self.segments, self.observations,
-                     self.life_events, self.social_graph):
+        for repo in (self.memories, self.dirty, self.cursors, self.attentions, self.labels, self.segments,
+                     self.observations, self.life_events, self.social_graph):
             if repo is not None:
                 repo.delete_user(d, u)
         if self.ctx.recognition is not None:

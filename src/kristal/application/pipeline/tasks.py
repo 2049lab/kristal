@@ -26,6 +26,7 @@ from kristal.infrastructure.telemetry.logs import step
 class TaskName:
     ITEM = "item.process"            # T1：一条原文的一个版本
     SEGMENT = "observation.segment"  # T2：一条素材线
+    ASSESS = "memory.assess"         # T2.5：用户（新闭合段经 JEV 并行判别各记忆切面的关注档位）
     CONSUME = "memory.consume"       # T3：用户 × 记忆类型
     BUILD = "memory.build"           # T4：用户 × 记忆类型 × 工作单元
     INDEX = "memory.index"           # 一条记忆写进向量索引（按最新状态替换或删除）
@@ -44,7 +45,8 @@ class TaskName:
 
 # 任务的中文名：日志里的“流程”（observability.md §2.2）。新任务在这里登记
 FLOWS = {
-    TaskName.ITEM: "T1 原文处理", TaskName.SEGMENT: "T2 切段", TaskName.CONSUME: "T3 消费变化",
+    TaskName.ITEM: "T1 原文处理", TaskName.SEGMENT: "T2 切段", TaskName.ASSESS: "T2.5 认知评估",
+    TaskName.CONSUME: "T3 消费变化",
     TaskName.BUILD: "T4 生成记忆", TaskName.INDEX: "向量索引", TaskName.IDENTIFY: "身份比对",
     TaskName.DESCRIBE: "外貌声音描述", TaskName.PROFILE: "人物画像", TaskName.INTERPRET: "画像解读", TaskName.SWEEP: "巡检",
     TaskName.ASSIGN: "归事件", TaskName.TIDY: "整理事件线",

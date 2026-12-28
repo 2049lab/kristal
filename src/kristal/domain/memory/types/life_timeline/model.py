@@ -26,6 +26,13 @@ from ...base import (RRF, InterpretationMaterial, MemoryModel, MemoryQuery, Memo
                     ProfileSection, ProfileSubject,
                     RecallQuery, RecallRoute,
                     RecallScope)
+from ...lens import (
+    LIFE_TIMELINE_FACET,
+    AttentionLevel,
+    read_group_observations,
+    read_project_segments,
+    read_projected_on_day,
+)
 from ...model import BuildInput, Candidate, InputSegment, MemoryDraft, MemoryRecord, UserKey
 from .plan import PLAN
 from .event_prompts import ASSIGN, EDIT_EVENT, EDIT_STORY, EVENT, LINK_NAMES, STORY, TIDY
@@ -328,8 +335,9 @@ def _decode_cast(codec: PersonCodec, cast: list[dict[str, Any]]) -> list[dict[st
 class LifeTimelineModel(MemoryModel):
     narration = "third"  # 旁观者的第三人称小说体
     memory_type = MemoryType.LIFE_TIMELINE
-    # 读哪些素材：先消费第一期已接入观察层的环境转写与音频，后续标准类型验证信噪比后再逐步放开
-    sources = ("conversation/transcript.ambient", "media/audio")
+    # 全品类准入，由认知透镜（LIFE_TIMELINE_FACET + JEV）按内容判别 none / index / full
+    sources = ("*/*",)
+    facet = LIFE_TIMELINE_FACET
     params_model = LifeTimelineParams
     default_limit = 20
     debounce_seconds = 1800
@@ -457,20 +465,25 @@ class LifeTimelineModel(MemoryModel):
         if level is not LifeLevel.DAY:
             return None
         day = date.fromisoformat(period)
-        segs = sorted((s for s in reader.segments_on_day(key, day)
-                       if not s.superseded and self.consumes(s.kind, s.subtype, s.owner_app_id)),
-                      key=lambda s: (s.start_at, s.segment_id))
-        if not segs:
+        proj = read_projected_on_day(reader, key, self, day)
+        if not proj:
             return None
-        if sum(len(s.text or "") for s in segs) > PROFILE_RAW_CHARS:
-            own = {s.segment_id: own_chars(s.text, subject.tokens) for s in segs}
+        full_segs = [p.segment for p in proj if p.segment.text]
+        if sum(len(s.text or "") for s in full_segs) > PROFILE_RAW_CHARS:
+            own = {
+                s.segment_id: (
+                    len(s.text) if s.kind == "document" and s.subtype == "note"
+                    else own_chars(s.text, subject.tokens)
+                )
+                for s in full_segs
+            }
             keep, n = set(), 0
-            for s in sorted(segs, key=lambda s: -own[s.segment_id]):
+            for s in sorted(full_segs, key=lambda s: -own[s.segment_id]):
                 if keep and n + len(s.text or "") > PROFILE_RAW_CHARS:
                     continue
                 keep.add(s.segment_id)
                 n += len(s.text or "")
-            segs = [s for s in segs if s.segment_id in keep]
+            full_segs = [s for s in full_segs if s.segment_id in keep]
         mems = reader.memories(key, self.memory_type, [unit])
         sections = [("叙事（别人写的转述）", mems[0].content_template)] if mems and mems[0].content_template else []
         repo = reader.life_events()
@@ -480,7 +493,7 @@ class LifeTimelineModel(MemoryModel):
         if extra.get("events"):  # 事件只是额外的结构化材料：叙事和现场记录照旧给（internals/life-events.md）
             sections.append(("涉及的事（系统整理的事件线）", extra["events"]))
         sections += self._experience_material(key, day, subject, reader)
-        sections.append(("现场记录（语音转写的原话）", "\n".join(s.text or "" for s in segs)))
+        sections.append(("现场记录（语音转写的原话）", "\n".join(s.text or "" for s in full_segs)))
         return ProfileMaterial(day.isoformat(), f"{day.month} 月 {day.day} 日 星期{WEEKDAYS[day.weekday()]}",
                                tuple(sections))
 
@@ -629,50 +642,80 @@ class LifeTimelineModel(MemoryModel):
         out = []
         if (n := reader.open_threads(key, day, self.consumes)):
             out.append(f"还开着的素材线 {n} 条")
-        segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype, s.owner_app_id)]
-        if segs:
-            top = max(s.revision for s in segs)
+        proj = read_projected_on_day(reader, key, self, day)
+        if proj:
+            top = max(p.segment.revision for p in proj)
             for consumer, cur in self.lagging_consumers(key, top, reader):
-                out.append(f"等待上游 {consumer}：游标 {cur}，这一天的段最大 revision {top}")
+                out.append(f"等待上游 {consumer}：游标 {cur}，这一天的有效段最大 revision {top}")
         return "；".join(out)
 
     def events_assigned(self, key: UserKey, day: date, reader: MemoryReader) -> bool:
-        """这一天的段是否已被所有已启用的上游消费者（归事件、社交图谱提取）处理完。"""
-        segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype, s.owner_app_id)]
-        if not segs:
+        """这一天经认知透镜留下的有效段是否已被所有已启用的上游消费者（归事件、社交图谱提取）处理完。"""
+        proj = read_projected_on_day(reader, key, self, day)
+        if not proj:
             return True
-        return not self.lagging_consumers(key, max(s.revision for s in segs), reader)
+        return not self.lagging_consumers(key, max(p.segment.revision for p in proj), reader)
 
     def _gather_day(self, key: UserKey, unit: str, day: date, reader: MemoryReader) -> BuildInput:
-        # 段落库时已按自己的时区算好挂在哪一天（Segment.local_day），直接按这一天取
-        segs = [s for s in reader.segments_on_day(key, day) if self.consumes(s.kind, s.subtype, s.owner_app_id)]
-        segs.sort(key=lambda s: (s.start_at, s.seq, s.segment_id))
-        primary, budget = [], PRIMARY_TEXT_BUDGET
-        share = budget // max(1, len(segs))
-        for i, s in enumerate(segs, 1):
-            text = s.text if len(s.text) <= max(share, 2000) else s.text[:max(share, 2000)] + "……"
-            if budget <= 0:
-                text = ""
-            budget -= len(text)
-            primary.append(InputSegment.of(f"c{i}", s, reader.material(s), text))
+        # 经公共认知透镜读取当天有效段（none 已剔除，index 已清空 text），并按 Observation 素材线分组依次排列
+        projected = read_projected_on_day(reader, key, self, day)
+        groups = read_group_observations(reader, key, projected)
+        ordered_proj = [ps for g in groups for ps in g.segments]
+        segs = [ps.segment for ps in ordered_proj]
+
+        primary: list[InputSegment] = []
+        budget = PRIMARY_TEXT_BUDGET
+        full_count = max(1, sum(1 for ps in ordered_proj if ps.level is AttentionLevel.FULL and ps.segment.text))
+        share = budget // full_count
+        ref_idx = 0
+        ctx_segs_for_lineage: list = []
+        for g in groups:
+            ctx_segs_for_lineage.extend(g.context_segments)
+            for pos, ps in enumerate(g.segments):
+                ref_idx += 1
+                s = ps.segment
+                if ps.level is AttentionLevel.FULL and s.text and budget > 0:
+                    cap = max(share, 2000)
+                    text = s.text if len(s.text) <= cap else s.text[:cap] + "……"
+                    budget -= len(text)
+                else:
+                    text = ""
+                primary.append(InputSegment.of(
+                    f"c{ref_idx}",
+                    s,
+                    reader.material(s),
+                    text,
+                    attention=str(ps.level),
+                    directive=ps.directive,
+                    thread_context=g.thread_context if pos == 0 else "",
+                ))
+
         context: list[InputSegment] = []
+        prev_day = None
         if segs:
-            # 承接只看前一个有内容那天的素材摘要，不看那天写好的叙事：配料表不逐日累积，错误不跨天传递（§6.4）
-            before = reader.segments_before(key, segs[0].start_at, CONTEXT_SEGMENTS * 3)
+            earliest_start = min(s.start_at for s in segs)
+            raw_before = reader.segments_before(key, earliest_start, CONTEXT_SEGMENTS * 4)
+            before = [ps.segment for ps in read_project_segments(reader, key, self, raw_before)]
             days = [s.local_day for s in before]
             prev_day = max((d for d in days if d < day), default=None)
             prev = [s for s, d in zip(before, days) if d == prev_day][-CONTEXT_SEGMENTS:]
             context = [InputSegment.of(f"p{i}", s, reader.material(s), "") for i, s in enumerate(prev, 1)]
-        # 承接的第二类信息：前一天叙事结束时人的状态（只取这个结构化字段，不取正文）；前一天变了不级联重写（next-steps 待讨论）
         prev_mem = reader.memories(key, self.memory_type, [unit_of(LifeLevel.DAY, prev_day.isoformat())]) \
             if segs and prev_day else []
-        # 今天涉及的事：今天有记录的事件，前情只到昨天（记录、状态、关系都按日期截断，不用以后才知道的事）
         repo = reader.life_events()
         ids = list(dict.fromkeys(x.event_id for x in repo.entries_on_day(key.account_domain, key.user_id, day))) \
             if repo is not None and segs else []
         extra, labels = self._events_input(key, reader, day, day, True, ids, {s.segment_id: p.ref for s, p in zip(segs, primary)})
+        if ctx_segs_for_lineage:
+            extra = {
+                **extra,
+                "prior_segments": list(dict.fromkeys([
+                    *(extra.get("prior_segments") or ()),
+                    *(s.segment_id for s in ctx_segs_for_lineage),
+                ])),
+            }
+            labels = (*labels, *(s.label for s in ctx_segs_for_lineage))
         codes = [c for s in (*primary, *context) for c in s.persons] + extra.get("codes", [])
-        # 日：画像取前一天为止的快照——这一天的快照是用这一天的叙事写的，不能反过来当它的背景
         return BuildInput(key, unit, primary=tuple(primary), context=tuple(context), children=tuple(prev_mem),
                           persons=_with_profiles(reader, key, codes, day - timedelta(days=1) if segs else None),
                           lines=reader.lines(key, segs) if segs else {}, extra=extra, extra_labels=labels)
@@ -722,8 +765,9 @@ class LifeTimelineModel(MemoryModel):
             "period": f"{period} 星期{WEEKDAYS[d.weekday()]}（{d.month} 月的第 {(d.day - 1) // 7 + 1} 个星期{WEEKDAYS[d.weekday()]}）",
             "lines": lines,
             "segments": [{"ref": s.ref, "line": line_of[s.ref], "time": _clock(s), "material": s.material,
-                          "title": s.title, "summary": s.summary, "text": s.text,
-                          "with": _concurrent(s, segs, line_of)} for s in segs],
+                          "source": s.source, "title": s.title, "summary": s.summary, "points": list(s.points),
+                          "text": s.text, "attention": s.attention, "directive": s.directive,
+                          "thread_context": s.thread_context, "with": _concurrent(s, segs, line_of)} for s in segs],
             "events": inp.extra.get("events", ""), "event_refs": list(inp.extra.get("event_refs", {})),
         }
         if inp.context:

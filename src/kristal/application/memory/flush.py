@@ -21,6 +21,7 @@ from kristal.api.common import Caller
 from kristal.api.memory.flush import MemoryFlushRequest
 from kristal.domain import timeutil
 from kristal.domain.errors import conflict, invalid_request, not_found
+from kristal.domain.memory.lens import ASSESS_CONSUMER
 from kristal.domain.models import Lane, Pool, Stage, StageStatus
 from kristal.domain.ports import RateLimited, Task
 from kristal.infrastructure.telemetry import trace as tracing
@@ -83,6 +84,8 @@ class MemoryFlushAppService:
             model = rt.models.get(mt)
             if model is None:
                 continue
+            if model.uses_lens and rt.cursors.get(domain, user, ASSESS_CONSUMER) < latest_rev:
+                return True, latest_rev
             if rt.cursors.get(domain, user, mt) < latest_rev:
                 return True, latest_rev
             for fname in getattr(model, "followups", {}) or {}:
@@ -269,7 +272,22 @@ class FlushMemories(TaskHandler):
                 "built_units": built_units,
             })
 
-            # Step 2: 追平 T3 游标与前置提取/归档消费者（含日叙事依赖的 wait_for_consumers）
+            # Step 2: 先追平认知透镜评估游标（memory.assess），再追平 T3 游标与前置提取/归档消费者
+            if any(rt.models.get(mt) is not None and rt.models.get(mt).uses_lens for mt in mts):
+                for _ in range(50):
+                    acur = rt.cursors.get(d, u, ASSESS_CONSUMER)
+                    if acur >= target_rev:
+                        break
+                    self._exec_sync(Task(
+                        TaskName.ASSESS,
+                        {"account_domain": d, "user_id": u, "allow_degrade": True},
+                        f"flush-assess:{d}:{u}:{acur}",
+                        lane=Lane.RT,
+                        trace=task.trace,
+                    ))
+                    if rt.cursors.get(d, u, ASSESS_CONSUMER) <= acur:
+                        break
+
             followups_to_run: list[str] = []
             for mt in mts:
                 model = rt.models.get(mt)

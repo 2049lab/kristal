@@ -156,13 +156,15 @@ def sql_repos(db):
     from types import SimpleNamespace
 
     from kristal.infrastructure.storage.mysql.types.life_timeline import MySQLLifeEventRepo
-    from kristal.infrastructure.storage.mysql.pipeline import (MySQLCursorRepo, MySQLDirtyRepo, MySQLLabelRepo,
-                                                               MySQLMemoryRepo, MySQLObservationRepo, MySQLSegmentRepo)
+    from kristal.infrastructure.storage.mysql.pipeline import (
+        MySQLCursorRepo, MySQLDirtyRepo, MySQLLabelRepo, MySQLMemoryRepo, MySQLObservationRepo,
+        MySQLSegmentAttentionRepo, MySQLSegmentRepo,
+    )
     from kristal.infrastructure.storage.mysql.types.social_graph import MySQLSocialGraphRepo
     return SimpleNamespace(observations=MySQLObservationRepo(db), segments=MySQLSegmentRepo(db),
                            labels=MySQLLabelRepo(db), cursors=MySQLCursorRepo(db), dirty=MySQLDirtyRepo(db),
                            memories=MySQLMemoryRepo(db), life_events=MySQLLifeEventRepo(db),
-                           social_graph=MySQLSocialGraphRepo(db))
+                           social_graph=MySQLSocialGraphRepo(db), attentions=MySQLSegmentAttentionRepo(db))
 
 
 def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None, debounce_seconds=None,
@@ -171,9 +173,10 @@ def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None,
                     social_delay: float | None = None):
     """生产链路（单测、本地联调）：去重、锁、计数都在进程内；queue 是 LocalTaskQueue。
     repos 不给时观察层、记忆层的仓储也在进程内；给了（sql_repos）就用数据库的。"""
-    from kristal.infrastructure.memory.pipeline import (MemoryCounter, MemoryCursorRepo, MemoryDedup,
-                                                           MemoryDirtyRepo, MemoryLabelRepo, MemoryLocker,
-                                                           MemoryMemoryRepo, MemoryObservationRepo, MemorySegmentRepo)
+    from kristal.infrastructure.memory.pipeline import (
+        MemoryCounter, MemoryCursorRepo, MemoryDedup, MemoryDirtyRepo, MemoryLabelRepo, MemoryLocker,
+        MemoryMemoryRepo, MemoryObservationRepo, MemorySegmentAttentionRepo, MemorySegmentRepo,
+    )
 
     from kristal.infrastructure.memory.types.life_timeline import MemoryLifeEventRepo
     from kristal.infrastructure.memory.types.social_graph import MemorySocialGraphRepo
@@ -187,14 +190,15 @@ def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None,
         repos = SimpleNamespace(observations=observations, segments=segments, labels=MemoryLabelRepo(),
                                 cursors=MemoryCursorRepo(), dirty=MemoryDirtyRepo(),
                                 memories=MemoryMemoryRepo(segments, ctx.items), life_events=MemoryLifeEventRepo(),
-                                social_graph=MemorySocialGraphRepo())
+                                social_graph=MemorySocialGraphRepo(), attentions=MemorySegmentAttentionRepo())
     profiles, models = default_registries(generator, segmentation, debounce_seconds, assign_delay, event_debounce,
                                           story_debounce, memory_types, extra_models, social_delay=social_delay)
     dispatcher = Dispatcher(queue, MemoryDedup(), MemoryLocker(), MemoryCounter())
     rt = PipelineRuntime(ctx, repos.observations, repos.segments, repos.labels, repos.cursors, repos.dirty,
                          repos.memories, dispatcher, clock, profiles, models, generator,
                          directory or ctx.people, life_events=repos.life_events,
-                         social_graph=getattr(repos, "social_graph", None))
+                         social_graph=getattr(repos, "social_graph", None),
+                         attentions=getattr(repos, "attentions", None))
     from .graph.support import task_handlers
     from .platform import erasure
     rt.register_handlers(task_handlers(ctx) + erasure.task_handlers(ctx))
@@ -226,8 +230,8 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
         from kristal.infrastructure.storage.mysql.standalone import SqlVectorIndex
         ctx.retrieval.vectors = SqlVectorIndex(db)
         repos = sql_repos(db)
-        ctx.derived = [repos.memories, repos.dirty, repos.cursors, repos.labels, repos.segments, repos.observations,
-                       repos.life_events, repos.social_graph]
+        ctx.derived = [repos.memories, repos.dirty, repos.cursors, repos.attentions, repos.labels, repos.segments,
+                       repos.observations, repos.life_events, repos.social_graph]
     if recognition:
         memory_recognition(ctx, generator)
     from .graph.support import attach_profiles

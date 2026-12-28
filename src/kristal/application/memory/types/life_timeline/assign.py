@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from kristal.domain.graph.directory import PersonCodec
 from kristal.domain.memory.model import UserKey
 from kristal.domain.memory.types.life_timeline.event_prompts import ASSIGN
 from kristal.domain.memory.types.life_timeline.events import (CONSUMER, MAX_BATCH_SEGMENTS, MAX_CANDIDATES,
@@ -49,29 +50,42 @@ class AssignEvents(TaskHandler):
             step("1 读变化", "人生叙事没有注册或没有事件仓储，结束", registered=model is not None, repo=repo is not None)
             return
         cursor = rt.cursors.get(d, u, CONSUMER)
-        changes = rt.segments.log_after(d, u, cursor, LOG_BATCH)
+        key = UserKey(d, u)
+        proj = rt.reader.projected_changes(key, model, cursor, LOG_BATCH)
+        if proj.cursor_to <= cursor:
+            step("1 读变化", f"游标 {cursor} 之后暂无已评估的新段变化，结束", cursor=cursor)
+            return
+        changes = list(proj.changes)
         if not changes:
-            step("1 读变化", f"游标 {cursor} 之后没有新的段变化，结束", cursor=cursor)
+            rt.cursors.advance(d, u, CONSUMER, cursor, proj.cursor_to)
+            step("1 读变化", f"游标 {cursor} → {proj.cursor_to}：本批全部新段经认知透镜判为 none，0 模型调用推进游标",
+                 cursor=cursor, cursor_to=proj.cursor_to)
+            if proj.more:
+                rt.submit_followup(self.name, d, u, task.lane, task.trace, 0)
             return
         taken: list[SegmentChange] = []
         adds = 0
         for c in changes:
-            if c.op == SegmentChange.ADD and model.consumes(c.kind, c.subtype, c.owner_app_id):
+            if c.op == SegmentChange.ADD:
                 if adds >= MAX_BATCH_SEGMENTS:
                     break
                 adds += 1
             taken.append(c)
-        more = len(taken) < len(changes) or len(changes) >= LOG_BATCH
-        new_rev = taken[-1].revision
+        hit_all = len(taken) == len(changes)
+        more = (not hit_all) or proj.more
+        new_rev = proj.cursor_to if hit_all else taken[-1].revision
         removed = list(dict.fromkeys(c.segment_id for c in taken if c.op == SegmentChange.REMOVE))
-        add_ids = list(dict.fromkeys(c.segment_id for c in taken if c.op == SegmentChange.ADD
-                                     and model.consumes(c.kind, c.subtype, c.owner_app_id)))
-        segs = [s for s in rt.segments.get_many(d, u, add_ids) if not s.superseded] if add_ids else []
-        done = repo.processed(d, u, [s.segment_id for s in segs])
-        segs = sorted((s for s in segs if s.segment_id not in done), key=lambda s: (s.start_at, s.segment_id))
+        add_ids = list(dict.fromkeys(c.segment_id for c in taken if c.op == SegmentChange.ADD))
+        raw_segs = [s for s in rt.segments.get_many(d, u, add_ids) if not s.superseded] if add_ids else []
+        done = repo.processed(d, u, [s.segment_id for s in raw_segs])
+        fresh_segs = [s for s in raw_segs if s.segment_id not in done]
+        projected = rt.reader.project_segments(key, model, fresh_segs) if fresh_segs else []
+        groups = rt.reader.group_observations(key, projected) if projected else []
+        ordered_ps = [ps for g in groups for ps in g.segments]
+        segs = [ps.segment for ps in ordered_ps]
         now_ms = ms(rt.clock.now())
         affected = {x.event_id for x in repo.entries_of_segments(d, u, removed)} if removed else set()
-        step("1 读变化", f"游标 {cursor} 之后 {len(changes)} 条变化，这次处理 {len(taken)} 条（到 revision {new_rev}）：新段 {len(segs)} 段要归"
+        step("1 读变化", f"游标 {cursor} → {new_rev}：有效变化 {len(taken)} 条，新段 {len(segs)} 段（分属 {len(groups)} 条素材线）要归"
              f"（{len(done)} 段已归过、跳过），作废 {len(removed)} 段（碰到 {len(affected)} 个事件）" + ("；还有更多，做完立即再来" if more else ""),
              cursor=cursor, changes=taken, segments=segs, already_processed=sorted(done), removed=removed,
              affected_events=sorted(affected))
@@ -149,6 +163,16 @@ class AssignEvents(TaskHandler):
 
     def _assign(self, d: str, u: str, segs, now_ms: int, trace: str):
         rt, repo, key = self.rt, self.rt.life_events, UserKey(d, u)
+        model = rt.models.get(MT)
+        directives: dict[str, str] = {}
+        thread_contexts: dict[str, str] = {}
+        if model is not None:
+            proj = rt.reader.project_segments(key, model, segs)
+            groups = rt.reader.group_observations(key, proj)
+            ordered_ps = [ps for g in groups for ps in g.segments]
+            segs = [ps.segment for ps in ordered_ps]
+            directives = {ps.segment_id: ps.directive for ps in ordered_ps if ps.directive}
+            thread_contexts = {g.segments[0].segment_id: g.thread_context for g in groups if g.thread_context}
         cands = [e for e in repo.candidates(d, u, candidate_window(segs), MAX_CANDIDATES * 2)
                  if revivable(e, now_ms)][:MAX_CANDIDATES]
         extra = [x for x in self._semantic(d, u, segs, trace) if x not in {e.event_id for e in cands}]
@@ -160,9 +184,10 @@ class AssignEvents(TaskHandler):
         for x in repo.entries_of(d, u, ids):
             recent.setdefault(x.event_id, []).append(x)
         links = repo.links_of(d, u, ids)
-        persons = rt.persons(d, u, [c for s in segs for c in s.person_codes(False)])
+        ctx_codes = [c for tc in thread_contexts.values() for c in PersonCodec.codes_in(tc)]
+        persons = rt.persons(d, u, list(dict.fromkeys([*(c for s in segs for c in s.person_codes(False)), *ctx_codes])))
         inp = assign_payload(segs, cands, cards, recent, links, persons, lambda s: rt.material_of(None, s),
-                             rt.reader.lines(key, segs))
+                             rt.reader.lines(key, segs), directives=directives, thread_contexts=thread_contexts)
         step("2 候选事件", f"候选事件 {len(cands)} 个（最近活跃的 + 语义检索补进 {len(extra)} 个），连同 {len(segs)} 段交给模型",
              candidates=cands, semantic_extra=extra, cards=cards, recent_entries=recent, links=links, persons=persons,
              payload=inp.payload)

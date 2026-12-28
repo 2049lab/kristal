@@ -21,7 +21,7 @@
 1. **`[models.*]` + `[stages]`**：文本生成模型连接池与各阶段路由（`stages.default` 必填）；
 2. **`[multimodal]`**：视觉与视频多模态理解模型（专门负责 `image` 与 `video`，`infrastructure/llm/multimodal.py`）；
 3. **`[asr]`**：语音转写与说话人分离模型（专门负责 `media/audio` 裸音频产出 `spk1`、`spk2` 时间段转写，**不降级到 MLLM**，`infrastructure/llm/asr.py`）；
-4. **`[jev]`**：快速结构化决策模型（`infrastructure/llm/jev.py`）；
+4. **`[jev]`**：快速结构化决策模型（`infrastructure/llm/jev.py`，支持 `provider = "typesafe"` 官方原生 `/v1/systemone`、`provider = "openai"` 标准 `/chat/completions` + `response_format.type = "questions"` 及离线 `provider = "mock"`；内置连接池、并发信号量与指数退避重试）；
 5. **`[embedding]`**：文本向量化模型（`infrastructure/llm/retrieval.py`）；
 6. **`[rerank]`**：语义精排模型（`infrastructure/llm/retrieval.py`）。
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from .base import ConsumptionPolicy, MemoryModel
+from .lens import FacetSpec
 
 
 class MemoryModelRegistry:
@@ -48,6 +49,12 @@ class MemoryModelRegistry:
                 continue
             if cfg.get("sources") is not None:
                 model.sources = tuple(cfg["sources"])
+            if cfg.get("lens_enabled") is not None:
+                model.lens_enabled = bool(cfg["lens_enabled"])
+            if model.facet is not None:
+                model.facet = model.facet.with_overrides(cfg)
+            elif any(cfg.get(k) is not None for k in ("what", "focus", "criteria_full", "criteria_index", "criteria_none")):
+                model.facet = FacetSpec.from_config(name, cfg)
             model.configure(cfg.get("options") or {})
             out.register(model)
         if not out.types():

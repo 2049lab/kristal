@@ -335,16 +335,22 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
         "time_range": {"from": "2026-11-01T00:00:00"}}).status_code == 400)
     r.check(f, "缺 memories:read 403", c.call("POST", "/v1/context:query", token=j(c.call(
         "POST", "/v1/tokens", "rec", body={"scopes": ["items:read"]}))["token"], body={}).status_code == 403)
-    if pipeline != "off":  # 生产链路接入时：等录音那条写成叙事（尾部静默期内会稍等）
+    as_ctoken = j(c.call("POST", "/v1/tokens", "as", body={"scopes": ["memories:read", "persons:read",
+                                                                      "persons:write"]}))["token"]
+    if pipeline != "off":  # 生产链路接入时：录音 + 助手会话融合写成当天人生叙事（assistant 获授权可读，recorder 未获授权返回 withheld）
         deadline, mems = time.time() + 120, []
         while time.time() < deadline and not mems:
-            mems = j(c.call("POST", "/v1/context:query", token=ctoken, body={"time_range": {
+            mems = j(c.call("POST", "/v1/context:query", token=as_ctoken, body={"time_range": {
                 "from": "2026-11-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"}}))["sections"][0]["memories"]
             time.sleep(2)
         r.check(f, "录音写成当天的人生叙事", bool(mems) and mems[0]["memory_type"] == "life_timeline"
                 and "{{" not in mems[0]["content"], str(mems)[:200])
+        rec_pkg = j(c.call("POST", "/v1/context:query", token=ctoken, body={"time_range": {
+            "from": "2026-11-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"}}))
+        r.check(f, "跨 app 配料表隔离：未获授权的 recorder 读不到含 assistant 私有素材的融合记忆",
+                rec_pkg["sections"][0]["memories"] == [], str(rec_pkg)[:200])
     if pipeline != "off" and mems:
-        qa = c.call("POST", "/v1/context:query", token=ctoken, body={
+        qa = c.call("POST", "/v1/context:query", token=as_ctoken, body={
             "query": "周会定检索方案", "conversation": [{"role": "user", "text": "上周的会"}]})
         qm = j(qa)["sections"][0]["memories"] if qa.status_code == 200 else []
         r.check(f, "带问题读取：按相关度排、带 score", bool(qm) and all("score" in m for m in qm), str(j(qa))[:200])
@@ -355,7 +361,7 @@ def run(c: Client, r: Report) -> None:  # noqa: C901  按流程顺序写，读�
         for b in ({"memory_ids": ["mem_x"]}, {"types": {"life_timeline": {"limit": 1}}})))
 
     f = "人生叙事接口"
-    lt = lambda m, body: c.call("POST", f"/v1/memories/life_timeline:{m}", token=ctoken, body=body)  # noqa: E731
+    lt = lambda m, body: c.call("POST", f"/v1/memories/life_timeline:{m}", token=as_ctoken, body=body)  # noqa: E731
     page = lt("list", {"levels": ["day", "month", "year"], "limit": 1})
     r.check(f, ":list 200、带 next_cursor 和 withheld", page.status_code == 200 and
             {"memories", "next_cursor", "complete", "withheld"} <= set(j(page)), str(j(page))[:200])

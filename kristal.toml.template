@@ -176,9 +176,10 @@ model = "qwen-audio-3.1-asr-flash"                                              
 
 # ---------- [* 4/6 REQUIRED] 快速结构化决策模型 [jev] ----------
 [jev]
-base_url = "https://api.openai.com/v1"                                                      # * 必填：支持 questions 响应格式的网关地址（未部署独立服务时可设 provider = "mock"）
-api_key_env = "OPENAI_API_KEY"                                                              # * 必填：密钥环境变量名
-model = "jev"                                                                               # * 必填：决策模型名
+# provider = "openai"                                                                       # 可选："openai"（默认，/chat/completions + questions）、"typesafe"（官方原生 /systemone）或 "mock"
+base_url = "https://api.openai.com/v1"                                                      # * 必填：网关地址（官方 TypeSafe 填 "https://api.typesafe.ai/v1"）
+api_key_env = "OPENAI_API_KEY"                                                              # * 必填：密钥环境变量名（可复用主网关密钥或单独配 TYPESAFE_API_KEY）
+model = "jev"                                                                               # * 必填：决策模型名（官方 TypeSafe 常用 "jev-latest"）
 # timeout_seconds = 10                                                                      # 可选（默认 10）
 # max_retries = 2                                                                           # 可选（默认 2）
 # concurrency = 32                                                                          # 可选（默认 32）
@@ -209,11 +210,13 @@ model = "jina-reranker-v2-base-multilingual"                                    
 
 [memory_types.life_timeline]
 enabled = true
-sources = ["conversation/transcript.ambient", "media/audio"]
+sources = ["*/*"]
+# lens_enabled = true                                                                       # 默认 true：经 JEV 按内容分档（none / index / full）按需消费
 
 [memory_types.social_graph]
 enabled = true
-sources = ["conversation/*", "media/audio"]
+sources = ["*/*"]
+# lens_enabled = true
 
 # 外部记忆框架插件（默认关闭；按需开启，分为本地库模式与远端 HTTP 服务模式）：
 # [memory_types.mem0]

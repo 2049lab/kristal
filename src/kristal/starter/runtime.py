@@ -366,7 +366,13 @@ def extra_models(s: Settings, generator: Generator | None = None, embedder: Any 
 
 def memory_type_overrides(s: Settings) -> dict[str, dict[str, Any]]:
     """部署级的记忆类型配置（[memory_types.<名字>]）；写了不认识的类型、配置项不对、全部关掉时启动报错。"""
-    overrides = {name: cfg.model_dump() for name, cfg in s.memory_types.items()}
+    overrides = {
+        name: {
+            k: v for k, v in cfg.model_dump().items()
+            if k in ("enabled", "sources", "options") or v is not None
+        }
+        for name, cfg in s.memory_types.items()
+    }
     try:
         default_registries(None, memory_types=overrides, extra_models=extra_models(s))
     except ValueError as e:
@@ -478,16 +484,17 @@ def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator:
                                                                "heavy": s.local_workers_heavy})
     if plan.storage == "memory":
         from kristal.infrastructure.memory.types.life_timeline import MemoryLifeEventRepo
-        from kristal.infrastructure.memory.pipeline import (MemoryCounter, MemoryCursorRepo, MemoryDedup,
-                                                            MemoryDirtyRepo, MemoryLabelRepo, MemoryLocker,
-                                                            MemoryMemoryRepo, MemoryObservationRepo, MemorySegmentRepo)
+        from kristal.infrastructure.memory.pipeline import (
+            MemoryCounter, MemoryCursorRepo, MemoryDedup, MemoryDirtyRepo, MemoryLabelRepo, MemoryLocker,
+            MemoryMemoryRepo, MemoryObservationRepo, MemorySegmentAttentionRepo, MemorySegmentRepo,
+        )
         from kristal.infrastructure.memory.types.social_graph import MemorySocialGraphRepo
         obs = MemoryObservationRepo()
         segs = MemorySegmentRepo(obs, ctx.items)
         repos: Any = SimpleNamespace(observations=obs, segments=segs, labels=MemoryLabelRepo(),
                                      cursors=MemoryCursorRepo(), dirty=MemoryDirtyRepo(),
                                      memories=MemoryMemoryRepo(segs, ctx.items), life_events=MemoryLifeEventRepo(),
-                                     social_graph=MemorySocialGraphRepo())
+                                     social_graph=MemorySocialGraphRepo(), attentions=MemorySegmentAttentionRepo())
         dispatcher = Dispatcher(queue, MemoryDedup(), MemoryLocker(), MemoryCounter())
     else:
         repos = _sql_repos(db)
@@ -507,7 +514,7 @@ def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator:
                                         erase_recheck_seconds=s.pipeline_erase_recheck_seconds,
                                         write_soft_per_minute=s.write_soft_per_minute,
                                         write_hard_per_minute=s.write_hard_per_minute), repos.life_events,
-                         repos.social_graph)
+                         repos.social_graph, repos.attentions)
     from kristal.application.graph.support import task_handlers
     from kristal.application.platform import erasure
     rt.register_handlers(task_handlers(ctx) + erasure.task_handlers(ctx))
@@ -548,12 +555,13 @@ def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any
             if s.seed_mock_data and s.mock_data_dir is not None and not ctx.apps.list():
                 load_seed(ctx, s.mock_data_dir)
             v = _sql_repos(db)
-            ctx.derived = [v.memories, v.dirty, v.cursors, v.labels, v.segments, v.observations, v.life_events,
-                           v.social_graph]
+            ctx.derived = [v.memories, v.dirty, v.cursors, v.attentions, v.labels, v.segments, v.observations,
+                           v.life_events, v.social_graph]
             # 不接生产链路的进程（KRISTAL_PIPELINE=off）读记忆用的视图：和 PipelineRuntime 的读侧同名（含 user_offset）
             ctx.derived_view = SimpleNamespace(memories=v.memories, segments=v.segments, labels=v.labels,
                                                dirty=v.dirty, observations=v.observations, cursors=v.cursors,
                                                life_events=v.life_events, social_graph=v.social_graph,
+                                               attentions=v.attentions,
                                                user_offset=lambda d, u: v.segments.latest_offset(d, u, timeutil.now())
                                                or timeutil.DEFAULT_OFFSET)
         # 启动预检（web、worker 与嵌入式 Kristal SDK 同源）：一次性强校验全部 6 大 [* 必填] 模型模块，任一缺失汇总报错拒绝启动

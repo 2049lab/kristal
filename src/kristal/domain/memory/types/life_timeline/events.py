@@ -251,7 +251,9 @@ class AssignInput:
 
 def assign_payload(segs: Sequence[Segment], candidates: Sequence[LifeEvent], cards: dict[str, dict[str, Any]],
                    recent: dict[str, list[EventEntry]], links: Sequence[EventLink], persons: dict,
-                   material: Callable[[Segment], str], lines: dict[str, str]) -> AssignInput:
+                   material: Callable[[Segment], str], lines: dict[str, str],
+                   directives: dict[str, str] | None = None,
+                   thread_contexts: dict[str, str] | None = None) -> AssignInput:
     """cards：候选事件的梗概卡片（event:<id> 记忆的 data），可能还没有；recent：每个候选最近几条记录。"""
     events = {f"E{i}": e for i, e in enumerate(candidates, 1)}
     ref_of = {e.event_id: r for r, e in events.items()}
@@ -298,6 +300,8 @@ def assign_payload(segs: Sequence[Segment], candidates: Sequence[LifeEvent], car
         out_segs.append({"ref": ref, "line": line, "day": s.local_day.isoformat(), "time": _clock(s),
                          "material": material(s) + (f" · 来自 {lines[s.observation_id]}" if lines.get(s.observation_id) else ""),
                          "source": s.source_brief, "title": s.title, "summary": s.summary,
+                         "directive": (directives or {}).get(s.segment_id, ""),
+                         "thread_context": (thread_contexts or {}).get(s.segment_id, ""),
                          "topics": topics, "text": "" if s.points else (s.text or "")[:FALLBACK_TEXT]})
     codec = PersonCodec([c for s in segs for c in s.person_codes(False)],
                         {c: n for s in segs for c, n in s.person_hints.items()}, persons)

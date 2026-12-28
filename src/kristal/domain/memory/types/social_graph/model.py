@@ -25,6 +25,7 @@ from ....ports import Generator
 from ....writing_check import polish
 from ...base import (RRF, InterpretationMaterial, MemoryModel, MemoryQuery, MemoryReader, ProfileSubject,
                      RecallQuery, RecallRoute, RecallScope)
+from ...lens import SOCIAL_GRAPH_FACET, read_project_segments
 from ...model import BuildInput, Candidate, InputSegment, MemoryDraft, MemoryRecord, UserKey
 from .clues import (CLUE_RAW_BUDGET, CONSUMER, TIE_ORDER, SocialClue, person_of_unit, person_unit)
 from .prompts import EDIT_SOCIAL, PLAN, STAGES, write_spec
@@ -140,7 +141,8 @@ class SocialSemanticRoute(RecallRoute):
 class SocialGraphModel(MemoryModel):
     narration = "third"
     memory_type = MemoryType.SOCIAL_GRAPH
-    sources = ("conversation/*", "media/audio")
+    sources = ("*/*",)
+    facet = SOCIAL_GRAPH_FACET
     params_model = SocialGraphParams
     default_limit = 15
     debounce_seconds = 1800
@@ -175,11 +177,13 @@ class SocialGraphModel(MemoryModel):
         if not clues:
             return BuildInput(key, unit)
         seg_ids = list(dict.fromkeys(c.segment_id for c in clues))
-        segs_all = {s.segment_id: s for s in reader.segments_by_ids(key, seg_ids) if not s.superseded}
+        raw_segs = [s for s in reader.segments_by_ids(key, seg_ids) if not s.superseded]
+        proj_by_id = {ps.segment_id: ps for ps in read_project_segments(reader, key, self, raw_segs)}
+        segs_all = {sid: ps.segment for sid, ps in proj_by_id.items()}
         valid_clues = [c for c in clues if c.segment_id in segs_all]
         if not valid_clues:
             return BuildInput(key, unit)
-        # 挑选附带原文的重点段：关键节点优先 → 高权重优先 → 近期优先，控制在预算内，再按时间排回
+        # 挑选附带原文的重点段（仅对认知透镜保留了 text 的 full 段生效）
         ranked_clues = sorted(valid_clues, key=lambda c: (int(c.milestone), c.weight, c.start_ms), reverse=True)
         raw_keep: set[str] = set()
         budget = CLUE_RAW_BUDGET
@@ -194,8 +198,17 @@ class SocialGraphModel(MemoryModel):
                 break
         ordered_segs = sorted((segs_all[sid] for sid in dict.fromkeys(c.segment_id for c in valid_clues)),
                               key=lambda s: (s.start_at, s.seq, s.segment_id))
-        primary = [InputSegment.of(f"s{i}", s, reader.material(s), s.text if s.segment_id in raw_keep else "")
-                   for i, s in enumerate(ordered_segs, 1)]
+        primary = [
+            InputSegment.of(
+                f"s{i}",
+                s,
+                reader.material(s),
+                s.text if s.segment_id in raw_keep else "",
+                attention=str(proj_by_id[s.segment_id].level),
+                directive=proj_by_id[s.segment_id].directive,
+            )
+            for i, s in enumerate(ordered_segs, 1)
+        ]
         peers = reader.peer_relations(key, pid)
         peer_codes = [x["person_id"] for x in peers]
         co_codes = [cp for c in valid_clues for cp in c.co_persons]

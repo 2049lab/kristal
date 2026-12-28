@@ -12,6 +12,7 @@ from kristal.domain import timeutil
 from kristal.domain.graph.directory import ME, PersonCodec, token
 from kristal.domain.graph.persons import PersonRecord, to_template
 from kristal.domain.graph.phonetic import spoken_hint
+from kristal.domain.memory.model import UserKey
 from kristal.domain.memory.types.social_graph.clues import (
     CONSUMER,
     MAX_BATCH_SEGMENTS,
@@ -64,29 +65,44 @@ class ExtractSocialGraph(TaskHandler):
             step("1 读变化", "社交图谱记忆未启用或无仓储，结束", registered=model is not None, repo=repo is not None)
             return
         cursor = rt.cursors.get(d, u, CONSUMER)
-        changes = rt.segments.log_after(d, u, cursor, LOG_BATCH)
-        if not changes:
-            step("1 读变化", f"游标 {cursor} 之后没有新的段变化，结束", cursor=cursor)
+        key = UserKey(d, u)
+        proj = rt.reader.projected_changes(key, model, cursor, LOG_BATCH)
+        if proj.cursor_to <= cursor:
+            step("1 读变化", f"游标 {cursor} 之后暂无已评估的新段变化，结束", cursor=cursor)
             return
+        changes = list(proj.changes)
+        if not changes:
+            rt.cursors.advance(d, u, CONSUMER, cursor, proj.cursor_to)
+            step("1 读变化", f"游标 {cursor} → {proj.cursor_to}：本批全部新段经认知透镜判为 none，0 模型调用推进游标",
+                 cursor=cursor, cursor_to=proj.cursor_to)
+            if proj.more:
+                rt.submit_followup(self.name, d, u, task.lane, task.trace, 0)
+            return
+
         state = repo.state(d, u)
         taken: list[SegmentChange] = []
         adds = 0
         for c in changes:
-            if c.op == SegmentChange.ADD and model.consumes(c.kind, c.subtype, c.owner_app_id):
+            if c.op == SegmentChange.ADD:
                 if c.revision > state.extracted_rev and adds >= MAX_BATCH_SEGMENTS:
                     break
                 if c.revision > state.extracted_rev:
                     adds += 1
             taken.append(c)
-        more = len(taken) < len(changes) or len(changes) >= LOG_BATCH
-        new_rev = taken[-1].revision
+        hit_all = len(taken) == len(changes)
+        more = (not hit_all) or proj.more
+        new_rev = proj.cursor_to if hit_all else taken[-1].revision
 
         fresh_changes = [c for c in taken if c.revision > state.extracted_rev]
         removed = list(dict.fromkeys(c.segment_id for c in fresh_changes if c.op == SegmentChange.REMOVE))
-        add_ids = list(dict.fromkeys(c.segment_id for c in fresh_changes
-                                     if c.op == SegmentChange.ADD and model.consumes(c.kind, c.subtype, c.owner_app_id)))
-        segs = sorted((s for s in rt.segments.get_many(d, u, add_ids) if not s.superseded),
-                      key=lambda s: (s.start_at, s.segment_id)) if add_ids else []
+        add_ids = list(dict.fromkeys(c.segment_id for c in fresh_changes if c.op == SegmentChange.ADD))
+        raw_segs = [s for s in rt.segments.get_many(d, u, add_ids) if not s.superseded] if add_ids else []
+        projected = rt.reader.project_segments(key, model, raw_segs) if raw_segs else []
+        groups = rt.reader.group_observations(key, projected) if projected else []
+        ordered_ps = [ps for g in groups for ps in g.segments]
+        segs = [ps.segment for ps in ordered_ps]
+        directives = {ps.segment_id: ps.directive for ps in ordered_ps if ps.directive}
+        thread_contexts = {g.segments[0].segment_id: g.thread_context for g in groups if g.thread_context}
 
         now_ms = _ms(rt.clock.now())
         removed_clues = repo.clues_of_segments(d, u, removed) if removed else []
@@ -95,7 +111,9 @@ class ExtractSocialGraph(TaskHandler):
         upserts: list[SocialClue] = []
         created_count = 0
         if segs:
-            upserts, touched_by_add, created_count = self._extract(d, u, segs, now_ms, task.trace)
+            upserts, touched_by_add, created_count = self._extract(
+                d, u, segs, now_ms, task.trace, directives=directives, thread_contexts=thread_contexts
+            )
             affected_pids |= touched_by_add
 
         if fresh_changes:
@@ -130,9 +148,13 @@ class ExtractSocialGraph(TaskHandler):
             rt.submit_followup(TaskName.SOCIAL_TIDY, d, u, Lane.BULK, task.trace)
 
     def _extract(self, d: str, u: str, segs: list[Segment], now_ms: int,
-                 trace: str) -> tuple[list[SocialClue], set[str], int]:
+                 trace: str, *, directives: dict[str, str] | None = None,
+                 thread_contexts: dict[str, str] | None = None) -> tuple[list[SocialClue], set[str], int]:
         people = self.rt.ctx.people
-        seg_codes = [c for s in segs for c in s.person_codes() if c and c != ME]
+        ctx_codes = [
+            c for tc in (thread_contexts or {}).values() for c in PersonCodec.codes_in(tc) if c != ME
+        ]
+        seg_codes = list(dict.fromkeys([*(c for s in segs for c in s.person_codes() if c and c != ME), *ctx_codes]))
         seg_set = set(seg_codes)
         humans = sorted(people.visible_humans(d, u),
                         key=lambda p: (0 if p.person_id in seg_set else 1, -(p.last_seen_ms or 0)))[:MAX_ROSTER_FOR_EXTRACT]
@@ -164,6 +186,7 @@ class ExtractSocialGraph(TaskHandler):
             })
 
         seg_by_ref = {f"s{i}": s for i, s in enumerate(segs, 1)}
+        line_map: dict[str, str] = {}
         seg_payload = []
         for ref, s in seg_by_ref.items():
             day = (s.local_day or timeutil.local_day(s.start_at, s.utc_offset)).isoformat()
@@ -171,10 +194,15 @@ class ExtractSocialGraph(TaskHandler):
             txt = s.text or ""
             if len(txt) > SEG_TEXT_LIMIT:
                 txt = txt[:SEG_TEXT_LIMIT] + "\n……"
+            line_ref = line_map.setdefault(s.observation_id, f"L{len(line_map) + 1}")
+            raw_tc = (thread_contexts or {}).get(s.segment_id, "")
             seg_payload.append({
-                "ref": ref, "day": day, "time": tm, "material": self.rt.material_of(None, s),
+                "ref": ref, "line": line_ref, "day": day, "time": tm, "material": self.rt.material_of(None, s),
                 "title": codec.encode(s.title), "summary": codec.encode(s.summary),
-                "source": s.source_brief, "points": [codec.encode(x) for x in s.points], "text": codec.encode(txt),
+                "source": s.source_brief,
+                "directive": (directives or {}).get(s.segment_id, ""),
+                "thread_context": codec.encode(raw_tc) if raw_tc else "",
+                "points": [codec.encode(x) for x in s.points], "text": codec.encode(txt),
             })
 
         roster_ids = {p.person_id for p in humans}

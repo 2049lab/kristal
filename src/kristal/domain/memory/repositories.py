@@ -7,6 +7,7 @@ from datetime import date, datetime
 from typing import Any, Protocol, Sequence
 
 from ..access.labels import Label
+from .lens import SegmentAttention
 from .model import MemoryRecord
 
 TimeKey = tuple[int, str]  # 排序键：(开始时间毫秒, memory_id)
@@ -153,5 +154,22 @@ class LifeEventRepo(Protocol):
 
     def replace_chapter(self, account_domain: str, user_id: str, memory_id: str, links: Sequence[Any]) -> None:
         """整体替换一章写到的事件（章节重写、删除时调；links 为空 = 删掉这一章的全部关系）。"""
+
+    def delete_user(self, account_domain: str, user_id: str) -> None: ...
+
+
+class SegmentAttentionRepo(Protocol):
+    """认知透镜判别结果表（kristal_segment_attention）：按 (用户, 记忆类型, 段) 主键幂等读写，不存原文。"""
+
+    def put_many(self, rows: Sequence[SegmentAttention]) -> None:
+        """批量写入或覆盖评估结果（幂等 upsert）。"""
+
+    def get_for_type(self, account_domain: str, user_id: str, memory_type: str,
+                     segment_ids: Sequence[str]) -> dict[str, SegmentAttention]:
+        """查询单个记忆切面对一批段的评估结果：segment_id -> SegmentAttention。"""
+
+    def get_for_segments(self, account_domain: str, user_id: str,
+                         segment_ids: Sequence[str]) -> dict[tuple[str, str], SegmentAttention]:
+        """查询所有记忆切面对一批段的评估结果：(memory_type, segment_id) -> SegmentAttention。"""
 
     def delete_user(self, account_domain: str, user_id: str) -> None: ...

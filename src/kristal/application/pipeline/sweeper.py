@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from typing import Protocol
 
 from kristal.domain import timeutil
+from kristal.domain.memory.lens import ASSESS_CONSUMER
 from kristal.domain.models import Lane
 from kristal.domain.ports import Locker
 from kristal.domain.sharding import SHARDS
@@ -67,6 +68,12 @@ class Sweeper:
                                                          "version": i.version, "processing": i.processing,
                                                          "updated_at": i.updated_at} for i in stuck]}
             lagging = 0
+            if any(m.uses_lens for m in self.rt.models):
+                assess_users = self.source.lagging_users(shard, ASSESS_CONSUMER, self.config.batch)
+                for d, u in assess_users:
+                    self.rt.submit_assess(d, u, Lane.BULK, tid)
+                found["lagging_assess"] = assess_users
+                lagging += len(assess_users)
             for mt in self.rt.models.types():
                 users = self.source.lagging_users(shard, mt, self.config.batch)
                 for d, u in users:

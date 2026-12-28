@@ -41,14 +41,18 @@ class InputSegment:
     line: str = ""  # 来自哪条素材线（observation_id）：同一时间的多条线要能分开、也能对上
     points: tuple[str, ...] = ()
     source: str = ""
+    attention: str = "full"     # 认知透镜关注档位："index" | "full"
+    directive: str = ""         # 认知透镜拼装的本段阅读指引
+    thread_context: str = ""    # 本素材线组头前情（仅该素材线组首段存在跳段前序时填充）
 
     @staticmethod
-    def of(ref: str, s: "Segment", material: str, text: str) -> "InputSegment":
+    def of(ref: str, s: "Segment", material: str, text: str, *, attention: str = "full",
+           directive: str = "", thread_context: str = "") -> "InputSegment":
         """Segment → 模型输入的一项：所有记忆类型共用。text 为空表示只给标题、摘要和要点。"""
         return InputSegment(ref, s.segment_id, s.kind, s.subtype, material, s.start_at, s.end_at, s.utc_offset,
                             s.title, s.summary, text, tuple(s.person_codes(bool(text))),
                             tuple(sorted(s.person_hints.items())), s.label, s.observation_id, tuple(s.points),
-                            s.source_brief)
+                            s.source_brief, attention, directive, thread_context)
 
 
 @dataclass(frozen=True)

@@ -414,10 +414,15 @@ provider = "mock"
         code_seg = next(s for s in by_sub["media/file"] if s["sources"][0]["item_id"] == r_f_code["item_id"])
         assert "```python\ndef pick_node" in code_seg["text"] and "```yaml\nservice:" in code_seg["text"]
 
-        # 关键边界核验：上述全部 6 种新接入类型严格止步于 Segment 层，下游记忆切面与检索上下文记忆数均为 0！
-        assert kc.memories(u_new)["memories"] == []
-        ctx_pkg = kc.context(u_new, query="共识存储 限流 压测")
-        assert ctx_pkg.get("relevant_memories", []) == []
+        # 认知透镜按需消费核验：
+        # 1) 10 段无用户本人参与的纯外部文档/图表/视频/代码文件全部被 JEV 判为 none 过滤，不污染日叙事，也不进入配料表；
+        # 2) 用户本人参与的 agent.session 与个人 note 进入 life_timeline（日叙事仅引用这 2 段），且纯技术内容在 social_graph 中 0 误建人！
+        mems_new = kc.memories(u_new)["memories"]
+        assert [m["memory_type"] for m in mems_new] == ["life_timeline"]
+        day_src_ids = {s["segment_id"] for s in kc.memories(u_new, include_segments=True)["segments"]}
+        expected_ids = {by_sub["conversation/agent.session"][0]["segment_id"], by_sub["document/note"][0]["segment_id"]}
+        assert day_src_ids == expected_ids
+        assert kc._call("POST", "/v1/memories/social_graph:list", u_new, {})["memories"] == []
 
         # ==================== PART B: 其余 2 种语音/转写标准类型（transcript.ambient + media/audio 三变体） ====================
         u_speech = "u_phase1_speech"

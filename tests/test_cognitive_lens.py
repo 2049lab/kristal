@@ -1,0 +1,715 @@
+"""认知透镜（Cognitive Lens，decisions/0002）全链路与高并发回归测试。
+
+覆盖：
+1. 切面声明与元数据发现（GET /v1/memories/types、部署配置覆盖、零侵入挂载第 3 种自定义记忆切面）；
+2. JEV 客户端双标准协议（官方原生 TypeSafe /systemone + OpenAI 兼容仅 user 消息）、重试（502/超时/残缺响应）与 429 限速传递；
+3. 按需三档路由（none / index / full）、index 原文剥离、同素材线连续 index 折叠、多条 Observation 分组不交织、跳段同线前情补齐与密级隔离；
+4. JEV 持续故障时任务级重试 -> 第 3 次自动降级为 index (degraded=1) 保活；原文删除时 REMOVE 无视 none 彻底撤回；注销彻底清理；
+5. 外部记忆框架（ExternalMemoryModel）默认接入原子事实切面：none 拦截、index 消费 points、full 消费轮次及删除回撤；
+6. 多线程 worker 池下多用户 × 多素材类型 × 并发写入/flush/删除/读取的并发安全与游标一致性。
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
+from typing import Any, Sequence
+
+import httpx
+import pytest
+from pydantic import BaseModel
+
+from kristal.api.access.tokens import Caller
+from kristal.api.capture.items import ItemsBatchRequest
+from kristal.api.graph.persons import PersonCreateRequest
+from kristal.api.memory.context import ContextQueryRequest
+from kristal.api.memory.flush import MemoryFlushRequest
+from kristal.api.platform.admin import UserDeleteRequest
+from kristal.application.container import build_services, sql_context, sql_repos, memory_pipeline, assemble
+from kristal.domain.memory.base import MemoryModel, MemoryQuery, MemoryReader, RecallQuery, RecallRoute, RecallScope
+from kristal.domain.memory.external import ExternalChange, ExternalHit, ExternalMemoryModel, Ledger
+from kristal.domain.memory.lens import ASSESS_CONSUMER, AttentionLevel, FacetFocus, FacetSpec
+from kristal.domain.memory.model import BuildInput, Candidate, InputSegment, MemoryDraft, UserKey
+from kristal.domain.observation.model import SegmentChange
+from kristal.domain.ports import GenerationError, QuestionSpec, RateLimited
+from kristal.infrastructure.clients.sqlite import SQLite
+from kristal.infrastructure.llm.jev import MockDecisionModel, build_decision_model
+from kristal.infrastructure.llm.mock import MockGenerator
+from kristal.infrastructure.storage.catalog import bootstrap_catalog
+from kristal.infrastructure.storage.schema import ensure_schema
+from kristal.infrastructure.tasks.local import LocalTaskQueue, ManualClock
+
+BEIJING = timezone(timedelta(hours=8))
+BASE_TIME = datetime(2026, 12, 20, 14, 0, tzinfo=BEIJING)
+CALLER = Caller(app_id="assistant", account_domain="demo", user_id="u_lens", scopes=None, auth="aksk")
+
+
+def _ts(minutes: float) -> str:
+    return (BASE_TIME + timedelta(minutes=minutes)).isoformat()
+
+
+def _conv_item(subtype: str, ext_id: str, msgs: list[dict[str, Any]], *, thread: str | None = None,
+               title: str | None = None, ctx_info: dict[str, Any] | None = None, visibility: str = "app",
+               origin: str = "claude_code") -> dict[str, Any]:
+    payload: dict[str, Any] = {"messages": msgs}
+    if title:
+        payload["title"] = title
+    if ctx_info:
+        payload["context_info"] = ctx_info
+    return {
+        "schema_version": "1.0",
+        "kind": "conversation",
+        "kind_version": "1",
+        "subtype": subtype,
+        "external_id": ext_id,
+        "thread_id": thread or ext_id,
+        "occurred_at": msgs[0]["at"],
+        "visibility": visibility,
+        "source": {"origin": origin},
+        "payload": payload,
+    }
+
+
+def _doc_item(subtype: str, ext_id: str, title: str, text: str, *, minutes: float = 0,
+              author: str | None = None, visibility: str = "app") -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "title": title,
+        "content": [{"type": "text", "format": "markdown", "text": text}],
+    }
+    if author:
+        payload["author"] = author
+    return {
+        "schema_version": "1.0",
+        "kind": "document",
+        "kind_version": "1",
+        "subtype": subtype,
+        "external_id": ext_id,
+        "occurred_at": _ts(minutes),
+        "visibility": visibility,
+        "source": {"origin": "obsidian" if subtype == "note" else "web_clip"},
+        "payload": payload,
+    }
+
+
+def _settle(clock: ManualClock, queue: LocalTaskQueue, rounds: int = 8, step_seconds: float = 1800) -> None:
+    queue.run_until_idle()
+    for _ in range(rounds):
+        clock.advance(step_seconds)
+        queue.run_until_idle()
+
+
+# ==============================================================================
+# 1. JEV 客户端双协议（TypeSafe 原生 /systemone + OpenAI 仅 user 消息）与退避重试
+# ==============================================================================
+
+def test_jev_typesafe_native_and_openai_user_only_with_retries(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+
+    # A. TypeSafe 官方原生 /v1/systemone 协议 + 502 / 残缺响应自动重试恢复
+    ts_calls: list[dict[str, Any]] = []
+    attempt = {"n": 0}
+
+    def ts_handler(req: httpx.Request) -> httpx.Response:
+        assert str(req.url) == "https://api.typesafe.ai/v1/systemone"
+        assert req.headers["Authorization"] == "Bearer ts-key-123"
+        body = json.loads(req.content)
+        ts_calls.append(body)
+        attempt["n"] += 1
+        if attempt["n"] == 1:
+            return httpx.Response(502, text="bad gateway")
+        if attempt["n"] == 2:
+            # 模拟残缺响应（缺少 q_flag），客户端必须识别并继续重试
+            return httpx.Response(200, json={"model": "jev-latest", "answers": {}})
+        return httpx.Response(200, json={
+            "model": "jev-latest",
+            "answers": {
+                "q_level": {
+                    "type": "choice",
+                    "choice": "index",
+                    "confidence": 0.94,
+                    "probabilities": {"full": 0.04, "index": 0.94, "none": 0.02},
+                },
+                "q_flag": {"type": "noul", "noul": 0.88},
+            },
+            "usage": {"input_tokens": 120, "output_tokens": 18},
+        })
+
+    ts_model = build_decision_model(
+        {
+            "jev": {
+                "provider": "typesafe",
+                "base_url": "https://api.typesafe.ai/v1",
+                "api_key_env": "TS_KEY",
+                "model": "jev-latest",
+                "max_retries": 2,
+            }
+        },
+        {"TS_KEY": "ts-key-123"}.get,
+        client=httpx.Client(transport=httpx.MockTransport(ts_handler)),
+    )
+    qs = {
+        "q_level": QuestionSpec("choice", "Pick level", {"full": "A", "index": "B", "none": "C"}),
+        "q_flag": QuestionSpec("noul", "Has goal", {"true": "yes", "false": "no"}),
+    }
+    ans = ts_model.ask("Segment summary", qs, system="Global context")
+    assert attempt["n"] == 3
+    assert ans["q_level"]["choice"] == "index"
+    assert ans["q_flag"]["noul"] == 0.88
+    assert ts_calls[0]["state"] == "Global context\n\nSegment summary"
+
+    # B. OpenAI 兼容协议：传入 system 时严禁发 role="system"，必须合并进唯一一条 user 消息；429 转抛 RateLimited
+    oa_bodies: list[dict[str, Any]] = []
+
+    def oa_handler(req: httpx.Request) -> httpx.Response:
+        oa_bodies.append(json.loads(req.content))
+        if len(oa_bodies) == 1:
+            return httpx.Response(200, json={
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
+                    "q_flag": {"type": "noul", "noul": 0.42},
+                })}}],
+            })
+        return httpx.Response(429, text="rate limited")
+
+    oa_model = build_decision_model(
+        {"jev": {"provider": "openai", "base_url": "https://gw.example.com/v1", "api_key_env": "K", "model": "jev", "max_retries": 0}},
+        {"K": "sec"}.get,
+        client=httpx.Client(transport=httpx.MockTransport(oa_handler)),
+    )
+    res = oa_model.ask("Body text", {"q_flag": QuestionSpec("noul", "Check")}, system="Prefix")
+    assert res["q_flag"]["noul"] == 0.42
+    assert oa_bodies[0]["messages"] == [{"role": "user", "content": "Prefix\n\nBody text"}]
+    with pytest.raises(RateLimited):
+        oa_model.ask("Body text", {"q_flag": QuestionSpec("noul", "Check")})
+
+
+# ==============================================================================
+# 2. 切面声明发现、自定义第 3 切面零侵入挂载、多素材线分组与连续 index 折叠、密级前情隔离
+# ==============================================================================
+
+class _EmptyParams(BaseModel):
+    pass
+
+
+class _WorkDigestRoute(RecallRoute):
+    name = "all"
+
+    def recall(self, q: RecallQuery, scope: RecallScope, store: MemoryQuery) -> list[Candidate]:
+        recs = store.by_time(q.key, q.memory_type, scope.label_ids, q.time_lo, q.time_hi, ["day"], q.limit, scope.exclude)
+        return [Candidate(r.memory_id, i + 1, 1.0) for i, r in enumerate(recs)]
+
+
+class _CustomWorkMemory(MemoryModel):
+    """测试零侵入扩展第 3 种记忆切面：只关注技术与架构细节，完全不改公共编排。"""
+
+    memory_type = "work_digest"
+    params_model = _EmptyParams
+    debounce_seconds = 10
+    facet = FacetSpec(
+        title="工程技术日志",
+        what="用户的工程研发、架构设计方案与代码演进记录",
+        purpose="沉淀技术决策、性能指标与工程规范",
+        focus=(FacetFocus("tech", "架构设计与性能指标", "这段切片包含架构设计方案、压测指标或代码工程规矩"),),
+        ignore=("纯私人餐饮聚会、探亲看病等生活琐事",),
+        criteria_full="包含关键技术方案设计、代码排查细节或架构指标，需要保留完整技术原文",
+        criteria_index="简要提及项目进度但无具体技术方案细节",
+        criteria_none="纯个人生活与情感闲聊，无任何工程技术信息",
+    )
+
+    def routes(self) -> list[RecallRoute]:
+        return [_WorkDigestRoute()]
+
+    def affected_units(self, changes: Sequence[SegmentChange]) -> set[str]:
+        from kristal.domain import timeutil
+        return {f"work:{timeutil.local_day(c.start_at, c.utc_offset).isoformat()}" for c in changes}
+
+    def gather(self, key: UserKey, unit: str, reader: MemoryReader) -> BuildInput:
+        day_str = unit.split(":", 1)[1]
+        from datetime import date as _date
+        proj = reader.projected_on_day(key, self, _date.fromisoformat(day_str))
+        groups = reader.group_observations(key, proj)
+        ordered = [ps for g in groups for ps in g.segments]
+        primary = [
+            InputSegment.of(f"w{i}", ps.segment, reader.material(ps.segment), ps.segment.text,
+                            attention=str(ps.level), directive=ps.directive)
+            for i, ps in enumerate(ordered, 1)
+        ]
+        return BuildInput(key, unit, primary=tuple(primary))
+
+    def generate(self, inp: BuildInput, gen: Any, trace: str = "-") -> list[MemoryDraft]:
+        if inp.empty:
+            return []
+        lines = [f"[{s.attention}] {s.title} | text_len={len(s.text)}" for s in inp.primary]
+        return [MemoryDraft("\n".join(lines), {"count": len(inp.primary)}, min(s.start_at for s in inp.primary),
+                            max(s.end_at for s in inp.primary), tuple((s.segment_id, 1.0) for s in inp.primary), level="day")]
+
+    def order(self, records):
+        return list(records)
+
+    def present(self, record, render):
+        return {"content": render(record.content_template), **dict(record.data or {})}
+
+
+def test_multi_facet_attention_routing_observation_grouping_folding_and_privacy():
+    clock = ManualClock(BASE_TIME)
+    queue = LocalTaskQueue(clock)
+    captured_payloads: list[tuple[str, dict[str, Any]]] = []
+
+    class SpyGenerator(MockGenerator):
+        def run(self, spec, payload, *, trace="-"):
+            captured_payloads.append((spec.stage, payload))
+            return super().run(spec, payload, trace=trace)
+
+    # 自定义精准 JEV 决策器，验证同一份 Segment 在 3 种切面（life_timeline / social_graph / work_digest）上各取所需
+    def custom_jev(state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        is_ext_doc = "素材类型：document/doc" in state
+        is_agent = "素材类型：conversation/agent.session" in state
+        has_colleague = ("林工" in state) or ("小苏" in state)
+
+        levels = {
+            "life_timeline": "none" if is_ext_doc else ("index" if is_agent else "full"),
+            "social_graph": "none" if (is_ext_doc or (is_agent and not has_colleague)) else "full",
+            "work_digest": "full" if (is_ext_doc or is_agent) else "none",
+        }
+        out: dict[str, Any] = {}
+        for qk, q in questions.items():
+            if q["type"] == "choice":
+                mt = qk[: -len("__level")]
+                lv = levels.get(mt, "index")
+                opts = list(q["criteria"])
+                out[qk] = {"type": "choice", "choice": lv, "confidence": 0.95,
+                           "probabilities": {k: (1.0 if k == lv else 0.0) for k in opts}}
+            else:
+                mt = qk.split("__f__", 1)[0]
+                out[qk] = {"type": "noul", "noul": 0.05 if levels.get(mt) == "none" else 0.9}
+        return out
+
+    gen = SpyGenerator()
+    svc = build_services(
+        mock_data_dir=None,
+        public_base_url="http://test",
+        pipeline=True,
+        clock=clock,
+        queue=queue,
+        generator=gen,
+        debounce_seconds=10,
+        assign_delay=5,
+        social_delay=5,
+        extra_models=[_CustomWorkMemory()],
+        memory_types={"life_timeline": {"title": "个人自传与事件"}},
+    )
+    from kristal.infrastructure.mock.seed import load_seed
+    from pathlib import Path
+    load_seed(svc.ctx, Path(__file__).parent / "fixtures" / "mock_data")
+    # mock_data 里 assistant 的 AppProfile 显式锁死了 ["life_timeline", "social_graph"]；放开为全部启用切面以验证第 3 切面 work_digest
+    prof_data = dict(svc.ctx.profiles.get("assistant"))
+    prof_data.pop("memory_types", None)
+    svc.ctx.profiles.put("assistant", prof_data)
+    svc.ctx.routing.invalidate("assistant")
+    svc.ctx.decision = MockDecisionModel(decider=custom_jev)
+
+    # 1. GET /v1/memories/types 返回全部 3 个切面的声明与覆盖后的 title
+    mt_meta = {x["memory_type"]: x for x in svc.config.memory_types()["memory_types"]}
+    assert set(mt_meta) == {"life_timeline", "social_graph", "work_digest"}
+    assert mt_meta["life_timeline"]["facet"]["title"] == "个人自传与事件"
+    assert [f["key"] for f in mt_meta["life_timeline"]["facet"]["focus"]] == ["pursuit", "milestone", "scene", "inner"]
+    assert [f["key"] for f in mt_meta["social_graph"]["facet"]["focus"]] == ["identity", "interaction", "traits", "rapport"]
+
+    p_lin = svc.persons.create(CALLER, PersonCreateRequest(name="林工", relation_to_user="同事", description="负责眼镜端"))["person"]["person_id"]
+
+    # 2. 并发交错写入 4 条不同素材线（验证按 Observation 分组而非按分钟错落交织！）：
+    # - 线 A (transcript.ambient, 14:00 & 14:25 两段，跨过了中间插入的线 B)
+    # - 线 B (agent.session, 14:05..14:20，共 64 条消息切成 seq=0, seq=1 两段连续 index，且 seq=0 密级 private、seq=1 密级 app 测试前情密级隔离)
+    # - 线 C (document/doc, 14:12 外部技术白皮书 -> life_timeline & social_graph 全为 none，work_digest 为 full)
+    # - 线 D (document/note, 14:30 个人搬家笔记 -> life_timeline & social_graph 为 full，work_digest 为 none)
+    amb_msgs_1 = [
+        {"id": "am1", "role": "user", "at": _ts(0), "content": [{"type": "text", "text": "今天终于把旧房钥匙退掉了。"}]},
+        {"id": "am2", "role": "participant", "at": _ts(0.5), "sender": {"id": "spk_friend"}, "content": [{"type": "text", "text": "住五年确实舍不得，晚上去庆祝下。"}]},
+    ]
+    amb_msgs_2 = [
+        {"id": "am3", "role": "user", "at": _ts(25), "content": [{"type": "text", "text": "下周三前还得寄出猫咪检疫材料。"}]},
+    ]
+    agent_msgs = []
+    for i in range(30):
+        # seq=0 消息标为 once（比 seq=1 的 app 更严！验证 social_graph 消费 seq=1 时绝不泄露 once 的 seq=0 前情）
+        agent_msgs.append({"id": f"ag_u_{i}", "role": "user", "at": _ts(5 + i * 0.2), "visibility": "once",
+                           "content": [{"type": "text", "text": f"排查第 {i} 组 PDF 图片过滤阈值 SECRET_PRIVATE_CODE_{i}"}]})
+        agent_msgs.append({"id": f"ag_a_{i}", "role": "assistant", "at": _ts(5.1 + i * 0.2), "visibility": "once",
+                           "content": [{"type": "text", "text": f"已通过第 {i} 组断言"}]})
+    # seq=1（第 61..64 条，visibility="app"）提到同事林工
+    agent_msgs.extend([
+        {"id": "ag_u_30", "role": "user", "at": _ts(18), "visibility": "app",
+         "content": [{"type": "text", "text": "代码全部跑通了，明天上午十点跟林工联调接口"}],
+         "sender": {"id": "me"}},
+        {"id": "ag_a_30", "role": "assistant", "at": _ts(18.2), "visibility": "app",
+         "content": [{"type": "text", "text": "好的，已记下与林工联调。"}]},
+    ])
+    # 同时给林工挂一条显式对话确保名字解析，或让文本直接提到林工
+    ext_doc = _doc_item("doc", "doc-raft", "Raft 多副本选主协议规范", "纯外部技术白皮书 HEARTBEAT_TIMEOUT=150ms", minutes=12, author="架构委员会")
+    personal_note = _doc_item("note", "note-mom", "回家待办", "妈妈说膝盖又疼了，元旦回家带妈妈去医院复查膝盖。", minutes=30)
+
+    svc.items.write_batch(CALLER, ItemsBatchRequest(items=[
+        _conv_item("transcript.ambient", "amb-part1", amb_msgs_1, thread="th-ambient", origin="wearable"),
+        _conv_item("agent.session", "ag-sess", agent_msgs, thread="th-claude", title="解包器开发",
+                   ctx_info={"cwd": "/repo/kristal", "git_branch": "feat/lens"}),
+        ext_doc,
+        _conv_item("transcript.ambient", "amb-part2", amb_msgs_2, thread="th-ambient", origin="wearable"),
+        personal_note,
+    ]))
+    _settle(clock, queue, rounds=6, step_seconds=600)
+
+    rt = svc.ctx.pipeline
+    assert rt.cursors.get("demo", "u_lens", ASSESS_CONSUMER) == rt.segments.latest_revision("demo", "u_lens")
+
+    # 3. 核验中间产物：日叙事 life_timeline.write 收到的 payload
+    write_payloads = [p for stg, p in captured_payloads if stg == "life_timeline.write" and "segments" in p]
+    assert write_payloads, "应已生成日叙事"
+    day_pl = write_payloads[-1]
+
+    # (a) 外部白皮书 doc-raft 被判为 none，彻底不进入日叙事输入与配料表
+    all_titles = [s["title"] for s in day_pl["segments"]]
+    assert not any("Raft" in t for t in all_titles)
+
+    # (b) 多条 Observation 按素材线分组依次排列（L1 完整两段紧挨着，不把 L2 插在 L1 两段中间！）
+    line_seq = [s["line"] for s in day_pl["segments"]]
+    seen_lines: list[str] = []
+    for ln in line_seq:
+        if not seen_lines or seen_lines[-1] != ln:
+            assert ln not in seen_lines, f"同一条素材线的段必须连续分组，实际出现了错落交织：{line_seq}"
+            seen_lines.append(ln)
+
+    # (c) agent.session 的两段都是 index：text 全部被清空为 ""，且渲染产物折叠为「连续事项概览」
+    ag_segs_in_day = [s for s in day_pl["segments"] if s["attention"] == "index"]
+    assert len(ag_segs_in_day) == 2
+    assert all(s["text"] == "" for s in ag_segs_in_day)
+    from kristal.domain.memory.types.life_timeline.prompts import _material_day
+    rendered_day_prompt = _material_day({**day_pl, "persons": "—"})
+    assert "连续事项概览" in rendered_day_prompt
+    assert "SECRET_PRIVATE_CODE_" not in rendered_day_prompt
+
+    # (d) social_graph.extract：跳过了 private 的 seq=0 (none)，只消费了 app 的 seq=1 (full)，且严守密级未把 private 的 seq=0 拼入前情！
+    sg_payloads = [p for stg, p in captured_payloads if stg == "social_graph.extract"]
+    assert sg_payloads
+    for sp in sg_payloads:
+        for seg_item in sp["segments"]:
+            assert "SECRET_PRIVATE_CODE_" not in (seg_item.get("thread_context") or "")
+
+    # (e) 第 3 种切面 work_digest：只收了 agent.session + document/doc（full 保留完整原文），剔除了生活闲聊与个人笔记！
+    work_mem = rt.memories.get("demo", "u_lens", "work_digest", "work:2026-12-20")
+    assert work_mem is not None
+    assert work_mem.data["count"] == 3  # 2 段 agent.session + 1 段外部 Raft 文档
+    assert "text_len=0" not in work_mem.content_template
+
+    # (f) Workbench 总览与段列表完整展示 memory.assess 游标及每段在 3 个切面上的关注档位
+    wb_ov = svc.workbench.overview("demo", "u_lens")
+    assert any(c.consumer == ASSESS_CONSUMER and c.cursor == wb_ov.pipeline.latest_revision for c in wb_ov.pipeline.consumers)
+    wb_segs = svc.workbench.segments("demo", "u_lens", 20, None).items
+    doc_wb = next(x for x in wb_segs if x.meta["item_kind"] == "document/doc")
+    assert doc_wb.meta["attentions"]["life_timeline"]["level"] == "none"
+    assert doc_wb.meta["attentions"]["work_digest"]["level"] == "full"
+    assert p_lin  # keep reference
+
+
+# ==============================================================================
+# 3. 同素材线非更严前情自动补齐 + 原文删除撤回 + JEV 连续失败第 3 次降级保活 + 注销清理
+# ==============================================================================
+
+def test_thread_context_lineage_jev_degradation_and_deletion_retraction():
+    clock = ManualClock(BASE_TIME)
+    queue = LocalTaskQueue(clock)
+    gen = MockGenerator()
+    svc = build_services(
+        mock_data_dir=None, public_base_url="http://test", pipeline=True,
+        clock=clock, queue=queue, generator=gen, debounce_seconds=5, assign_delay=2, social_delay=2,
+    )
+    from kristal.infrastructure.mock.seed import load_seed
+    from pathlib import Path
+    load_seed(svc.ctx, Path(__file__).parent / "fixtures" / "mock_data")
+
+    # Part A: JEV 前 2 次抛 GenerationError（游标卡住等待重试），第 3 次自动降级为 level=index, degraded=True 推进下游！
+    jev_calls = {"n": 0}
+
+    def flaky_jev(state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        jev_calls["n"] += 1
+        if jev_calls["n"] <= 2:
+            raise GenerationError("JEV gateway 503")
+        return None  # 第 3 次之后走正常判别（但测一次纯失败直达第 3 次降级）
+
+    def always_down_jev(state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        jev_calls["n"] += 1
+        raise GenerationError("JEV cluster down")
+
+    svc.ctx.decision = MockDecisionModel(decider=always_down_jev)
+    [r_note] = svc.items.write_batch(
+        CALLER,
+        ItemsBatchRequest(items=[_doc_item("note", "deg-note-1", "年度总结", "今年终于完成了系统重构，决定明年去新加坡发展。")]),
+    )["results"]
+    rt = svc.ctx.pipeline
+
+    # 队列推进完 T1/T2 切段后，拦截 T2.5 AssessSegments：前 2 次抛异常重试，游标仍为 0；第 3 次触发降级写入 index + degraded=1！
+    from kristal.application.pipeline.tasks import TaskName
+    from kristal.domain.models import Lane
+    from kristal.domain.ports import Task
+    # 先把 T1 和 T2 推进完，生成待评估段（此时 JEV 持续报错，queue.run_until_idle 会在 AssessSegments 处抛错）
+    clock.advance(5)
+    for _ in range(10):
+        heap = queue._heaps["*"]
+        if not heap:
+            break
+        _, _, nxt = heap[0]
+        if nxt.name == TaskName.ASSESS:
+            break
+        import heapq as _hq
+        _hq.heappop(heap)
+        rt.dispatcher.handle(nxt)
+    queue._heaps["*"].clear()
+    assess_task = Task(TaskName.ASSESS, {"account_domain": "demo", "user_id": "u_lens"}, "assess:demo:u_lens", Lane.RT, "-")
+    with pytest.raises(GenerationError):
+        rt.dispatcher.handle(assess_task)
+    assert rt.cursors.get("demo", "u_lens", ASSESS_CONSUMER) == 0
+    with pytest.raises(GenerationError):
+        rt.dispatcher.handle(assess_task)
+    assert rt.cursors.get("demo", "u_lens", ASSESS_CONSUMER) == 0
+
+    # 第 3 次执行：不再抛异常，自动降级为 index (degraded=True) 并唤醒 T3！
+    rt.dispatcher.handle(assess_task)
+    assert rt.cursors.get("demo", "u_lens", ASSESS_CONSUMER) >= 1
+    _settle(clock, queue, rounds=4, step_seconds=60)
+
+    [seg_deg] = rt.segments.using_items("demo", "u_lens", [r_note["item_id"]])
+    att_row = rt.attentions.get_for_type("demo", "u_lens", "life_timeline", [seg_deg.segment_id])[seg_deg.segment_id]
+    assert att_row.level is AttentionLevel.INDEX and att_row.degraded is True
+    assert rt.memories.get("demo", "u_lens", "life_timeline", "day:2026-12-20") is not None
+
+    # Part B: 同会话跳段前情血缘（seq=0 app 判 none，seq=1 app 判 full -> seq=1 带上 seq=0 前情，删除后彻底撤回）
+    def skip_first_seg_jev(state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        is_first = "第一段背景铺垫" in state
+        out: dict[str, Any] = {}
+        for qk, q in questions.items():
+            if q["type"] == "choice":
+                lv = "none" if is_first else "full"
+                opts = list(q["criteria"])
+                out[qk] = {"type": "choice", "choice": lv, "confidence": 1.0,
+                           "probabilities": {k: (1.0 if k == lv else 0.0) for k in opts}}
+            else:
+                out[qk] = {"type": "noul", "noul": 0.1 if is_first else 0.9}
+        return out
+
+    svc.ctx.decision = MockDecisionModel(decider=skip_first_seg_jev)
+    [r1, r2] = svc.items.write_batch(CALLER, ItemsBatchRequest(items=[
+        _conv_item("transcript.ambient", "ctx-p1", [
+            {"id": "c1", "role": "user", "at": _ts(60), "content": [{"type": "text", "text": "第一段背景铺垫：林工负责智能眼镜固件。"}]},
+        ], thread="th-ctx-1", origin="wearable"),
+        # 间隔 20 分钟触发切成第 2 段 seq=1
+        _conv_item("transcript.ambient", "ctx-p2", [
+            {"id": "c2", "role": "user", "at": _ts(80), "content": [{"type": "text", "text": "刚才说的那个人明天来联调。"}]},
+        ], thread="th-ctx-1", origin="wearable"),
+    ]))["results"]
+    _settle(clock, queue, rounds=5, step_seconds=600)
+
+    day_mem = rt.memories.get("demo", "u_lens", "life_timeline", "day:2026-12-20")
+    assert day_mem is not None
+    [s_first] = rt.segments.using_items("demo", "u_lens", [r1["item_id"]])
+    # 虽然 s_first 被判为 none 未作为主段，但因作为同线前情参与了 s_second，必须以权重 0.0 记入 day_mem.sources 保住溯源血缘！
+    src_dict = dict(day_mem.sources)
+    assert s_first.segment_id in src_dict and src_dict[s_first.segment_id] == 0.0
+
+    # 删除全部 3 条原文：REMOVE 不受 none 阻拦，日叙事记忆被彻底撤回删除！
+    for iid in (r_note["item_id"], r1["item_id"], r2["item_id"]):
+        svc.items.delete(CALLER, iid)
+    _settle(clock, queue, rounds=5, step_seconds=600)
+    assert rt.memories.get("demo", "u_lens", "life_timeline", "day:2026-12-20") is None
+
+    # 注销用户：kristal_segment_attention 表记录被彻底清空
+    svc.admin.delete_user(UserDeleteRequest(account_domain="demo", user_id="u_lens"))
+    assert rt.attentions.get_for_segments("demo", "u_lens", [seg_deg.segment_id, s_first.segment_id]) == {}
+
+
+# ==============================================================================
+# 4. 外部记忆框架（ExternalMemoryModel）默认接入原子事实切面（none 拦截 / index 喂 points / full 喂轮次）
+# ==============================================================================
+
+class _FakeExternalAdapter(ExternalMemoryModel):
+    memory_type = "mem0"
+    rewrite_replaces = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.store: dict[str, dict[str, str]] = {}
+        self.applied_batches: list[list[str]] = []
+
+    def apply(self, namespace: str, changes: Sequence[ExternalChange], ledger: Ledger) -> dict[str, list[str]]:
+        ns = self.store.setdefault(namespace, {})
+        batch_texts: list[str] = []
+        ids: dict[str, list[str]] = {}
+        for i, c in enumerate(changes):
+            assert c.new is not None
+            mid = f"ext_{c.ref}_{len(self.applied_batches)}_{i}"
+            ns[mid] = c.new.text
+            batch_texts.append(c.new.text)
+            ids[c.ref] = [mid]
+        self.applied_batches.append(batch_texts)
+        return ids
+
+    def delete_ids(self, namespace: str, ids: Sequence[str]) -> bool:
+        ns = self.store.get(namespace, {})
+        for i in ids:
+            ns.pop(i, None)
+        return True
+
+    def search(self, namespace: str, query: str, limit: int, *, time_range=(None, None)) -> list[ExternalHit]:
+        ns = self.store.get(namespace, {})
+        return [ExternalHit(k, v, 0.9) for k, v in list(ns.items())[:limit] if not query or query in v]
+
+    def drop(self, namespace: str) -> None:
+        self.store.pop(namespace, None)
+
+
+def test_external_memory_framework_uses_default_atomic_fact_lens():
+    clock = ManualClock(BASE_TIME)
+    queue = LocalTaskQueue(clock)
+    fake_ext = _FakeExternalAdapter()
+    svc = build_services(
+        mock_data_dir=None, public_base_url="http://test", pipeline=True,
+        clock=clock, queue=queue, generator=MockGenerator(), debounce_seconds=5,
+        extra_models=[fake_ext],
+        memory_types={"mem0": {"enabled": True}},  # 不手写 sources / lens_enabled，验证默认开启原子事实切面与全品类准入
+    )
+    from kristal.infrastructure.mock.seed import load_seed
+    from pathlib import Path
+    load_seed(svc.ctx, Path(__file__).parent / "fixtures" / "mock_data")
+
+    # 写入 4 种内容：
+    # 1) 纯外部白皮书 doc -> JEV 判 none -> 0 条进入 mem0
+    # 2) 用户参与的技术文档（设置 JEV 判为 index） -> 静态长文在 index 下只把精炼 `- 要点`（pts:<seg_id>）送进 mem0
+    # 3) agent.session -> 保留逐条 msg:<id> 幂等增量账本
+    # 4) 个人搬家笔记 note -> JEV 判 full -> 完整送入 mem0
+    orig_decider = svc.ctx.decision.ask
+
+    def ext_jev(state: str, questions: dict[str, dict[str, Any]], **kw: Any) -> dict[str, Any]:
+        res = orig_decider(state, questions, **kw)
+        if "长篇复盘纪要" in state and "mem0__level" in res:
+            res["mem0__level"]["choice"] = "index"
+        return res
+
+    svc.ctx.decision = MockDecisionModel(decider=ext_jev)
+    [r_doc, r_idx_doc, r_ag, r_note] = svc.items.write_batch(CALLER, ItemsBatchRequest(items=[
+        _doc_item("doc", "ext-whitepaper", "Kafka 零拷贝原理", "sendfile 系统调用细节", minutes=1),
+        _doc_item("doc", "ext-idx-doc", "长篇复盘纪要", "\n".join(f"第{i}节结论：采用双写对账" for i in range(8)) + "\n附录原始堆栈：FULL_RAW_DUMP_999", minutes=3),
+        _conv_item("agent.session", "ext-agent", [
+            {"id": "m1", "role": "user", "at": _ts(5), "content": [{"type": "text", "text": "以后修改解包器先补单测再改实现"}]},
+            {"id": "m2", "role": "assistant", "at": _ts(5.2), "content": [{"type": "text", "text": "好的，已记下"}]},
+        ], thread="th-ext-ag"),
+        _doc_item("note", "ext-note", "饮食偏好", "我对花生过敏，平时最喜欢喝冰美式。", minutes=20),
+    ]))["results"]
+    _settle(clock, queue, rounds=5, step_seconds=600)
+
+    all_stored = [txt for ns in fake_ext.store.values() for txt in ns.values()]
+    assert not any("sendfile" in t for t in all_stored), "none 档外部文档不应写入外部记忆框架"
+    assert not any("FULL_RAW_DUMP_999" in t for t in all_stored), "index 档长文档不应把原始大段长文送进外部框架"
+    assert any(t.startswith("- ") for t in all_stored), "index 档静态文档应以精炼要点（pts:）写入外部记忆框架"
+    assert any("先补单测再改实现" in t for t in all_stored), "对话类保留逐条消息同步"
+    assert any("花生过敏" in t for t in all_stored), "full 档个人笔记应写入外部记忆框架"
+
+    # 删除 index 文档与 agent.session 原文：pts:<seg_id> 与 msg:<id> 单元均被精确按 ID 删除撤回！
+    svc.items.delete(CALLER, r_idx_doc["item_id"])
+    svc.items.delete(CALLER, r_ag["item_id"])
+    _settle(clock, queue, rounds=4, step_seconds=600)
+    remaining = [txt for ns in fake_ext.store.values() for txt in ns.values()]
+    assert len(remaining) == 1 and "花生过敏" in remaining[0]
+    assert r_doc and r_note
+
+
+# ==============================================================================
+# 5. 多线程 Worker + SQLite WAL 持久化下多用户多类型高并发写入、Flush、删除与查询压测
+# ==============================================================================
+
+def test_concurrent_multi_user_multi_kind_pipeline_and_flush_safety(tmp_path):
+    db = SQLite(path=tmp_path / "concurrent_lens.sqlite3")
+    ensure_schema(db)
+    ctx = sql_context(db, "http://test")
+    bootstrap_catalog(ctx)
+    from kristal.infrastructure.mock.seed import load_seed
+    from pathlib import Path
+    load_seed(ctx, Path(__file__).parent / "fixtures" / "mock_data")
+
+    from kristal.domain.ports import NoopMediaAnalyzer, NoopMediaDescriber
+    from kristal.infrastructure.tasks.local import SystemClock
+    from kristal.infrastructure.observation.file_unpacker import XbergFileUnpacker
+    from kristal.application.container import memory_retrieval
+    from kristal.application.graph.support import attach_profiles
+    from kristal.infrastructure.storage.mysql.standalone import SqlVectorIndex
+
+    gen = MockGenerator()
+    ctx.decision = MockDecisionModel()
+    ctx.media_describer = NoopMediaDescriber()
+    ctx.media_analyzer = NoopMediaAnalyzer()
+    ctx.file_unpacker = XbergFileUnpacker()
+    ctx.retrieval = memory_retrieval(gen)
+    ctx.retrieval.vectors = SqlVectorIndex(db)
+    repos = sql_repos(db)
+    ctx.derived = [repos.memories, repos.dirty, repos.cursors, repos.attentions, repos.labels,
+                   repos.segments, repos.observations, repos.life_events, repos.social_graph]
+    attach_profiles(ctx, gen, interpretation=False)
+
+    clock = SystemClock()
+    queue = LocalTaskQueue(clock, autostart=True, workers={"main": 6, "heavy": 6})
+    try:
+        from kristal.domain.observation.kinds.common import GapDurationSegmentation
+        rt = memory_pipeline(
+            ctx, clock, queue, gen, repos=repos,
+            segmentation=GapDurationSegmentation(silence=0),
+            debounce_seconds=0, assign_delay=0, social_delay=0,
+        )
+        svc = assemble(ctx, rt.models)
+
+        users = [f"u_conc_{i}" for i in range(6)]
+
+        def _drive_user(uid: str) -> dict[str, Any]:
+            c = Caller(app_id="assistant", account_domain="demo", user_id=uid, scopes=None, auth="aksk")
+            # 并发写入 4 种不同类型（含会被判 none 的外部 doc、判 index 的 agent.session、判 full 的 ambient 与 note）
+            res = svc.items.write_batch(c, ItemsBatchRequest(items=[
+                _conv_item("transcript.ambient", f"{uid}-amb", [
+                    {"id": "m1", "role": "user", "at": _ts(0), "content": [{"type": "text", "text": f"{uid} 今天和小苏商量周六搬家。"}]},
+                    {"id": "m2", "role": "participant", "at": _ts(0.2), "sender": {"id": "spk_su"}, "content": [{"type": "text", "text": "好的，那我约搬家公司。"}]},
+                ], thread=f"{uid}-th-amb", origin="wearable"),
+                _conv_item("agent.session", f"{uid}-ag", [
+                    {"id": "a1", "role": "user", "at": _ts(3), "content": [{"type": "text", "text": f"{uid} 重构并发队列锁粒度"}]},
+                    {"id": "a2", "role": "assistant", "at": _ts(3.1), "content": [{"type": "text", "text": "测试全部通过"}]},
+                ], thread=f"{uid}-th-ag"),
+                _doc_item("doc", f"{uid}-doc", "外部Linux内核文档", "epoll 红黑树实现原理", minutes=5, author="内核组"),
+                _doc_item("note", f"{uid}-note", "生活备忘", f"{uid} 提醒自己元旦带妈妈检查膝盖。", minutes=8),
+            ]))["results"]
+
+            # 并发发起强制 flush，同时夹杂高频 context 查询与段查询
+            fl = svc.memory_flush.flush(c, MemoryFlushRequest())
+            for _ in range(150):
+                _ = svc.context.query(c, ContextQueryRequest(query="搬家 膝盖"))
+                st = svc.memory_flush.get_flush(c, fl["flush_id"])
+                if st["status"] in ("done", "failed"):
+                    break
+                import time as _time
+                _time.sleep(0.05)
+            assert st["status"] == "done", st
+            return {"uid": uid, "doc_item": res[2]["item_id"]}
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            outcomes = list(pool.map(_drive_user, users))
+
+        # 核验全部 6 个并发用户的游标全部追平、外部文档被判 none 过滤、有效记忆全部生成且无串户！
+        for item in outcomes:
+            uid = item["uid"]
+            latest_rev = rt.segments.latest_revision("demo", uid)
+            assert latest_rev >= 4
+            assert rt.cursors.get("demo", uid, ASSESS_CONSUMER) == latest_rev
+            assert rt.cursors.get("demo", uid, "life_timeline") == latest_rev
+            assert rt.cursors.get("demo", uid, "social_graph") == latest_rev
+            day_mem = rt.memories.get("demo", uid, "life_timeline", "day:2026-12-20")
+            assert day_mem is not None
+            [doc_seg] = rt.segments.using_items("demo", uid, [item["doc_item"]])
+            att = rt.attentions.get_for_type("demo", uid, "life_timeline", [doc_seg.segment_id])[doc_seg.segment_id]
+            assert att.level is AttentionLevel.NONE
+            assert doc_seg.segment_id not in dict(day_mem.sources)
+    finally:
+        queue.close()
+        db.close()

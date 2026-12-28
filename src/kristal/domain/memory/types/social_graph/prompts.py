@@ -83,14 +83,24 @@ def _render_extract(p: dict[str, Any]) -> str:
         parts.append("【已知的角色间关系（已有记录，无新增事实或关系变化时切勿重复输出）】\n" + p["known_peers_text"])
     segs = []
     for s in p.get("segments") or []:
-        head = f"[{s['ref']}] 日期：{s['day']} {s['time']}｜素材：{s['material']}｜标题：{s['title']}"
-        body = (f"来源：{s['source']}\n" if s.get("source") else "") + f"概括：{s['summary']}"
+        prefix = (
+            f"【素材线 {s.get('line', '')} 前序背景（仅作上下文指代承接，不要重复提取）】\n{s['thread_context']}\n\n"
+            if s.get("thread_context") else ""
+        )
+        line_tag = f" · {s['line']}" if s.get("line") else ""
+        head = f"[{s['ref']}{line_tag}] 日期：{s['day']} {s['time']}｜素材：{s['material']}｜标题：{s['title']}"
+        rows = []
+        if s.get("source"):
+            rows.append(f"来源：{s['source']}")
+        if s.get("directive"):
+            rows.append(f"关注指引：{s['directive']}")
+        rows.append(f"概括：{s['summary']}")
         if s.get("points"):
-            body += "\n要点：\n" + "\n".join(f"- {x}" for x in s["points"])
+            rows.append("要点：\n" + "\n".join(f"- {x}" for x in s["points"]))
         if s.get("text"):
-            body += f"\n原文：\n{s['text']}"
-        segs.append(f"{head}\n{body}")
-    parts.append("【本批观察片段】\n\n" + "\n\n---\n\n".join(segs))
+            rows.append(f"原文：\n{s['text']}")
+        segs.append(prefix + head + "\n" + "\n".join(rows))
+    parts.append("【本批观察片段（按素材线分组依次排列）】\n\n" + "\n\n---\n\n".join(segs))
     return "\n\n".join(parts)
 
 

@@ -19,6 +19,7 @@ from ..scopes import scope_matches
 from ..graph.directory import PersonCard
 from ..observation.model import Segment, SegmentChange
 from ..ports import Generator, VectorHit
+from .lens import FacetSpec, ObservationGroup, ProjectedChanges, ProjectedSegment
 from .model import BuildInput, Candidate, MemoryDraft, MemoryRecord, UserKey
 
 
@@ -65,6 +66,26 @@ class MemoryReader(Protocol):
 
     def active_consumers(self) -> frozenset[str]:
         """当前运行时已启用的记忆类型及其后续任务消费者名字集合；未启用的消费者在依赖等待时自动忽略。"""
+        ...
+
+    # ---- 认知透镜公共切面（所有记忆类型消费 Segment 的统一入口，decisions/0002） ----
+    def projected_changes(self, key: UserKey, model: "MemoryModel", after_revision: int,
+                          limit: int) -> ProjectedChanges:
+        """读取对 model 有效的增量段变化：自动对齐 memory.assess 安全水线、无条件保留 REMOVE、滤除 attention=none 的 ADD。"""
+        ...
+
+    def project_segments(self, key: UserKey, model: "MemoryModel",
+                         segments: Sequence[Segment]) -> list[ProjectedSegment]:
+        """将候选段按 model 的认知透镜裁剪：剔除 none；index 清空 text 只留索引与 directive；full 保留完整 text。"""
+        ...
+
+    def projected_on_day(self, key: UserKey, model: "MemoryModel", day: date) -> list[ProjectedSegment]:
+        """挂在用户这一天、经 model 认知透镜过滤与裁剪后的有效段列表。"""
+        ...
+
+    def group_observations(self, key: UserKey,
+                           projected: Sequence[ProjectedSegment]) -> list[ObservationGroup]:
+        """按 observation_id 分组依次排列，并为存在跳段前序的素材线组头自动补齐密级安全的同线前情。"""
         ...
 
 
@@ -272,6 +293,13 @@ class MemoryModel(ABC):
         return []
 
     default_enabled: ClassVar[bool] = True   # 没在 [memory_types.<名字>] 里写 enabled 时启不启用；外部记忆框架默认不启用
+    # 认知透镜声明（decisions/0002）：说明这种记忆是什么、关注什么、忽略什么；None 表示不走 JEV 评估、按 sources 直通
+    facet: FacetSpec | None = None
+    lens_enabled: bool = True
+
+    @property
+    def uses_lens(self) -> bool:
+        return self.lens_enabled and self.facet is not None
 
     def configure(self, options: Mapping[str, Any]) -> None:
         """部署级配置 [memory_types.<名字>.options]：类型自己的配置项（外部记忆框架的连接、模型等）。默认不接受任何配置。"""

@@ -291,13 +291,13 @@ def test_sweeper_resubmits_lost_signals(env):
     held = locker.acquire("sweep:0", 60)
     assert sw.sweep_shard(0) == {}  # 别的实例持有租约
     held.release()
-    # 落后的：两种内置记忆类型的 T3 游标 + 各自的后续任务游标（life_timeline.assign、social_graph.extract），共 4 个
-    assert sw.sweep_shard(0) == {"stuck": 1, "lagging": 4, "dirty": 1}
-    assert {t.name for t, _ in queue.sent} == {"item.process", "memory.consume", "memory.build",
+    # 落后的：认知透镜前哨游标（memory.assess）+ 两种内置记忆类型的 T3 游标 + 各自的后续任务游标，共 5 个
+    assert sw.sweep_shard(0) == {"stuck": 1, "lagging": 5, "dirty": 1}
+    assert {t.name for t, _ in queue.sent} == {"item.process", "memory.assess", "memory.consume", "memory.build",
                                                "life_timeline.assign", "social_graph.extract"}
     # 补发固定走批量车道；T4 和后续任务在耗时池里，所以是 heavy-bulk
-    assert {t.name: t.queue for t, _ in queue.sent} == {"item.process": "bulk", "memory.consume": "bulk",
-                                                        "memory.build": "heavy-bulk",
+    assert {t.name: t.queue for t, _ in queue.sent} == {"item.process": "bulk", "memory.assess": "bulk",
+                                                        "memory.consume": "bulk", "memory.build": "heavy-bulk",
                                                         "life_timeline.assign": "heavy-bulk",
                                                         "social_graph.extract": "heavy-bulk"}
     assert Sweeper(p, Source(), MemoryLocker()).sweep_all()["stuck"] == 1

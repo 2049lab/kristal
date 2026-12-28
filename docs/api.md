@@ -3033,7 +3033,7 @@ GET /v1/types?kind=media
 ```
 
 ### `GET /v1/memories/types`
-列出当前部署已启用的记忆切面及其默认订阅的数据类型范围（`sources`）。
+列出当前部署已启用的记忆切面、订阅范围（`sources`）及各切面声明的关注边界。
 
 **认证**：免认证（可不带凭证；带了凭证也不校验签名，不带用户）。
 
@@ -3051,13 +3051,43 @@ GET /v1/types?kind=media
 |---|---|---|---|
 | `memory_type` | `string` | 是 | 记忆类型标识，如 `life_timeline`、`social_graph`、`mem0` |
 | `mode` | `enum` | 是 | `builtin`（内置模型）或 `external`（外部记忆框架适配器） |
-| `sources` | `string[]` | 是 | 该记忆类型消费的 `kind/subtype` 模式列表（如 `["conversation/transcript.ambient", "media/audio"]`） |
+| `sources` | `string[]` | 是 | 硬边界允许的 `kind/subtype` 模式列表（默认 `["*/*"]`） |
+| `lens_enabled` | `boolean` | 是 | 是否启用认知透镜按内容分档（`none` / `index` / `full`）消费 |
+| `facet` | `object` | 否 | 切面声明：`{ "title", "what", "purpose", "focus": [{ "key", "label", "statement" }], "ignore": [...] }`；未声明切面的自定义类型不返回 |
 
 ```json
 {
   "memory_types": [
-    { "memory_type": "life_timeline", "mode": "builtin", "sources": ["conversation/transcript.ambient", "media/audio"] },
-    { "memory_type": "social_graph", "mode": "builtin", "sources": ["conversation/*", "media/audio"] }
+    {
+      "memory_type": "life_timeline",
+      "mode": "builtin",
+      "sources": ["*/*"],
+      "lens_enabled": true,
+      "facet": {
+        "title": "人生叙事与人生事件",
+        "what": "以用户本人为主角的长期人生自传（日/月/年章节）与持续推进的人生事件线",
+        "purpose": "记录用户真实经历的生活现场、目标推进、重要抉择、处境变迁与心境脉络",
+        "focus": [
+          { "key": "pursuit", "label": "目标与项目推进", "statement": "这段切片记录了用户本人正在推进的工作项目、学习创作或具体目标的行动与进展" }
+        ],
+        "ignore": ["具体的代码实现、报错堆栈与技术参数细节", "无用户本人参与的纯外部参考文档、论文或压测报告"]
+      }
+    },
+    {
+      "memory_type": "social_graph",
+      "mode": "builtin",
+      "sources": ["*/*"],
+      "lens_enabled": true,
+      "facet": {
+        "title": "社交图谱记忆",
+        "what": "以用户本人为中心的现实人际关系网络与人物关系记忆卡",
+        "purpose": "识别用户现实生活中认识的具体人物，追踪彼此身份关系、共同经历、人物特点与亲疏演变",
+        "focus": [
+          { "key": "identity", "label": "人物身份与关系定位", "statement": "这段切片出现了用户现实熟人（亲友、伴侣、同事、合作方）的身份、职责或与用户的关系" }
+        ],
+        "ignore": ["仅用户与 AI 助手之间的纯技术问答且未提及现实他人", "外部文档署名作者、公众人物或一次性陌生服务人员"]
+      }
+    }
   ]
 }
 ```

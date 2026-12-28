@@ -79,7 +79,15 @@ class ConfigAppService:
         out = []
         for model in self.memory_models:
             mode = "external" if isinstance(model, ExternalMemoryModel) else "builtin"
-            out.append({"memory_type": model.memory_type, "mode": mode, "sources": list(model.sources)})
+            entry: dict = {
+                "memory_type": model.memory_type,
+                "mode": mode,
+                "sources": list(model.sources),
+                "lens_enabled": model.uses_lens,
+            }
+            if model.facet is not None:
+                entry["facet"] = model.facet.to_public()
+            out.append(entry)
         return {"memory_types": out}
 
     def put_type(self, caller: Caller | None, kind: str, subtype: str, definition: TypeDefinition,

@@ -34,7 +34,7 @@ def _models(overrides=None):
 # ---------------- 部署级 ----------------
 
 def test_deployment_level_overrides_sources_and_can_disable():
-    assert _models().get("life_timeline").sources == ("conversation/transcript.ambient", "media/audio")
+    assert _models().get("life_timeline").sources == ("*/*",)
     m = _models({"life_timeline": {"sources": ["conversation/agent.session"]}}).get("life_timeline")
     assert m.sources == ("conversation/agent.session",) and m.consumes("conversation", "agent.session")
     assert not m.consumes("conversation", "transcript.ambient")

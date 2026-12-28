@@ -28,6 +28,7 @@ from ..graph.directory import ME, PersonCard
 from ..observation.model import FILE_BLOCKS, Segment, SegmentChange, render_content_text
 from ..ports import Generator
 from .base import MemoryModel, MemoryReader, RecallQuery, RecallScope, MemoryQuery
+from .lens import EXTERNAL_FACT_FACET
 from .model import BuildInput, Candidate, MemoryDraft, MemoryRecord, UserKey
 
 UNIT_PREFIX = "ns:"
@@ -146,8 +147,29 @@ def _speaker_label(speaker: str | None, role: str | None, card: PersonCard | Non
     return "参会者" if role == "participant" else (USER_LABEL if role == "user" else "")
 
 
+def _render_point_tokens(text: str, persons: Mapping[str, PersonCard]) -> str:
+    if not text or "{{" not in text:
+        return text
+
+    def sub(m: Any) -> str:
+        code = m.group(1)
+        card = persons.get(code)
+        return _speaker_label(code, "user" if code == ME else "participant", card) or USER_LABEL
+
+    from ..graph.persons import TOKEN
+    return TOKEN.sub(sub, text)
+
+
 def units_of(segment: Segment, persons: Mapping[str, PersonCard]) -> list[ExternalUnit]:
-    """段 → 交给外部框架的纯文本消费单元：对话/多说话人按轮次提取（含媒体块 description），无说话人切片直接消费整段 Segment.text。"""
+    """段 → 交给外部框架的纯文本消费单元：
+    - index 档（entries/text 已由认知透镜清空，仅保留 points）：将要点渲染为紧凑事实单元；
+    - full 档对话/多说话人：按轮次提取（含媒体块 description）；
+    - full 档无说话人切片：直接消费整段 Segment.text。"""
+    if not segment.entries and not (segment.text or "").strip() and segment.points:
+        rendered_pts = "\n".join(f"- {_render_point_tokens(p, persons)}" for p in segment.points)
+        rev = hashlib.sha1(json.dumps([rendered_pts, timeutil.iso(segment.start_at)], ensure_ascii=False).encode()).hexdigest()[:16]
+        return [ExternalUnit(f"pts:{segment.segment_id}", segment.segment_id, segment.start_at, segment.utc_offset,
+                             ME, _speaker_label(ME, "user", persons.get(ME)), "user", rendered_pts, (), rev)]
     has_turns = str(segment.kind) == "conversation" or any(e.get("speaker") for e in segment.entries)
     if not has_turns:
         txt = (segment.text or "").strip()
@@ -211,7 +233,8 @@ class ExternalMemoryModel(MemoryModel):
     params_model = ExternalParams
     config_model: ClassVar[type[BaseModel]] = NoOptions
     default_enabled = False                 # 外部框架默认不启用：部署方在 [memory_types.<名字>] 里显式打开
-    sources = ("conversation/*",)
+    sources = ("*/*",)
+    facet = EXTERNAL_FACT_FACET
     debounce_seconds = 1800                 # 【初值】
     narration = "first"
     # True：改写时基类先按 ID 删掉旧版产生的外部记忆，再把新版交给 apply（适合只新增、不修改的框架，如 mem0 2.x）；
@@ -269,6 +292,18 @@ class ExternalMemoryModel(MemoryModel):
     def affected_units(self, changes: Sequence[SegmentChange]) -> set[str]:
         return {UNIT_PREFIX + c.label_id for c in changes if c.label_id}
 
+    def _project_live(self, key: UserKey, reader: MemoryReader, raw_segs: Sequence[Segment]) -> dict[str, Segment]:
+        """对未作废段应用认知透镜：none 滤除；conversation 类保留条目保障 msg:<id> 增量账本，静态类在 index 下只留 points。"""
+        if not raw_segs:
+            return {}
+        proj_list = reader.project_segments(key, self, raw_segs)
+        raw_by_id = {s.segment_id: s for s in raw_segs}
+        return {
+            ps.segment_id: (raw_by_id[ps.segment_id] if str(ps.segment.kind) == "conversation" else ps.segment)
+            for ps in proj_list
+            if ps.segment_id in raw_by_id and not raw_by_id[ps.segment_id].superseded
+        }
+
     def gather(self, key: UserKey, unit: str, reader: MemoryReader) -> BuildInput:
         label_id = unit[len(UNIT_PREFIX):]
         namespace = self.namespace_of(key, label_id)
@@ -276,23 +311,34 @@ class ExternalMemoryModel(MemoryModel):
         ledger = Ledger.of(record, namespace)
         changes, last = [], ledger.revision
         while True:
-            page = reader.segment_changes(key, last, CHANGES_PAGE)
-            if not page:
+            proj = reader.projected_changes(key, self, last, CHANGES_PAGE)
+            if proj.cursor_to <= last:
                 break
-            last = page[-1].revision
-            changes += [c for c in page if c.label_id == label_id and self.consumes(c.kind, c.subtype, c.owner_app_id)]
-            if len(page) < CHANGES_PAGE:
+            last = proj.cursor_to
+            changes += [c for c in proj.changes if c.label_id == label_id and (
+                c.op == SegmentChange.REMOVE or self.consumes(c.kind, c.subtype, c.owner_app_id)
+            )]
+            if not proj.more:
                 break
         ids = list(dict.fromkeys(c.segment_id for c in changes))
-        segs = {s.segment_id: s for s in reader.segments_by_ids(key, ids)} if ids else {}
-        touched_old = {ledger.units[r]["seg"] for s in segs.values()
-                       for r in ([f"seg:{s.segment_id}"] + [unit_ref(e, i) for i, e in enumerate(s.entries)])
+        raw_segs = reader.segments_by_ids(key, ids) if ids else []
+        segs = self._project_live(key, reader, raw_segs)
+        superseded_by_id = {s.segment_id: s for s in raw_segs if s.superseded or s.segment_id not in segs}
+        touched_old = {ledger.units[r]["seg"] for s in raw_segs
+                       for r in ([f"seg:{s.segment_id}", f"pts:{s.segment_id}"] + [unit_ref(e, i) for i, e in enumerate(s.entries)])
                        if r in ledger.units and ledger.units[r].get("seg") not in segs}
         old_segs = {s.segment_id: s for s in reader.segments_by_ids(key, list(touched_old))} if touched_old else {}
-        persons = self._persons(key, reader, (*segs.values(), *old_segs.values()))
-        units = {sid: units_of(s, persons) for sid, s in segs.items()}
-        old_units = {u.ref: u for s in (*segs.values(), *old_segs.values()) for u in units_of(s, persons)
-                     if ledger.units.get(u.ref, {}).get("seg") == s.segment_id}
+        persons = self._persons(key, reader, (*raw_segs, *old_segs.values()))
+        units: dict[str, list[ExternalUnit]] = {sid: units_of(s, persons) for sid, s in segs.items()}
+        for sid, s in superseded_by_id.items():
+            ledger_refs = [r for r, v in ledger.units.items() if v.get("seg") == sid]
+            if ledger_refs:
+                units[sid] = [ExternalUnit(r, sid, s.start_at, s.utc_offset, None, "", None, "", (), "") for r in ledger_refs]
+            else:
+                units[sid] = units_of(s, persons)
+        old_units = {u.ref: u for s in (*raw_segs, *old_segs.values()) for u in (
+            units_of(segs[s.segment_id], persons) if s.segment_id in segs else units_of(s, persons)
+        ) if ledger.units.get(u.ref, {}).get("seg") == s.segment_id}
         out, alive, recut = classify(ledger, changes, units, old_units)
         deleted = self._deleted_ids(out)
         changed = {c.ref for c in out}
@@ -323,14 +369,18 @@ class ExternalMemoryModel(MemoryModel):
                    loaded: Mapping[str, Segment], persons: Mapping[str, PersonCard]) -> dict[str, ExternalUnit]:
         """账本里这些单元现在的样子：从它们所在的段里取（已经读过的段不再读）。"""
         want = {ledger.units[r]["seg"] for r in refs if r in ledger.units}
-        more = reader.segments_by_ids(key, sorted(want - set(loaded))) if want - set(loaded) else []
-        cards = {**persons, **self._persons(key, reader, more)}
+        more_raw = reader.segments_by_ids(key, sorted(want - set(loaded))) if want - set(loaded) else []
+        more = list(self._project_live(key, reader, more_raw).values()) if more_raw else []
+        cards = {**persons, **self._persons(key, reader, more_raw)}
         segs = [*(loaded[s] for s in want if s in loaded), *more]
         return {u.ref: u for s in segs for u in units_of(s, cards) if u.ref in set(refs)}
 
     @staticmethod
     def _persons(key: UserKey, reader: MemoryReader, segments: Sequence[Segment]) -> dict[str, PersonCard]:
-        codes = sorted({e.get("speaker") for s in segments for e in s.entries if e.get("speaker")})
+        codes = sorted({
+            *{e.get("speaker") for s in segments for e in s.entries if e.get("speaker")},
+            *{c for s in segments for c in s.person_codes(False)},
+        })
         return reader.persons(key, codes) if codes else {}
 
     def generate(self, inp: BuildInput, gen: Generator, trace: str = "-") -> list[MemoryDraft]:

@@ -240,10 +240,10 @@ class SegmentObservation(TaskHandler):
              changes=changes, done_items=[(i.item_id, i.version) for i in done_now], pending=obs.pending,
              tail_days=obs.tail_days, last_arrival_at=obs.last_arrival_at, state=obs.state)
 
-        # 8. 下游：有新的 revision 就唤醒每个记忆类型的消费者；尾部非空就过一会儿再来看能不能闭合
+        # 8. 下游：有新的 revision 就唤醒认知评估（T2.5）进而唤醒各记忆消费者；尾部非空就过一会儿再来看能不能闭合
         if changes:
-            step("8 下游", "有新的 revision：唤醒每种记忆类型的消费（T3）", revisions=[c.revision for c in changes])
-            rt.submit_consume(d, u, task.lane, task.trace)
+            step("8 下游", "有新的 revision：唤醒认知切面评估（T2.5）", revisions=[c.revision for c in changes])
+            rt.submit_assess(d, u, task.lane, task.trace)
         if deferred:
             step("8 下游", f"还有 {len(deferred)} 段闭合的没生成：立即再排一次 T2")
             rt.submit_segment(d, u, oid, task.lane, task.trace)
