@@ -20,15 +20,14 @@
 
 ## 快速上手
 
-Python 3.11 / 3.12 · MIT · Pre-alpha（`0.2.0rc1` 预发布版）
+Python 3.11 / 3.12 · MIT · Pre-alpha
 
 ```bash
-# 安装本分支预发布版（PEP 440 RC 版本：不影响默认 pip install kristal 正式版用户）
-pip install "kristal==0.2.0rc1"
+pip install kristal
 
 # 按需安装可选外部记忆内核或 HTTP 服务端
-pip install "kristal[timem]==0.2.0rc1"
-pip install "kristal[server]==0.2.0rc1"
+pip install "kristal[timem]"
+pip install "kristal[server]"
 ```
 
 智能体一次查询 `runbook` 的发布规则和 `ops` 的部署日志。使用本地 SQLite 和模拟模型，无需 API 密钥。
@@ -137,7 +136,7 @@ Kristal 按调用方权限并行检索各切面，按需对检索结果重排和
 
 `source.origin` 和 `source.device_id` 分别标识来源系统和设备。自定义清洗与分段策略通过 [`ObservationProfile`](src/kristal/domain/observation/profiles.py) 注册。
 
-本地接入时，按需运行 `pip install "kristal[timem]==0.2.0rc1"`、`pip install "kristal[mem0]==0.2.0rc1"` 或 `pip install "kristal[graphiti]==0.2.0rc1"`。HTTP 适配器无需安装对应框架的客户端。
+本地接入时，按需运行 `pip install "kristal[timem]"`、`pip install "kristal[mem0]"` 或 `pip install "kristal[graphiti]"`。HTTP 适配器无需安装对应框架的客户端。
 
 在 `kristal.toml` 的 `[memory_types.<name>]` 下可配置 `enabled`、认知透镜声明覆盖（`lens_enabled`、`what`、`focus`、`ignore`）、输入范围（`sources`，默认全放开 `["*/*"]`）和专属参数 `options`。外部内核默认关闭，启用后自动获得默认原子事实与偏好过滤。自定义适配器实现 `apply`、`search`、`drop` 后注册到 `MemoryModelRegistry`。
 
@@ -192,7 +191,7 @@ kristal serve --host 127.0.0.1 --port 8000
 
 配置优先级从高到低为构造参数、环境变量、TOML 文件、默认值。Milvus 和 Langfuse 分别提供可选的向量存储和模型调用追踪。
 
-`pip install "kristal[all]==0.2.0rc1"` 包含服务端、基础设施集成、中文辅助工具和 Mem0。`kristal[timem]` 与 `kristal[graphiti]` 按需单独安装。
+`pip install "kristal[all]"` 包含服务端、基础设施集成、中文辅助工具和 Mem0。`kristal[timem]` 与 `kristal[graphiti]` 按需单独安装。
 
 </details>
 

@@ -20,15 +20,14 @@
 
 ## Quickstart
 
-Python 3.11 / 3.12 · MIT · Pre-alpha (`0.2.0rc1` pre-release)
+Python 3.11 / 3.12 · MIT · Pre-alpha
 
 ```bash
-# Install this pre-release (PEP 440 RC: does not affect default `pip install kristal` users)
-pip install "kristal==0.2.0rc1"
+pip install kristal
 
 # Optional memory engines and HTTP server (install on demand)
-pip install "kristal[timem]==0.2.0rc1"
-pip install "kristal[server]==0.2.0rc1"
+pip install "kristal[timem]"
+pip install "kristal[server]"
 ```
 
 The agent queries release rules from `runbook` and deployment logs from `ops` in one call.
@@ -153,7 +152,7 @@ accepts a payload schema, field descriptions, and the fields to use for memory m
 `source.origin` and `source.device_id` identify the originating system and device. Register an
 [`ObservationProfile`](https://github.com/2049lab/kristal/blob/main/src/kristal/domain/observation/profiles.py) to customize normalization and segmentation.
 
-For local integrations, run `pip install "kristal[timem]==0.2.0rc1"`, `pip install "kristal[mem0]==0.2.0rc1"`, or `pip install "kristal[graphiti]==0.2.0rc1"`.
+For local integrations, run `pip install "kristal[timem]"`, `pip install "kristal[mem0]"`, or `pip install "kristal[graphiti]"`.
 HTTP adapters need no additional client packages.
 
 In `kristal.toml`, each `[memory_types.<name>]` section controls activation (`enabled`), cognitive lens filtering (`lens_enabled`, `what`, `focus`, `ignore`), input routing (`sources`, defaults to `["*/*"]`), and engine-specific settings (`options`). External engines are off by default; once enabled, they automatically inherit JEV atomic-fact filtering. Custom adapters implement `apply`, `search`, and `drop` and register with `MemoryModelRegistry`.
@@ -220,7 +219,7 @@ In `kristal.toml`, configure the six model modules for live deployments: `[model
 Constructor arguments take precedence over environment variables, then TOML settings, then defaults.
 Optional integrations include Milvus for vector storage and Langfuse for model tracing.
 
-`pip install "kristal[all]==0.2.0rc1"` includes the server, infrastructure integrations, Chinese language utilities, and Mem0. Install `kristal[timem]` or `kristal[graphiti]` separately on demand.
+`pip install "kristal[all]"` includes the server, infrastructure integrations, Chinese language utilities, and Mem0. Install `kristal[timem]` or `kristal[graphiti]` separately on demand.
 
 </details>
 
