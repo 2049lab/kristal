@@ -32,7 +32,7 @@ class TaskName:
     IDENTIFY = "person.identify"     # 一张身份比对单（多模态模型，同一用户串行）
     DESCRIBE = "person.describe"     # 从样本写一个人的外貌、声音特点
     PROFILE = "person.profile"       # 叙事反哺一个人的画像（每日增量 / 校准）
-    INTERPRET = "person.interpret"   # 画像的第二层：基于画像的解读（成长与变化、平行时空、人生来信）
+    INTERPRET = "person.interpret"   # 画像的第二层：基于画像的解读（人生来信）
     SWEEP = "pipeline.sweep"         # 巡检一个分片
     ASSIGN = "life_timeline.assign"  # 归事件：用户（人生叙事的后续任务，MemoryModel.followups）
     TIDY = "life_timeline.tidy"      # 整理事件线：用户

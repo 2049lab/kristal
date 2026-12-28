@@ -29,7 +29,7 @@ T2 段闭合（理解产出要点 Segment.points，每条就是一个待归的�
 | `kristal_life_events` | 一个事件 | 性质、类别、状态、结局、`status_log`（按日期，写过去的叙事时取那天之前的状态）、事件时间、天数、关注度、`merged_into`、`deleted`、`version`（条件写回） |
 | `kristal_life_event_entries` | 一段对一个事件的一条记录 | 主键 `(segment_id, event_id)`；段作废整体删；`span`（话题篇幅之和，关注度用）、`label_id`（出处段的配料表）、`from_event_id`（合并前属于谁，能拆回） |
 | `kristal_life_event_links` | 一条关系 | `link_key` = 哈希(域, 用户, from, to, kind)：同一对事件可以有几种关系，同一种只有一条；牵制无方向按 ID 排序。`evidence` 证据段（累加）、`origin` 最早发现它的（`assign:{段}` / `tidy:{批次}`）、`since_day` 建立日期、`status`（生效 / 失效 / 撤销）、`until_day` 失效日期、`history` 每次变化 |
-| `kristal_life_event_loose` | 一个没成事件的话题 | 理由（日常 / 看法 / 读到听说 / 他人之事 / 零星 / 退回）；整理看过标 `consumed`。理由是“看法”、本人说的（`whose` 是 me / shared）还供画像的解读用（成长与变化里的认知迭代，[profile.md §7](profile.md#7-画像的第二层解读)） |
+| `kristal_life_event_loose` | 一个没成事件的话题 | 理由（日常 / 看法 / 读到听说 / 他人之事 / 零星 / 退回）；整理看过标 `consumed` |
 | `kristal_life_event_chapters` | 叙事的一章写到一个事件 | 主线 / 副线 / 提及；章节重写整体替换，删除时清掉；合并时改到保留的事件，退回时删掉 |
 | `kristal_life_event_state` | 一个用户 | 上次整理的时间和批次 |
 

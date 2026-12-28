@@ -2,7 +2,7 @@
 
 - 触发：第一层写成新的一版（画像服务写完快照后回调 profile_written）→ 投一张，按人去重、延迟 interpret_delay_seconds，
   期间第一层再更新合进同一张；执行时读最新一份快照。第一层的信号清空 → 解读一并删掉。第一层不认识这里，只调回调。
-- 一次执行：按 after 分层，同一层的几项并行；每项 brief（取材）→ due（要不要跑）→ 调模型 → finish → 去 AI 味的定点改句。
+- 一次执行：按 after 分层，同一层的几项并行；每项 hold（频控）→ brief（取材）→ due（要不要跑）→ 调模型 → finish → 去 AI 味的定点改句。
   没跑的项从上一份带过来，合成完整的一份，写在依据的快照那一天（每人每天至多一份）。某一项模型失败：别的项照常写入，
   然后抛出交给任务重试（写过的项指纹没变，重试时跳过）。
 - 不认识具体的记忆类型、具体是哪一项：取材经 Sources，各项经 InterpretationPiece 的几个方法。
@@ -89,10 +89,17 @@ class PersonInterpretations:
         results: dict[str, tuple[str, PieceState | None]] = {}
         failed: list[str] = []
         for level in levels(pieces):
-            # 若以后有声明了 after 依赖的解读项，可读取前一层本轮或往期的结果；内置三项已完全解耦，单层并行执行
+            # 声明了 after 依赖的解读项可以读前一层本轮或往期的结果
             done = {k: (st.value if kind == "new" and st else (last[k].value if last.get(k) else None))
                     for k, (kind, st) in results.items()}
-            futs = {x: _POOL.submit(carry(self._one), x, src, done, last.get(x.key), p, now, trace) for x in level}
+            ready = []
+            for x in level:
+                if why := x.hold(last.get(x.key), p.created_at, snap.as_of, now):
+                    results[x.key] = ("skip", None)
+                    step("解读 1 频控", f"{x.label}：{why}，这次不写，等画像下次更新", piece=x.key, as_of=snap.as_of)
+                else:
+                    ready.append(x)
+            futs = {x: _POOL.submit(carry(self._one), x, src, done, last.get(x.key), p, now, trace) for x in ready}
             for x, fut in futs.items():
                 try:
                     results[x.key] = fut.result()

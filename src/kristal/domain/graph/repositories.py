@@ -217,7 +217,7 @@ class PersonRepo(ABC):
     @abstractmethod
     def latest_interpretation_items(self, d: str, u: str, person_id: str,
                                     keys: Sequence[str]) -> dict[str, InterpretationRecord]:
-        """每一项（growth / parallel / letter）最近一次写出内容的那一份：项 → 那一天的记录。从没写出过的项不在结果里。"""
+        """每一项（如 letter）最近一次写出内容的那一份：项 → 那一天的记录。从没写出过的项不在结果里。"""
 
     @abstractmethod
     def delete_interpretations(self, d: str, u: str, person_id: str) -> None: ...

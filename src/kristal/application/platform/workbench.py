@@ -942,7 +942,7 @@ def _interpretation_items(r: Any, show: Callable[[str | None], str],
         e = r.get(x.key) or {}
         if not e:
             continue
-        note_label = {"parallel": "岔口", "letter": "引用"}.get(x.key, "")
+        note_label = {"letter": "引用"}.get(x.key, "")
         out.append({
             "key": x.key,
             "label": x.label,
@@ -961,7 +961,7 @@ def _interpretation_text(r: Any, show: Callable[[str | None], str],
     parts = ["#### 画像的解读（每一项最近一次写出内容的那一版）"]
     for x in PIECES:
         e = r.get(x.key) or {}
-        note = {"parallel": "岔口", "letter": "引用"}.get(x.key)
+        note = {"letter": "引用"}.get(x.key)
         head = f"**{x.label}**（依据 {e.get('based_on') or '—'}，写于 {_fmt_iso(e.get('updated_at'), off)}"
         head += f"；{note}：{show(e['note'])}）" if note and e.get("note") else "）"
         parts.append(head + "：\n\n" + (show(e["value"]) if e.get("value") else "（还没写出过）"))

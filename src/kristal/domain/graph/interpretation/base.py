@@ -3,7 +3,7 @@
 两层分工：第一层（domain/graph/profile.py）刻画“他是个什么样的人”，要求真实、可信、推测有保留；第二层只读第一层的产物和
 记忆层已经消化过的高层产物，站在更高处下判断、看走势、对他说话，要求大胆、动人，但忠于他本人。第一层永远看不到第二层。
 
-一项解读 = 一个 InterpretationPiece：取材并排版（brief）→ 判断要不要跑（due）→ 调一次模型（spec）→ 收尾（finish）。
+一项解读 = 一个 InterpretationPiece：频控（hold）→ 取材并排版（brief）→ 判断要不要跑（due）→ 调一次模型（spec）→ 收尾（finish）。
 取材经 Sources（懒加载、一次任务内共享），材料种类见 memory.base.INTERPRETATION_KINDS。编排（application/graph/interpretation）
 只认这几个方法，不认识具体是哪一项、材料来自哪种记忆。加一项解读 = 写一个子类，登记进 registry.PIECES。
 """
@@ -31,7 +31,7 @@ def digest(obj: Any) -> str:
 class Brief:
     """一次生成的输入：payload 是排好版的素材（人物用长代号，编排统一换成短代号）。
     fingerprint：这一项“有没有新东西可写”的依据，默认是对 payload 取哈希；一项可以只拿它在意的那部分算。
-    marks：另记的几个分指纹，任何一个变了就不受最短间隔（every）的限制（如重大事件有了变化，成长不必等满一周）。"""
+    marks：另记的几个分指纹，任何一个变了就不受最短间隔（every）的限制。"""
     payload: Mapping[str, Any]
     fingerprint: str
     marks: Mapping[str, str] = field(default_factory=dict)
@@ -127,6 +127,11 @@ class InterpretationPiece(ABC):
         if self.every is None or any(last.marks.get(k) != v for k, v in brief.marks.items()):
             return True
         return now - timeutil.parse(last.run_at) >= self.every
+
+    def hold(self, last: PieceState | None, first_seen: str, as_of: str, now: datetime) -> str:
+        """频控：这一次先不写的原因，空串 = 可以写。在取材之前判断，只用任务已经读到的数据（不查库、不调模型）。
+        last 是最近一次写出的内容，first_seen 是用户第一次出现的时间，as_of 是这次依据的画像快照日期。默认不限制。"""
+        return ""
 
     def finish(self, out: Mapping[str, Any], brief: Brief) -> tuple[str | None, str]:
         """模型输出（代号已还原）→ (内容, 记一笔)。默认取 text；空串表示证据不足。"""

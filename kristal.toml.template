@@ -83,6 +83,8 @@ auth_mode = "strict"            # 可选：strict（默认，强制 AK/SK HMAC �
 # queue_claim_idle_seconds = 1800
 # recognition_enabled = false
 # interpretation_enabled = false
+# letter_first_min_hours = 0
+# letter_min_interval_hours = 0
 
 
 # ======================================================================================
@@ -140,6 +142,12 @@ default = { model = "fast" }                                                    
 "social_graph.tidy" = { model = "writer", max_tokens = 8192 }
 "social_graph.plan" = { model = "fast", max_tokens = 1024, timeout_seconds = 6, max_retries = 0 }
 "person.profile.user" = { model = "writer", max_tokens = 24000 }
+
+
+# —— 可选阶段：开启 recognition_enabled / interpretation_enabled 时按需覆盖 ——
+# "person.identify" = { model = "fast", max_tokens = 2048 }
+# "person.describe" = { model = "fast", max_tokens = 2048 }
+# "person.interpret.letter" = { model = "writer", max_tokens = 16000 }
 
 
 # ---------- [* 2/6 REQUIRED] 视觉与视频多模态理解模型 [multimodal]（负责 image 与 video） ----------

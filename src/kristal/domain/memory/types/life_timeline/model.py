@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from .... import timeutil
 from ....graph.directory import ME, PersonCard, PersonCodec
 from ....graph.profile import BY_KEY
-from ....models import EventStatus, LifeLevel, LinkStatus, LooseReason, MemoryType
+from ....models import EventStatus, LifeLevel, LinkStatus, MemoryType
 from ....observation.catalog import note_of
 from ....observation.model import SegmentChange
 from ....errors import invalid_request
@@ -28,8 +28,7 @@ from ...base import (RRF, InterpretationMaterial, MemoryModel, MemoryQuery, Memo
                     RecallScope)
 from ...model import BuildInput, Candidate, InputSegment, MemoryDraft, MemoryRecord, UserKey
 from .plan import PLAN
-from .event_prompts import (ASSIGN, CATEGORY_NAMES, EDIT_EVENT, EDIT_STORY, EVENT, LINK_NAMES,
-                                          NATURE_NAMES, OUTCOME_NAMES, STATUS_NAMES, STORY, TIDY)
+from .event_prompts import ASSIGN, EDIT_EVENT, EDIT_STORY, EVENT, LINK_NAMES, STORY, TIDY
 from .events import (DORMANT_DAYS, EVENT_PREFIX, STORY_PREFIX, LifeChapterLink, event_of_unit, event_unit,
                                    events_view, from_ms, importance, story_unit)
 from .prompts import (DAY, EDIT, MONTH, REVISE, STYLE_DAY, STYLE_MONTH, STYLE_YEAR, YEAR, apply_review,
@@ -288,10 +287,6 @@ class SemanticRoute(RecallRoute):
 
 ONGOING_MAX = 5          # 快照里“正在经历的事”最多几件【初值】
 MAJOR_IMPORTANCE = 0.7   # “重大事件清单”：重要程度不低于它的事件【初值】
-JUNCTURE_MIN_IMPORTANCE = 0.75  # 解读的候选岔口：重要程度不低于它的重大事件【初值】
-JUNCTURES_MAX = 5        # 候选岔口最多几个【初值】
-INTERPRET_EVENTS_MAX = 20   # 给解读的重大事件最多几件【初值】
-INTERPRET_VIEWS_MAX = 60    # 给解读的看法最多几条（最近的）【初值】
 RECENT_LOOKBACK_DAYS = 7    # 给来信看最近多少天内的活跃日叙事【初值】
 RECENT_ACTIVE_DAYS_MAX = 3  # 给来信最多带最近几个活跃日的生活切片【初值】
 
@@ -516,31 +511,17 @@ class LifeTimelineModel(MemoryModel):
 
     # ---------------- 给画像的第二层（解读）供料（concepts §8.8、internals/profile.md §7） ----------------
     INTERPRETATION_GUIDES = {
-        "chapters": "用户的人生经历中的对应年、月叙事的标题和一句话，是用户这段时间中的人生经历",
-        "events": "用户的人生事件: 从前到后按照重要度从高到低的顺序排列",
-        "views": "用户曾经表达或流露出的看法与观点",
-        "junctures": "用户人生经历中重要的十字路口、人生分岔路口",
         "recent_days": "用户最近几天的真实生活场景节点、情绪与小确幸瞬间，用来捕捉当下的具体生活细节与烟火气",
     }
 
     def interpretation_material(self, key: UserKey, subject: ProfileSubject, kind: str, as_of: date,
                                 reader: MemoryReader) -> InterpretationMaterial | None:
-        """人生叙事能给解读的五类材料（只给本人，只用 as_of 当天为止的）：章节目录、重大事件、他说过的看法、候选的岔口、近期生活切片。"""
-        if not subject.is_user:
+        """人生叙事给解读的材料（只给本人，只用 as_of 当天为止的）：近期生活切片。"""
+        if not subject.is_user or kind != "recent_days":
             return None
-        if kind == "chapters":
-            title, lines = "用户人生经历中的年、月叙事", self._chapter_lines(key, as_of, reader)
-        elif kind == "events":
-            title, lines = "用户的人生事件(按时间排列)", self._major_event_lines(key, as_of, reader)
-        elif kind == "views":
-            title, lines = "用户曾经表达或流露出的看法与观点(按时间排列)", self._view_lines(key, as_of, reader)
-        elif kind == "junctures":
-            title, lines = "用户人生经历中重要的十字路口、人生分岔路口", self._juncture_cards(key, as_of, reader)
-        elif kind == "recent_days":
-            title, lines = "最近几天的真实生活现场与细节", self._recent_day_lines(key, as_of, reader)
-        else:
-            return None
-        return InterpretationMaterial(kind, title, "\n".join(lines), self.INTERPRETATION_GUIDES[kind]) if lines else None
+        lines = self._recent_day_lines(key, as_of, reader)
+        return InterpretationMaterial(kind, "最近几天的真实生活现场与细节", "\n".join(lines),
+                                      self.INTERPRETATION_GUIDES[kind]) if lines else None
 
     def _recent_day_lines(self, key: UserKey, as_of: date, reader: MemoryReader) -> list[str]:
         units = [unit_of(LifeLevel.DAY, (as_of - timedelta(days=k)).isoformat())
@@ -567,77 +548,6 @@ class LifeTimelineModel(MemoryModel):
                 lines += [f"- 生活瞬间：{t}" for t in moments]
             blocks.append("\n".join(lines))
         return ["\n\n".join(blocks)] if blocks else []
-
-    def _major_event_lines(self, key: UserKey, as_of: date, reader: MemoryReader) -> list[str]:
-        rows = [(e, c) for e, c in self._events_until(key, as_of, reader)
-                if importance(e.attention, c.get("impact")) >= MAJOR_IMPORTANCE]
-        return [f"- {e.title}（{NATURE_NAMES.get(e.nature, e.nature)} · {CATEGORY_NAMES.get(e.category, e.category)}；"
-                f"{_day_of(e.first_ms)} 起，最近 {_day_of(e.last_ms)}；{self._status_text(e, as_of)}）：{c.get('summary', '')}"
-                for e, c in rows[:INTERPRET_EVENTS_MAX]]
-
-    @staticmethod
-    def _status_text(e: Any, as_of: date) -> str:
-        status, outcome = e.status_at(as_of + timedelta(days=1))
-        return STATUS_NAMES.get(status, status) + (f" · {OUTCOME_NAMES.get(outcome, outcome)}" if outcome else "")
-
-    def _view_lines(self, key: UserKey, as_of: date, reader: MemoryReader) -> list[str]:
-        repo = reader.life_events()
-        if repo is None:
-            return []
-        xs = [x for x in repo.loose(key.account_domain, key.user_id, None, INTERPRET_VIEWS_MAX * 2, [LooseReason.OPINION], True)
-              if x.whose in ("me", "shared") and x.local_day <= as_of and x.what]
-        return [f"- {x.local_day.isoformat()}：{x.what}" for x in sorted(xs[:INTERPRET_VIEWS_MAX], key=lambda x: x.created_ms)]
-
-    def _juncture_cards(self, key: UserKey, as_of: date, reader: MemoryReader) -> list[str]:
-        """候选岔口：重要程度够的事件里，有过状态转折（两次以上状态变化）、有结局或有转折点的；按重要程度和事后提起的次数排，
-        最多 JUNCTURES_MAX 个。每个给：标题、性质、时间、状态变化、结局、梗概、转折点、之后又提起、相关的事。"""
-        repo = reader.life_events()
-        if repo is None:
-            return []
-        events = [(e, c) for e, c in self._events_until(key, as_of, reader)
-                  if importance(e.attention, c.get("impact")) >= JUNCTURE_MIN_IMPORTANCE]
-        if not events:
-            return []
-        entries: dict[str, list] = {}
-        for x in repo.entries_of(key.account_domain, key.user_id, [e.event_id for e, _ in events]):
-            if x.local_day <= as_of:
-                entries.setdefault(x.event_id, []).append(x)
-        scored = []
-        for e, c in events:
-            log = [x for x in e.status_log if x.get("day", "") <= as_of.isoformat()]
-            xs = entries.get(e.event_id, [])
-            turns = [x for x in xs if x.milestone]
-            recalled = [x for x in xs if str(x.mode) == "recalled"]
-            if len(log) < 2 and not any(x.get("outcome") for x in log) and not (turns and recalled):
-                continue
-            scored.append((importance(e.attention, c.get("impact")) + 0.05 * len(recalled), e, c, log, turns, recalled))
-        scored.sort(key=lambda r: -r[0])
-        scored = scored[:JUNCTURES_MAX]
-        titles = {e.event_id: e.title for _, e, *_ in scored}
-        links = [x for x in repo.links_of(key.account_domain, key.user_id, list(titles)) if x.status == LinkStatus.ACTIVE]
-        others = repo.get_many(key.account_domain, key.user_id,
-                               [i for x in links for i in (x.from_event_id, x.to_event_id) if i not in titles])
-        name = {**{i: e.title for i, e in others.items()}, **titles}
-        cards = []
-        for _, e, c, log, turns, recalled in scored:
-            lines = [f"[{e.title}]（{NATURE_NAMES.get(e.nature, e.nature)} · {CATEGORY_NAMES.get(e.category, e.category)}；"
-                     f"{_day_of(e.first_ms)} 起，最近 {_day_of(e.last_ms)}；现在：{self._status_text(e, as_of)}）"]
-            if c.get("summary"):
-                lines.append(f"梗概：{c['summary']}")
-            if log:
-                lines.append("状态变化：" + " → ".join(
-                    f"{x['day']} {STATUS_NAMES.get(x['status'], x['status'])}"
-                    + (f"（{OUTCOME_NAMES.get(x['outcome'], x['outcome'])}）" if x.get("outcome") else "") for x in log))
-            lines += [f"转折点：{x.local_day.isoformat()} {x.fact}" for x in sorted(turns, key=lambda x: x.start_ms)[:5]]
-            if recalled:
-                lines.append(f"之后又提起：{len(recalled)} 次（" + "、".join(
-                    dict.fromkeys(x.local_day.isoformat() for x in sorted(recalled, key=lambda x: x.start_ms))) + "）")
-            rel = [f"{LINK_NAMES.get(x.kind, x.kind)}：{name.get(x.to_event_id if x.from_event_id == e.event_id else x.from_event_id, '')}"
-                   for x in links if e.event_id in (x.from_event_id, x.to_event_id)]
-            if rel:
-                lines.append("相关的事：" + "；".join(r for r in rel if not r.endswith("：")))
-            cards.append("\n".join(lines))
-        return ["\n\n".join(cards)] if cards else []
 
     def _events_until(self, key: UserKey, day: date, reader: MemoryReader) -> list[tuple[Any, dict[str, Any]]]:
         """这一天之前开始的事件和它的梗概（没有梗概的不算），按开始时间排。"""

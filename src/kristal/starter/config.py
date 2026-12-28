@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict, TomlConfigSettingsSource
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -162,6 +162,9 @@ class Settings(BaseSettings):
     # 可选能力（默认关）：身份比对（多模态模型 + ffmpeg，docs/api.md §8 身份比对）、画像的第二层解读（concepts §8.8）
     recognition_enabled: bool = False
     interpretation_enabled: bool = False
+    # 人生来信的频控（concepts §8.8），0 = 不限制；不满足时跳过，等画像下次更新，不补写
+    letter_first_min_hours: float = Field(0, ge=0)      # 用户第一次出现满多少小时才写第一封
+    letter_min_interval_hours: float = Field(0, ge=0)   # 距上一封写成至少多少小时
 
     # 生成模型（docs/internals/llm.md）：auto（有模型配置就用，没有启动报错并说明怎么配）/ config / mock（确定性，不调外部）
     llm_provider: str = "auto"
