@@ -221,14 +221,6 @@ class MemorySegmentRepo:
             self._log.setdefault(key, []).extend(changes)
         return changes
 
-    def set_understanding(self, domain: str, user: str, segment_id: str, understanding: dict) -> bool:
-        with self.lock:
-            s = self._s.get(segment_id)
-            if s is None or (s.account_domain, s.user_id) != (domain, user):
-                return False
-            s.understanding = copy.deepcopy(understanding)
-            return True
-
     def delete_user(self, domain: str, user: str) -> None:
         with self.lock:
             for k in [k for k, s in self._s.items() if (s.account_domain, s.user_id) == (domain, user)]:

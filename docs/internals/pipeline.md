@@ -58,7 +58,7 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 |---|---|---|---|---|
 | ⓪ 写入 | web，同步 | 一批原文 | 验签 → 校验 → 原文存库（`segmenting = pending`）→ 每条原文贴一张 T1 → 返回。不挂素材线、不做任何慢操作 | — |
 | T1 | worker | 一条原文的一个版本 | 查版本（过期就作废）→ 选清洗规则包（没有匹配或音频没转写 → `skipped`）→ 判定密级 → 挂到素材线（upsert）→ `running` → 贴 T2（按素材线去重）。**只改原文的状态字段，不改内容、不复制**。以后 ASR、图片描述这类单文件的重活也放这里，结果按“原文 + 版本”另存 | 按原文并行 |
-| T2 | worker（heavy） | 一条素材线 | 收新素材 + 尾部缓冲 → 铺时间轴 → 切段 → 逐段清洗、认人（规则包配了才做，现在都不配，§6.4）、理解、提交（每段一个 revision）→ 更新素材线摘要 → 贴 T3；尾部非空时贴延迟 T2（§6.3） | 同一素材线串行 |
+| T2 | worker（heavy） | 一条素材线 | 收新素材 + 尾部缓冲 → 铺时间轴 → 切段 → 逐段清洗、认人（规则包配了才做，现在都不配，§6.4）、理解、提交（每段一个 revision）→ 贴 T3；尾部非空时贴延迟 T2（§6.3） | 同一素材线串行 |
 | T3 | worker | 用户 × 记忆类型 | 读 revision > 游标 的段 → 去掉这种记忆不读的素材（`sources`）→ 记忆模型判断影响了哪些工作单元（人生叙事：哪几天）→ 标脏 → 推进游标 → 贴延迟 T4（防抖） | 同一用户 × 类型串行 |
 | T4 | worker | 用户 × 记忆类型 × 工作单元 | 用这个单元的**全部**输入从头重写（不是追加），条件写入 → 发 `memory.*` → 标脏上一级（日 → 月 → 年，只往上，不往后） | 同一单元串行 |
 | 归事件 `life_timeline.assign` | worker（heavy） | 用户 | 人生叙事声明的后续任务（`MemoryModel.followups`）：T3 消费完投递，延迟 30 分钟 `【初值】`、按用户去重。读自己的游标（`consumer_cursors.consumer = life_timeline.assign`）之后的变化，一次最多 8 段新段：作废段的记录、候补、它发现的关系删掉；已归过的段跳过（重跑幂等）；新段的话题清单 + 候选事件（最近 60 天活跃的 + 向量最像的 10 个）调一次模型 → 一个事务写记录、新事件、状态、关系、候补 → 推进游标 → 标脏 `event:<id>`；读满了立即再投；跑完检查要不要整理。巡检只补发“落后的段闭合超过 30 分钟延迟 + 10 分钟宽限还没被归”的（等待期间游标落后是正常的，不提前跑） | 同一用户串行（锁 `lt-assign:{域}:{用户}`） |
@@ -194,7 +194,7 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 
 | 类型 | 有哪些 | 不变量（聚合自己保证） |
 |---|---|---|
-| 聚合根 | `Observation` | 一个写入方、一个 kind/subtype、`thread_id` 不变；尾部缓冲只存 Unit 引用；分档摘要只吸收不比该档更严的段 |
+| 聚合根 | `Observation` | 一个写入方、一个 kind/subtype、`thread_id` 不变；尾部缓冲只存 Unit 引用 |
 | 聚合根 | `Segment` | 生成后不可变；重新生成是新的 Segment 并标记替代关系；`revision` 写入后不改 |
 | 聚合根 | `MemoryRecord` | 同一（类型, 工作单元）唯一；`built_revision` 只增不减；配料表 = 输入的组的并集 |
 | 值对象 | `Unit`、`SegmentDraft`、`SegmentSource`、`Attachment`、`Understanding`、`WorkUnit`、`TimeRange`、`PermissionGroup`、`Label`（配料表）、`PersonCode` | 不可变（frozen dataclass） |
@@ -214,7 +214,6 @@ C 本质上是 Kubernetes 控制器的“读当前状态 → 调谐到期望状�
 | 换清洗、附件的生成方式 | `SegmentRenderer` | 同上 | 同上 |
 | 换段的理解（模型、prompt） | `SegmentUnderstander` | 同上 | 同上 |
 | 要不要按上下文认人、怎么认（现在所有规则包都不配） | `IdentityResolver`（可选，不配就不做） | 同上 | 同上；落到人物上由人物服务做 |
-| 换 Segment → Observation 的构建方式（进度线、摘要怎么维护） | `ObservationBuilder` | 同上 | 同上 |
 | 换默认归组 | `ThreadResolver` | 同上 | 同上 |
 | 加一种记忆（客体记忆、键值记忆……） | `MemoryModel`（调模型的步骤在 `stages` 里声明） | `MemoryModelRegistry`；每个阶段在模型配置里配模型（[llm.md §2](llm.md#2-配置)） | 观察层、编排、`context:query` |
 | 换某个阶段用的模型、思考强度 | — | 模型配置（`kristal.toml` 的 `[stages]`） | 代码 |
@@ -250,7 +249,7 @@ class SegmentRenderer(ABC):
     def render(self, draft: SegmentDraft) -> RenderedSegment: ...
 
 class SegmentUnderstander(ABC):
-    """理解一段：标题、摘要、标签、场景、话题清单、情绪，客观描述，不针对任何记忆类型。通常调模型，经 Generator 端口。"""
+    """理解一段：标题、摘要、要点、标签，客观描述，不针对任何记忆类型。通常调模型，经 Generator 端口。"""
     @abstractmethod
     def understand(self, seg: RenderedSegment, ctx: UnderstandContext) -> Understanding: ...
 
@@ -258,16 +257,6 @@ class IdentityResolver(ABC):
     """段内认人（可选）：这一段里身份没定的人，按上下文判断是已认识的谁、素材里怎么称呼他。只给判断。"""
     @abstractmethod
     def resolve(self, seg: RenderedSegment, ctx: IdentityContext) -> list[IdentityVerdict]: ...
-
-class ObservationBuilder(ABC):
-    """Segment → Observation：维护素材线的进度线和分档摘要，并给生成下一段提供上下文。"""
-    @abstractmethod
-    def absorb(self, state: ObservationState, seg: Segment) -> ObservationState: ...
-    @abstractmethod
-    def context_for(self, state: ObservationState, visibility: Visibility) -> str: ...
-
-    def rebuild(self, segments: Sequence[Segment]) -> ObservationState:
-        """从头重建（密级变严、段被替代时用）。默认逐段 absorb。"""
 
 @dataclass(frozen=True)
 class ObservationProfile:
@@ -278,13 +267,12 @@ class ObservationProfile:
     segmentation: SegmentationPolicy
     renderer: SegmentRenderer
     understander: SegmentUnderstander
-    builder: ObservationBuilder
     identities: IdentityResolver | None = None   # 不认人的素材（人机对话）不配
 ```
 
 - **选择顺序**：subtype 专属 → 前缀 → kind 默认（concepts §4），直接复用 `domain/scopes.py` 的 `scope_matches`、`scope_specificity` 取最具体的一个；没有匹配的 Profile → 这类数据 `segmenting = skipped`。
 - **派生**：Profile 是不可变的值对象，换一项用 `dataclasses.replace`。例：会议录音按话题切 = `replace(AUDIO, selector="media/recording.meeting", segmentation=TopicSegmentation())`。
-- **编排只认 Profile**：T1 用 `threads`；T2 依次调 `units → segmentation → renderer →（identities）→ understander → builder`，提交、加锁、revision、事件都由编排做，策略里没有这些。
+- **编排只认 Profile**：T1 用 `threads`；T2 依次调 `units → segmentation → renderer →（identities）→ understander`，提交、加锁、revision、事件都由编排做，策略里没有这些。
 
 ### 5.5 记忆层的抽象（Segment → 记忆 → 召回）
 
@@ -421,8 +409,8 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
      rendered = profile.renderer.render(草稿)
      规则包配了 identities、且这一段里有身份没定的人：verdicts = profile.identities.resolve(rendered, …)
          → 人物服务照办（起名 / 并进已认识的人，§6.4）；失败不影响这一段生成
-     und = profile.understander.understand(rendered, 上下文 = profile.builder.context_for(状态, 段的密级))
-     提交事务（§3.2）→ 状态 = profile.builder.absorb(状态, 段)
+     und = profile.understander.understand(rendered, 上下文 = 来源 + 同一条素材线的前情 + 人物表)
+     全部段理解完后在一个事务里提交（§3.2）
 6. 更新记号：收进来的 Item 置 received_version = version；没闭合的 Unit 写回尾部缓冲；
    单元全部进了闭合段的 Item 标 done，还有单元在缓冲里的保持 running。
    这条素材线上所有还是 running 的 Item 每次都一并核对（不只是这次新收的）：不在尾部缓冲里的就标 done；
@@ -451,9 +439,9 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 | `ThreadResolver` | `ItemThread` | 直接用写入时补好的 `thread_id`：默认值在写入时按 kind 算好（`domain/capture/threads.py`，conversation / document / media / custom = `external_id`，event = `auto:<subtype>`），写入方能看到实际归入的 thread |
 | `SegmentationPolicy` | `GapDurationSegmentation` | 硬切：相邻间隔 > GAP（5 分钟）；软切：累计 ≥ MAX（15 分钟）后在下一个“间隔 ≥ 2 秒或换说话人”处切；强切：≥ 1.5 × MAX；尾部闭合：`now − max(尾部最后 end_at, 尾部最后到达时间) ≥ SILENCE`（10 分钟）。都是 `【初值】`。密级不参与；很短的段照样成段；存量导入中间立即硬切 |
 | `SegmentRenderer` | `TimelineRenderer(merge_speaker=True)`（通用，对话用 `merge_speaker=False`） | 条目：同一说话人连续的 Unit 合并成一条（连续同源 `audio` 块同步合并 `time_ms` 与 `description`）；纯文本 `text`：有说话人时每条一行 `[HH:MM:SS] {{p_3}}：文本`，无说话人时按顺序输出正文块与媒体块的 `[类型：description]`；不维护冗余的顶层 `attachments` 或 `data`；底层数据库用 `kristal_segments.data` 持久化段序号 `{"seq": n}`（零 DDL）。T2 从原始文件/视频派生的子图片 `Blob` 按 `(domain, user, owner_app_id, sha256)` 去重，并通过 `kristal_item_blobs` 绑定母 `item_id` 继承权限与删除生命周期 |
-| `SegmentUnderstander` | `LlmUnderstander`（各 kind 共用） | 经 `Generator` 端口调模型（提示词 `domain/observation/understanding.py`，对所有素材通用）：输入纯文本（上限 40000 字）、素材说明（各层 `context` + 原文 `payload.title` / `context_info` 简要背景合并）、`context_for` 给的进展、人物表；输出标题、摘要（≤300 字）、标签，以及附加产出 `understanding`：场景、话题清单（最多 12 条，每条：一句话、方式、谁的事、篇幅、高影响领域、原话；用户自己的事和高影响的事一条不漏，[life-events.md](life-events.md)）、情绪。话题清单是归事件的原料，存在 `mem_segments.understanding`；存量用 `scripts/backfill_understanding.py` 只补这一列（不改段的身份和其他字段，不写 revision 日志）。`MockGenerator` 下：标题“kind/subtype HH:MM–HH:MM”、摘要取前两行、每行一个话题（最多 3 个） |
+| `SegmentUnderstander` | `LlmUnderstander`（各 kind 共用） | 经 `Generator` 端口调模型（提示词 `domain/observation/understanding.py`，对所有素材通用）。输入：纯文本（上限 40000 字）、素材说明（各层 `context`）、来源（`source_context` 加上写入方的 `metadata`）、前情、人物表；输出：标题、摘要（200 字以内）、要点（一件事一条，提示词要求最多 12 条、每条 80 字；明显超出才打回重写）、标签。`MockGenerator` 下：标题“kind/subtype HH:MM–HH:MM”、摘要取前两行、每行一条要点（最多 3 条） |
 | `IdentityResolver`（可选）| `LlmIdentityResolver`（**现在语音线、转写线都不配**：服务不自己认人；实现保留，下面是配上时的做法；阶段 `observation.identify.<规则包>`）| **先认人、再理解**。只在这一段里有要认的人（服务自己建的、没确认过的；或确认过但还没有名字的，后者只补名字）时调一次模型（提示词 `domain/observation/identities.py`）：输入这一段的纯文本、这一段里的人、用户已经认识但这一段里还没出现的人（最近出现的前 30 个 `【初值】`，带名字、读音、其他叫法、关系、描述）；输出每个未知的人“是已认识的谁（`same_as`）、素材里怎么称呼他（`name`）、依据的原话”。模型的判断照办，代码只挡物理上不成立的（`guard`）：一人一个结论；不能判给已经在这一段里的人；两个人判成同一个人或同一个名字（读音相同也算）都不认。人物服务落地（`PersonService.apply_identities`）：`same_as` → 并进那个人；只有称呼 → 按字、按读音对上唯一一个已认识的人也并进去，否则起名并当成确定的（置信度 0.85 `【初值】`，来源仍是 `inferred`）。这种合并不是用户订正：归属不改成 `user`（靠重定向读到保留的人），听到的写法不进别名，读音对不上的才追加到 `spoken_names`，保留的人的名字、别名不动|
-| `ObservationBuilder` | `TieredSummaryBuilder` | 密级从严到宽编号 0–3，段的密级取段内最严；v 档只吸收不比 v 严的段；`absorb` 更新所有 v ≤ s 的档；`context_for(s)` 给 s 档的进展：进度线 = 最近 8 段标题，最近进展 = 最后一段摘要（不调模型） |
+| 前情和来源 | `domain/observation/background.py` | 由编排统一准备，所有规则包相同。前情 `background_of`：取这条线上更早的、已保存的段，由近到远带摘要和要点，总量 12000 字 `【初值】`，放不下时更早的只带摘要、再早只带标题；比当前段密级更严的不带。并行理解的文档没有同一批的前情，改给“共几段、这是第几段、接在哪个章节下面”（`section_paths`）。来源 `source_context_of`：从原文提取，存进段里 |
 
 理解、摘要、叙事三个模型阶段共用 `PersonCodec`：编码人物表，校验输出里的代号都在输入里，把漏出的名字换回代号（[concepts §6.6](../concepts.md#66-人物代号)）。
 
@@ -463,7 +451,7 @@ Unit 是所有 kind 共用的结构（清洗前的一条，字段和 [SegmentEnt
 |---|---|
 | Item 被覆盖 | T1 → T2：来自旧版本的段作废，按新版本重新切 |
 | Item 被删除 | 还没归入素材线的（没有 `observation_id`）直接物理删除（带版本和“仍未归入”的条件，和 T1 并发时重读重试）。已归入的按“覆盖成空”处理：打墓碑（`deleted_ms`、`version + 1`、`segmenting = pending`、清空 `payload`，并把 `external_id` 改为 `~deleted:<item_id>` 立即释放 `uk_external`）→ 立即删归属和不再被引用的文件 → 按素材线合并投递 T2。T2 不展开墓碑，用到它的段作废、其余单元拉回重切，提交时同一事务物理删除墓碑；墓碑不算“新到达”，录音早已结束时重切出的尾段不再等静默期；T2 连续失败触发 `on_poison` 时墓碑保持 `pending`（不标 `failed`），等巡检或 `flush` 恢复后继续撤回。墓碑对所有读取不可见（仓储默认过滤），删后立即用同一 `external_id` 再写时直接按全新数据插入，和旧墓碑在后台的撤回互不干扰 |
-| Item 密级变严 | **同步**沿血缘把新的组并进下游配料表（来自它的段、引用这些段的记忆），只改 `label_id`；再把这条原文的 `received_version` 置 0、重新投递 T1，T2 作废重切、`builder.rebuild` 重建分档摘要。参考过摘要的后续段不用并：分档摘要保证段只参考不比自己严的内容，而同一写入方同一类数据“更严的组能读 ⇒ 更宽的组也能读” |
+| Item 密级变严 | **同步**沿血缘把新的组并进下游配料表（来自它的段、引用这些段的记忆），只改 `label_id`；再把这条原文的 `received_version` 置 0、重新投递 T1，T2 作废重切。参考过前情的后续段不用并：前情保证段只参考不比自己严的内容，而同一写入方同一类数据“更严的组能读 ⇒ 更宽的组也能读” |
 | Item 密级变宽 | 配料表暂时不动（最多少给一些人），同样重新生成；段的身份包含配料表（§9.1），新段替代旧段，下游按 revision 正常更新 |
 | 订正归属（分离、改给别人）| 归属表改掉并标 `source=user`；受影响的原文按原文防抖重新投 T1（2 分钟 `【初值】` 内多次订正只重做一次）。T2 展开时按归属表填说话人，**只有说话人真的变了的段**才会换成新段（单元的身份里带订正过的说话人），其余段原样保留 |
 | 合并人物 | 源的归属改给目标；只重写“当时写错了”的段：两人同时出现过的段（被写成了两个人）；合并进用户本人时是源出现过的全部段。各自单独出现的段不重写，读取时渲染成同一个名字 |
@@ -601,8 +589,8 @@ POST /v1/tickets/{id}:read（记忆类票据，read_kind = memory）
 | 表 | 要点 |
 |---|---|
 | `kristal_items`（生产链路用到的列） | `thread_id`、`observation_id`、`segmenting_status`、`received_version`；`shard` + `touched_ms` 给巡检 |
-| `kristal_observations` | ID 由（账号域, 用户, 写入方, `thread_id`）哈希确定，并发 upsert 结果相同；`state` 分档摘要、`pending` 尾部缓冲的 Unit 引用（不存正文）、`tail_days` 尾部单元落在用户的哪几天（§7“用户的哪一天”） |
-| `kristal_segments` | `segment_key` = 哈希（素材线、**配料表**、组成它的 Unit 引用）：重复提交 `INSERT IGNORE` 幂等；同样的 Unit 密级变了就是另一个段。`local_day` 这一段算用户的哪一天，叙事按它取段（`idx_user_day`）。`understanding`（2026-11-17 加）是理解的附加产出（场景、话题清单、情绪），唯一允许就地更新的列（存量回填）；没有这一列时代码读写都跳过 |
+| `kristal_observations` | ID 由（账号域, 用户, 写入方, `thread_id`）哈希确定，并发 upsert 结果相同；`state` 处理状态（独立媒体的解析缓存）、`pending` 尾部缓冲的 Unit 引用（不存正文）、`tail_days` 尾部单元落在用户的哪几天（§7“用户的哪一天”） |
+| `kristal_segments` | `segment_key` = 哈希（素材线、**配料表**、组成它的 Unit 引用）：重复提交 `INSERT IGNORE` 幂等；同样的 Unit 密级变了就是另一个段。`local_day` 这一段算用户的哪一天，叙事按它取段（`idx_user_day`）。`data` 存 `seq`、`points`、`source_context`。`attachments`、`understanding` 两列已不再写；`understanding` 只用来把旧段的话题清单读成 `points` |
 | `kristal_segment_log` | revision 日志：每次提交一行 `add`（新段）或 `remove`（作废），带段的开始时间、时区、素材类型（`kind`、`subtype`）和写入方（`owner_app_id`）：记忆类型按部署级的消费范围和 app 级路由（`MemoryModel.consumes`，[concepts §6.3](../concepts.md#63-记忆层按类型垂直建模)）跳过无关的变化，不必读段；还带段的配料表（`label_id`），按配料表划分单元的外部记忆类型据此定单元。密级变严、段换了配料表时记一对 remove（旧配料表）+ add（新配料表）。消费者按 revision 读，作废也看得到（只看 `segments.revision` 看不到作废） |
 | `kristal_user_revisions` | 每个用户最新的 revision；T2 提交时 `SELECT … FOR UPDATE` 行锁分配，提交顺序 = revision 顺序 |
 | `kristal_segment_sources` | 段 → 原文（血缘）；按原文反查段（覆盖、密级变化、删除前计数） |

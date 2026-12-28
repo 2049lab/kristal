@@ -81,11 +81,18 @@ class MySQLObservationRepo:
 
 
 _SEG_COLS = ("segment_id, segment_key, account_domain, user_id, observation_id, owner_app_id, kind, subtype, start_ms, "
-             "end_ms, utc_offset, entries, text, data, title, summary, tags, attachments, sources, persons, unit_refs, "
+             "end_ms, utc_offset, entries, text, data, title, summary, tags, sources, persons, unit_refs, "
              "label_id, visibility, revision, supersedes, superseded, created_at, local_day")
 _N_SEG = len(_SEG_COLS.split(","))  # 插入的占位符个数跟着列走
-# data 列仅持久化轻量内部元数据 {"seq": n}（零 DDL 保序），在 light 查询中也一并取出供排序使用
-_SEG_HEAVY = {"entries", "text", "attachments", "unit_refs", "understanding"}
+# data 列存 {"seq", "points", "source_context"}：都很短，轻读也取
+_SEG_HEAVY = {"entries", "text", "unit_refs"}
+
+
+def _legacy_points(understanding: str | None) -> list[str]:
+    """加 points 之前生成的段：当时的话题清单（understanding.topics）每条的 what 就是一条要点。"""
+    raw = loads(understanding, {})
+    topics = raw.get("topics") if isinstance(raw, dict) else None
+    return [str(t["what"]).strip() for t in (topics or []) if isinstance(t, dict) and str(t.get("what") or "").strip()]
 
 
 class MySQLSegmentRepo:
@@ -99,26 +106,32 @@ class MySQLSegmentRepo:
 
     @property
     def has_understanding(self) -> bool:
-        """segments 表有没有 understanding 列（改表之前代码就能上线：没有这列时读写都跳过它）。"""
+        """segments 表有没有 understanding 列（只读旧段用，新段不写；没有这列的库跳过它）。"""
         if self._und is None:
             self._und = bool(self.db.fetch_all(f"SHOW COLUMNS FROM {self.t} LIKE 'understanding'"))
         return self._und
 
-    @property
-    def cols(self) -> str:
-        return _SEG_COLS + (", understanding" if self.has_understanding else "")
-
     def _select(self, where: str, light: bool = False) -> str:
         cols = ", ".join(f"NULL AS {c}" if light and c in _SEG_HEAVY else f"s.{c}"
-                         for c in (x.strip() for x in self.cols.split(",")))
+                         for c in (x.strip() for x in _SEG_COLS.split(",")))
+        if self.has_understanding:
+            cols += ", s.understanding"
         return (f"SELECT {cols}, l.`groups` AS label_groups FROM {self.t} s LEFT JOIN {self.tlab} l ON "
                 f"l.account_domain=s.account_domain AND l.user_id=s.user_id AND l.label_id=s.label_id WHERE {where}")
 
     @staticmethod
     def _seg(r: dict[str, Any]) -> Segment:
-        persons = loads(r["persons"], {})
-        meta = loads(r["data"], {}) or {}
-        seq = int(meta.get("seq", 0)) if isinstance(meta, dict) else 0
+        raw_persons = loads(r["persons"], {})
+        persons = raw_persons if isinstance(raw_persons, dict) else {}
+        raw_meta = loads(r["data"], {})
+        meta = raw_meta if isinstance(raw_meta, dict) else {}
+        raw_points = meta.get("points")
+        points = ([s for x in raw_points if isinstance(x, str) and (s := x.strip())]
+                  if isinstance(raw_points, list) else _legacy_points(r.get("understanding")))
+        raw_ctx = meta.get("source_context")
+        source_context = dict(raw_ctx) if isinstance(raw_ctx, dict) else {}
+        raw_seq = meta.get("seq", 0)
+        seq = int(raw_seq) if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else 0
         return Segment(r["segment_id"], r["segment_key"], r["account_domain"], r["user_id"], r["observation_id"],
                        r["owner_app_id"], r["kind"], r["subtype"], from_ms(r["start_ms"]), from_ms(r["end_ms"]),
                        r["utc_offset"], loads(r["entries"], []), r["text"] or "", r["title"],
@@ -126,7 +139,7 @@ class MySQLSegmentRepo:
                        persons.get("codes", []), r["label_id"], _label(r.get("label_groups")),
                        [UnitRef.from_dict(d) for d in loads(r["unit_refs"], [])], persons.get("hints", {}),
                        int(r["revision"]), loads(r["supersedes"], []), bool(r["superseded"]), r["created_at"],
-                       loads(r.get("understanding"), {}) or {}, seq=seq)
+                       points, source_context, seq)
 
     @deadlock_retry
     def commit(self, batch: CommitBatch) -> list[SegmentChange]:
@@ -143,14 +156,14 @@ class MySQLSegmentRepo:
                                    (d, u))["revision"])
             for s in batch.new_segments:
                 n = tx.execute(
-                    f"INSERT IGNORE INTO {self.t} ({self.cols}) VALUES ({placeholders(_N_SEG + self.has_understanding)})",
+                    f"INSERT IGNORE INTO {self.t} ({_SEG_COLS}) VALUES ({placeholders(_N_SEG)})",
                     (s.segment_id, s.segment_key, d, u, s.observation_id, s.owner_app_id, str(s.kind), s.subtype,
-                     ms(s.start_at), ms(s.end_at), s.utc_offset, dumps(s.entries), s.text, dumps({"seq": s.seq}),
-                     s.title[:255], s.summary, dumps(s.tags), None, dumps(s.sources),
+                     ms(s.start_at), ms(s.end_at), s.utc_offset, dumps(s.entries), s.text,
+                     dumps({"seq": s.seq, "points": s.points, "source_context": s.source_context}),
+                     s.title[:255], s.summary, dumps(s.tags), dumps(s.sources),
                      dumps({"codes": s.persons, "hints": s.person_hints}), dumps([r.to_dict() for r in s.unit_refs]),
                      s.label_id, str(s.visibility), rev + 1, dumps(s.supersedes), 0, s.created_at,
-                     s.local_day.isoformat(), *((dumps(s.understanding) if s.understanding else None,)
-                                                if self.has_understanding else ())))
+                     s.local_day.isoformat()))
                 if not n:
                     # 同样的段已经提交过：幂等；但如果它已经作废（说话人改了又改回、密级变严又变宽），复活它并记一条 add
                     if not tx.execute(f"UPDATE {self.t} SET superseded=0, revision=%s WHERE segment_key=%s AND "
@@ -333,13 +346,6 @@ class MySQLSegmentRepo:
             if changes and row:
                 tx.execute(f"UPDATE {self.tr} SET revision=%s WHERE account_domain=%s AND user_id=%s", (rev, domain, user))
         return changes
-
-    def set_understanding(self, domain: str, user: str, segment_id: str, understanding: dict[str, Any]) -> bool:
-        if not self.has_understanding:
-            return False
-        return bool(self.db.execute(f"UPDATE {self.t} SET understanding=%s WHERE segment_id=%s AND account_domain=%s "
-                                    f"AND user_id=%s", (dumps(understanding) if understanding else None, segment_id,
-                                                        domain, user)))
 
     def lagging_users(self, shard: int, consumer: str, cursors_table: str, limit: int,
                       closed_before: str | None = None) -> list[tuple[str, str]]:

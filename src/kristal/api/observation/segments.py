@@ -22,8 +22,10 @@ class SegmentOut(Out):
     utc_offset: str
     entries: list[dict[str, Any]] | None = None
     text: str | None = None
+    source_context: dict[str, Any]
     title: str
     summary: str
+    points: list[str]
     tags: list[str]
     mentions: list[Mention]
     sources: list[dict[str, Any]]

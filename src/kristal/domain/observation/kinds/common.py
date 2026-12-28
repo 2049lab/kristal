@@ -7,14 +7,11 @@ from datetime import datetime, timedelta
 from typing import Any, Sequence
 
 from ... import timeutil
-from ...access.labels import strictness
 from ...graph.directory import ME, PersonCodec, token
 from ...models import ItemRecord
 from ...ports import Generator
-from ..model import ObservationState, RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, \
-    Understanding, Unit
-from ..strategies import ObservationBuilder, SegmentationPolicy, \
-    SegmentRenderer, SegmentUnderstander, ThreadResolver, UnderstandContext
+from ..model import RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, Understanding, Unit
+from ..strategies import SegmentationPolicy, SegmentRenderer, SegmentUnderstander, ThreadResolver, UnderstandContext
 from ..understanding import UNDERSTAND
 
 
@@ -291,34 +288,9 @@ class LlmUnderstander(SegmentUnderstander):
             "time_range": f"{timeutil.local(seg.start, offset):%Y-%m-%d (%a) %H:%M} – {timeutil.hms(seg.end, offset)[:5]}",
             "clock_range": f"{timeutil.hms(seg.start, offset)[:5]}–{timeutil.hms(seg.end, offset)[:5]}",
             # 模型只看短代号（P1、P2）：先编码输入，再生成人物表
-            "progress": codec.encode(ctx.progress), "text": codec.encode(seg.text),
+            "source": ctx.source, "background": codec.encode(ctx.background), "text": codec.encode(seg.text),
         }
         payload["persons"] = codec.table()
         out = self.generator.run(self.spec, payload, trace=ctx.trace)
-        topics = tuple({**t, "what": codec.decode(t["what"]), "quote": codec.decode(t["quote"])}
-                       for t in out.get("topics") or [])
-        return Understanding(codec.decode(out["title"]), codec.decode(out["summary"]), tuple(out["tags"]),
-                             codec.decode(out.get("scene") or ""), topics, out.get("mood") or "")
-
-
-class TieredSummaryBuilder(ObservationBuilder):
-    """分档摘要：密级从严到宽编号 0–3，段的密级取段内最严；absorb 更新所有 v ≤ s 的档（只吸收不比 v 严的段）。
-    每档保留最近几段的标题（进度线）和最后一段的摘要（最近进展）。"""
-
-    def __init__(self, keep: int = 8):
-        self.keep = keep
-
-    def absorb(self, state: ObservationState, seg: Segment) -> ObservationState:
-        s = strictness(seg.visibility)
-        tiers = {k: dict(v) for k, v in state.tiers.items()}
-        for v in range(0, s + 1):
-            t = tiers.setdefault(v, {"progress": [], "recent": ""})
-            t["progress"] = (list(t.get("progress", [])) + [seg.title])[-self.keep:]
-            t["recent"] = seg.summary
-        return ObservationState(tiers, dict(state.media_cache))
-
-    def context_for(self, state: ObservationState, visibility: str) -> str:
-        t = state.tiers.get(strictness(visibility))
-        if not t or not t.get("progress"):
-            return ""
-        return "进度：" + " → ".join(t["progress"]) + (f"\n最近一段：{t['recent']}" if t.get("recent") else "")
+        return Understanding(codec.decode(out["title"]), codec.decode(out["summary"]),
+                             tuple(codec.decode(p) for p in out["points"]), tuple(out["tags"]))

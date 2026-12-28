@@ -1902,23 +1902,12 @@
 
     return `
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${pills.join("")}</div>
-      ${m.scene ? `<div class="callout"><b>现场 Scene · </b>${esc(m.scene)}</div>` : ""}
+      ${m.source ? `<div class="callout"><b>来源 Source · </b>${esc(m.source)}</div>` : ""}
       ${m.summary ? `<div class="prose" style="margin:8px 0">${esc(m.summary)}</div>` : ""}
-      ${m.mood ? `<div style="font-size:13px;color:var(--muted);margin-bottom:10px"><b>场内状态：</b>${esc(m.mood)}</div>` : ""}
-      ${(m.topics || []).length ? `
+      ${(m.points || []).length ? `
         <div class="info-box">
-          <h5>段内事件与话题清单 · Extracted Topics (${m.topics.length})</h5>
-          <div class="tl-list">
-            ${m.topics.map((tp) => `
-              <div class="tl-item">
-                <span class="badge" style="margin-right:5px">${esc(tp.mode)}</span>
-                <span class="badge mono" style="margin-right:5px">${esc(tp.whose)} · ${esc(tp.span)}</span>
-                ${(tp.domains || []).map((d) => `<span class="badge core" style="margin-right:5px">${esc(d)}</span>`).join("")}
-                <span>${esc(tp.what)}</span>
-                ${tp.quote ? `<div style="font-size:12px;color:var(--accent);margin-top:3px">“${esc(tp.quote)}”</div>` : ""}
-              </div>
-            `).join("")}
-          </div>
+          <h5>要点 · Points (${m.points.length})</h5>
+          <div class="tl-list">${m.points.map((p) => `<div class="tl-item">${esc(p)}</div>`).join("")}</div>
         </div>
       ` : ""}
       ${m.transcript ? `

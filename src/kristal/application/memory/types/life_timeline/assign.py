@@ -160,7 +160,7 @@ class AssignEvents(TaskHandler):
         for x in repo.entries_of(d, u, ids):
             recent.setdefault(x.event_id, []).append(x)
         links = repo.links_of(d, u, ids)
-        persons = rt.persons(d, u, [c for s in segs for c in s.persons])
+        persons = rt.persons(d, u, [c for s in segs for c in s.person_codes(False)])
         inp = assign_payload(segs, cands, cards, recent, links, persons, lambda s: rt.material_of(None, s),
                              rt.reader.lines(key, segs))
         step("2 候选事件", f"候选事件 {len(cands)} 个（最近活跃的 + 语义检索补进 {len(extra)} 个），连同 {len(segs)} 段交给模型",
@@ -177,7 +177,7 @@ class AssignEvents(TaskHandler):
         r = self.rt.ctx.retrieval
         if r is None or not r.semantic_ready:
             return []
-        text = "；".join(t["what"] for s in segs for t in s.topics)[:2000] or "；".join(s.title for s in segs)
+        text = "；".join(p for s in segs for p in s.points)[:2000] or "；".join(s.title for s in segs)
         labels = list(self.rt.labels.all_of(d, u))
 
         def go():

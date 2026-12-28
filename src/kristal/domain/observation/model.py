@@ -2,7 +2,7 @@
 
 - Unit：清洗前时间轴上的最小单元（一句话、一条消息、一条读数……），各 kind 只决定怎么填；
 - SegmentDraft → RenderedSegment → Segment：切段草稿 → 确定性的清洗结果 → 加上理解、配料表、revision 后提交；
-- Observation：一个标的物（一条素材线），只存尾部缓冲的 Unit 引用和分档摘要，不存正文。
+- Observation：一个标的物（一条素材线），只存尾部缓冲的 Unit 引用和处理状态，不存正文。
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 
 from .. import timeutil
 from ..access.labels import Label, PermissionGroup
+from ..graph.persons import TOKEN
 
 
 def _locator_key(locator: Mapping[str, Any]) -> str:
@@ -188,17 +189,12 @@ class RenderedSegment:
 
 @dataclass(frozen=True)
 class Understanding:
+    """模型读完一段写出的索引（understanding.py）：人物用代号。"""
+
     title: str
     summary: str
+    points: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
-    scene: str = ""
-    topics: tuple[dict[str, Any], ...] = ()   # 话题清单（understanding.py），人物用代号；归事件的原料
-    mood: str = ""
-
-    def extra(self) -> dict[str, Any]:
-        """存进 Segment.understanding（mem_segments.understanding 列）的部分：标题、摘要、标签另有自己的列。"""
-        return {"scene": self.scene, "topics": [dict(t) for t in self.topics], "mood": self.mood} \
-            if (self.scene or self.topics or self.mood) else {}
 
 
 @dataclass
@@ -231,13 +227,9 @@ class Segment:
     supersedes: list[str] = field(default_factory=list)
     superseded: bool = False
     created_at: str = ""
-    # 理解的附加产出 {scene, topics, mood}：段的身份、正文、标题、摘要都不依赖它，存量可以就地补（internals/life-events.md）
-    understanding: dict[str, Any] = field(default_factory=dict)
+    points: list[str] = field(default_factory=list)   # 这一段里的每件事各一条，单独看也能懂；人物用代号
+    source_context: dict[str, Any] = field(default_factory=dict)   # 素材从哪来（background.source_context_of）
     seq: int = 0  # 该切片在所属 Observation 内的顺序号（从 0 起步）
-
-    @property
-    def topics(self) -> list[dict[str, Any]]:
-        return list(self.understanding.get("topics") or [])
 
     @staticmethod
     def segment_id_of(key: str) -> str:
@@ -255,6 +247,25 @@ class Segment:
     @property
     def item_ids(self) -> list[str]:
         return list(dict.fromkeys(s["item_id"] for s in self.sources))
+
+    @property
+    def source_brief(self) -> str:
+        """来源的一行说明，给记忆层和工作台认出“这是哪个项目、哪份文件”：标题、作者、文件名、环境；没有时为空串。"""
+        ctx = self.source_context
+        if not ctx:
+            return ""
+        bits = [
+            ctx.get("title"),
+            f"作者 {ctx['author']}" if ctx.get("author") else "",
+            "、".join(ctx.get("file_names") or ()),
+            "，".join(f"{k}={v}" for k, v in (ctx.get("env") or {}).items()),
+        ]
+        return "；".join(b for b in bits if b)
+
+    def person_codes(self, include_text: bool = True) -> list[str]:
+        """这一段涉及的全部合法人物代号（保序去重，兼容旧段仅出现在理解要点里的代号）。"""
+        fields = (self.title, self.summary, *self.points, *((self.text,) if include_text else ()))
+        return list(dict.fromkeys([*self.persons, *(c for t in fields for c in TOKEN.findall(t or ""))]))
 
 
 @dataclass(frozen=True)
@@ -277,25 +288,18 @@ class SegmentChange:
 
 @dataclass
 class ObservationState:
-    """分档摘要（internals/pipeline.md §6.4）：档 v（0 最严 … 3 最宽）只吸收不比 v 严的段，
-    生成密级为 v 的段时只参考第 v 档，高敏内容不会通过摘要流进更宽的段。
-    media_cache 按 (item_id, version) 缓存独立媒体经 MediaAnalyzer 解析出的 MediaClip[]（免 DDL 幂等复用）。"""
+    """素材线的处理状态。media_cache 按 (item_id, version) 缓存独立媒体经 MediaAnalyzer 解析出的 MediaClip[]（免 DDL 幂等复用）。"""
 
-    tiers: dict[int, dict[str, Any]] = field(default_factory=dict)
     media_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"tiers": {str(k): v for k, v in self.tiers.items()}}
-        if self.media_cache:
-            out["media_cache"] = self.media_cache
-        return out
+        return {"media_cache": self.media_cache} if self.media_cache else {}
 
     @staticmethod
     def from_dict(d: dict[str, Any] | None) -> "ObservationState":
-        raw = d or {}
-        tiers = {int(k): v for k, v in (raw.get("tiers") or {}).items()}
-        cache = {str(k): dict(v) for k, v in (raw.get("media_cache") or {}).items() if isinstance(v, dict)}
-        return ObservationState(tiers, cache)
+        raw = d.get("media_cache") if isinstance(d, Mapping) else None
+        cache = raw if isinstance(raw, Mapping) else {}
+        return ObservationState({str(k): dict(v) for k, v in cache.items() if isinstance(v, Mapping)})
 
 
 @dataclass

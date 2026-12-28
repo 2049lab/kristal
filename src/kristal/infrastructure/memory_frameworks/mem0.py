@@ -123,7 +123,7 @@ class _KristalEmbedder:
 
 class Mem0Model(ExternalMemoryModel):
     memory_type = "mem0"
-    sources = ("conversation/chat.*", "conversation/agent.session")
+    sources = ("conversation/agent.session",)
     config_model = Mem0Options
     rewrite_replaces = True
     stages = (STAGE,)

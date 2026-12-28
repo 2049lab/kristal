@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Sequence
 
@@ -18,7 +19,7 @@ from kristal.domain.access.labels import PermissionGroup, VisibleLabels, item_le
 from kristal.domain.access.reading import Decision, judge_item
 from kristal.domain.errors import segmenting_not_supported, too_large
 from kristal.domain.graph.directory import ME
-from kristal.domain.graph.persons import ANONYMOUS, TOKEN, render, template_ids
+from kristal.domain.graph.persons import ANONYMOUS, render, template_ids
 from kristal.domain.models import Ticket
 from kristal.domain.observation.model import Segment
 from kristal.domain.scopes import scopes_overlap, subtype_matches
@@ -374,9 +375,7 @@ class SegmentAppService:
             return []
         codes: set[str] = set()
         for s in segments:
-            codes.update(s.persons)
-            for t in (s.title, s.summary, s.text if include_entries else ""):
-                codes.update(TOKEN.findall(t or ""))
+            codes.update(s.person_codes(include_entries))
         lookup = self.ctx.people.person_lookup(scope.domain, scope.user).prefetch(codes)
         render_fn = lambda t: render(t, lookup, False, None) or ""
         out: list[dict[str, Any]] = []
@@ -391,6 +390,7 @@ class SegmentAppService:
                 "subtype": s.subtype,
                 "time_range": [timeutil.iso(s.start_at), timeutil.iso(s.end_at)],
                 "utc_offset": s.utc_offset,
+                "source_context": copy.deepcopy(s.source_context),
             }
             if include_entries:
                 item["entries"] = [self._render_entry(e, render_fn) for e in s.entries]
@@ -398,8 +398,9 @@ class SegmentAppService:
             item.update({
                 "title": render_fn(s.title),
                 "summary": render_fn(s.summary),
-                "tags": s.tags,
-                "mentions": self._mentions(lookup, " ".join("{{" + c + "}}" for c in s.persons)),
+                "points": [render_fn(p) for p in s.points],
+                "tags": list(s.tags),
+                "mentions": self._mentions(lookup, " ".join("{{" + c + "}}" for c in s.person_codes(include_entries))),
                 "sources": self._segment_sources(s),
                 "visibility": str(s.visibility),
                 "created_at": s.created_at,

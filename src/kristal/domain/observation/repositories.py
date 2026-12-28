@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Protocol, Sequence
+from typing import Protocol, Sequence
 
 from ..access.labels import Label
 from ..models import ItemRecord, StageStatus
@@ -55,7 +55,7 @@ class SegmentRepo(Protocol):
         """返回这次写进 revision 日志的变化；重复提交同样的段时不产生新的变化。"""
 
     def get_many(self, account_domain: str, user_id: str, segment_ids: Sequence[str], light: bool = False) -> list[Segment]:
-        """light 时只保证标题、时间、来源、配料表这些轻字段（条目、正文、专属数据、附件可能为空），给记忆的 sources 用。"""
+        """light 时仍完整返回标题、摘要、要点、标签、来源语境、序号、时间、来源与配料表等索引字段（仅 entries、text、unit_refs 为空）。"""
 
     def of_observation(self, account_domain: str, user_id: str, observation_id: str, lo: datetime,
                        hi: datetime) -> list[Segment]:
@@ -92,7 +92,3 @@ class SegmentRepo(Protocol):
     def relabel(self, account_domain: str, user_id: str, labels: dict[str, tuple[str, Label]]) -> list[SegmentChange]:
         """改配料表（密级变严时立即并入新的组，concepts §6.7）。labels：segment_id → (label_id, Label)。
         有效的段换了配料表时在 revision 日志里记一对 remove（旧配料表）+ add（新配料表），返回这些变化。"""
-
-    def set_understanding(self, account_domain: str, user_id: str, segment_id: str, understanding: dict[str, Any]) -> bool:
-        """只补理解的附加产出（存量回填，internals/life-events.md）：段的身份、正文、标题、摘要、配料表都不变，不写 revision 日志。
-        返回是否写进去了（段不存在、存储还没有这一列时 False）。"""

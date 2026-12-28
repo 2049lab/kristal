@@ -14,8 +14,7 @@ from typing import Any, Mapping, Sequence
 from ..graph.directory import PersonCard
 from ..models import ItemRecord
 from ..ports import MediaClip, UnpackedBlock
-from .model import ObservationState, RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, Understanding, \
-    Unit
+from .model import RenderedSegment, Segment, SegmentDraft, SegmentPlan, TailState, Understanding, Unit
 
 
 class ThreadResolver(ABC):
@@ -71,33 +70,17 @@ class SegmentRenderer(ABC):
 
 @dataclass(frozen=True)
 class UnderstandContext:
-    """理解一段时能参考的：这类素材的说明（context 合并后）、这条素材线之前的进展、人物表。"""
+    """理解一段时能参考的：这类素材的说明（context 合并后）、来源、同一条素材线的前情、人物表。"""
 
     material: str
-    progress: str
+    source: str
+    background: str
     persons: dict[str, PersonCard]
     trace: str = "-"
 
 
 class SegmentUnderstander(ABC):
-    """理解一段：标题、摘要、标签。客观描述，不针对任何记忆类型。通常调模型。"""
+    """理解一段：标题、摘要、要点、标签。客观描述，不针对任何记忆类型。通常调模型。"""
 
     @abstractmethod
     def understand(self, seg: RenderedSegment, ctx: UnderstandContext) -> Understanding: ...
-
-
-class ObservationBuilder(ABC):
-    """Segment → Observation：维护素材线的分档摘要，并给生成下一段提供上下文。"""
-
-    @abstractmethod
-    def absorb(self, state: ObservationState, seg: Segment) -> ObservationState: ...
-
-    @abstractmethod
-    def context_for(self, state: ObservationState, visibility: str) -> str: ...
-
-    def rebuild(self, segments: Sequence[Segment]) -> ObservationState:
-        """从头重建（段被替代、密级变化时用）。默认按时间逐段 absorb。"""
-        state = ObservationState()
-        for s in sorted(segments, key=lambda s: s.start_at):
-            state = self.absorb(state, s)
-        return state

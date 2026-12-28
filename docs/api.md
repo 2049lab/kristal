@@ -1299,7 +1299,9 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
       "time_range": ["2026-12-16T02:00:05+00:00", "2026-12-16T02:00:23+00:00"],
       "utc_offset": "+08:00",
       "title": "与陈明对齐多端同步压测与文件流式接口",
-      "summary": "陈明提议下周跑完多端上下文同步压测，你确认今天先把本地文件流式接口定下来。",
+      "source_context": { "roles": ["participant", "user"] },
+      "summary": "陈明提议下周跑完多端上下文同步压测，我答应当天先把本地文件流式接口定下来。",
+      "points": ["陈明提议下周跑完多端上下文同步的压测", "我打算今天先把本地文件流式接口定下来"],
       "tags": ["接口设计", "压测"],
       "mentions": [
         { "person_id": "p_0mxpz46jcz9yqqqrnot", "confirmed": true, "name": "陈明" },
@@ -1415,7 +1417,9 @@ GET /v1/items/itm_1?session_id=claude-code-f9431ed6&purpose=查看记忆的出�
       ],
       "text": "[14:10:00] 我：这是刚拍的白板草图，帮我记一下重点 [图片：白板架构草图：列出了缓存 TTL 与流式文件读写接口]\n[14:10:08] 智能眼镜：已记录白板架构草图与待办。",
       "title": "记录白板架构草图重点",
-      "summary": "你上传了白板草图照片并请助手记录重点。",
+      "source_context": { "roles": ["user", "assistant"] },
+      "summary": "我上传了一张白板架构草图，请助手记下重点；助手记录了草图里的缓存 TTL 和流式文件读写接口。",
+      "points": ["我上传白板架构草图请助手记录重点，草图列出了缓存 TTL 和流式文件读写接口"],
       "tags": ["架构草图"],
       "mentions": [
         { "person_id": "p_c5ebc273033cc52619cf", "confirmed": true, "name": "我" },
@@ -3471,7 +3475,7 @@ PUT /admin/v1/types/event/health.heart_rate
 | `GET /v1/workbench/social_graph` | 社交图谱记忆的完整属性图（`nodes`、`edges`）与角色记忆档案列表（附线索台账） | — | 亲疏层级与最近互动从近到远 |
 | `GET /v1/workbench/events` | 人生事件（未删除、未合并），附事件梗概和记录时间线 | — | 最近活跃从新到旧 |
 | `GET /v1/workbench/persons` | 人物目录与本我深度画像（含已隐藏人物；用户本人另附第二层解读 `raw.interpretation`） | — | 人物或画像最近更新时间从新到旧 |
-| `GET /v1/workbench/segments` | 观察层素材段（标题、场景、概括、话题清单、标签、原文） | — | 开始时间从新到旧 |
+| `GET /v1/workbench/segments` | 观察层素材段（标题、来源、概括、要点、标签、原文） | — | 开始时间从新到旧 |
 
 **列表项结构（`WorkbenchItem`）**：
 

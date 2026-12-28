@@ -39,13 +39,16 @@ class InputSegment:
     person_hints: tuple[tuple[str, str], ...]
     label: Label
     line: str = ""  # 来自哪条素材线（observation_id）：同一时间的多条线要能分开、也能对上
+    points: tuple[str, ...] = ()
+    source: str = ""
 
     @staticmethod
     def of(ref: str, s: "Segment", material: str, text: str) -> "InputSegment":
-        """Segment → 模型输入的一项：所有记忆类型共用。text 为空表示只给标题和概括。"""
+        """Segment → 模型输入的一项：所有记忆类型共用。text 为空表示只给标题、摘要和要点。"""
         return InputSegment(ref, s.segment_id, s.kind, s.subtype, material, s.start_at, s.end_at, s.utc_offset,
-                            s.title, s.summary, text, tuple(s.persons), tuple(sorted(s.person_hints.items())), s.label,
-                            s.observation_id)
+                            s.title, s.summary, text, tuple(s.person_codes(bool(text))),
+                            tuple(sorted(s.person_hints.items())), s.label, s.observation_id, tuple(s.points),
+                            s.source_brief)
 
 
 @dataclass(frozen=True)

@@ -645,6 +645,8 @@ except KristalError as err:
       "text": "[10:00:05] 陈明：下周把多端上下文同步压测跑完。\n[10:00:15] 我：好，我今天先把本地文件流式接口定下来。",
       "title": "media/audio 10:00–10:00",
       "summary": "[10:00:05] 陈明：下周把多端上下文同步压测跑完。\n[10:00:15] 我：好，我今天先把本地文件流式接口定下来。",
+      "source_context": { "roles": ["participant", "user"] },
+      "points": ["陈明：下周把多端上下文同步压测跑完。", "我：好，我今天先把本地文件流式接口定下来。"],
       "tags": ["media/audio"],
       "mentions": [
         { "person_id": "p_0mxpz46jcz9yqqqrnot", "confirmed": true, "name": "陈明" },

@@ -137,7 +137,7 @@
 | `participants` | [Participant](#participant)`[]` | 否 | 说话人标签 → 身份的声明表（多人转写用）：每个文件声明一次，消息的 `sender.id` 引用这里的 `id`，`person_id` 写在这里就不用每句都写。传了时 `sender.id` 必须出现在表里；和消息上的 `sender.person_id` 冲突时以消息为准；再次写入时不带 `participants` 就沿用上一次的，带了就整个替换（[规则](concepts.md#83-人物从哪来)）。agent 会话等不需要认人的对话不传 |
 | `messages` | [Message](#message)`[]` | 是 | 消息列表。同一 `external_id` 多次写入时按消息 `id` 合并：新消息追加，已有消息内容变了就覆盖 |
 
-按 subtype 选用的场景（[concepts 当前支持范围](concepts.md)）：`transcript.*` 是录音转写（每句话一条消息，按说话的停顿和时长切段）；`chat.*` 是人和人的即时聊天（一条消息一条，按聊天间隔和条数切段；聊天里的 AI 助手写 `role: assistant`）；`agent.session` 是用户和 AI 助手的一次会话（一次会话一段，太长时按条数切；`assistant` 的话归到这个 app 的 agent 人物，`system`、`tool` 消息不进入观察层）。消息格式三者相同。
+按 subtype 选用的场景（[concepts 当前支持范围](concepts.md)）：`transcript.*` 是录音转写（每句话一条消息，按说话的停顿和时长切段）；`agent.session` 是用户和 AI 助手的一次会话（一次会话一段，太长时按条数切；`assistant` 的话归到这个 app 的 agent 人物，`system`、`tool` 消息不进入观察层）。消息格式三者相同。
 
 每条 `conversation` 都是一段完整的对话流，服务不处理会话之间的关系。来源有分叉、撤销等情况时（如 Codex 的 fork、Cursor / Claude Code 的 checkpoint 回退重聊），由调用方整理成各自完整的对话流，用新的 `external_id` 分别写入（可在 `context_info.forked_from` 记录源会话）；公共的历史在两条里各出现一次，构建记忆时按事实去重。
 
@@ -523,12 +523,14 @@ Observation 切开的一个**自包含多模态切片**，是**和 kind、和记
 | `kind`、`subtype` | `enum`、`string` | 是 | 同 Observation |
 | `time_range` | `[time, time]` | 是 | 这一段的自然时间范围 |
 | `utc_offset` | `string` | 是 | 这一段按哪个时区换算用户当地的时间，如 `+08:00`：取开头那条内容的发生时间的偏移。这一段算用户的哪一天 = 开始时间在这个偏移下的日期（[规则](concepts.md#时间和时区)） |
+| `source_context` | [SourceContext](#sourcecontext) | 是 | 素材从哪来，由服务从原文提取；加这个字段之前生成的段为空对象 |
 | `entries` | [SegmentEntry](#segmententry)`[]` | 条件 | **多模态内容切片本体**（面向外部富媒体渲染与还原）：多人交谈按发言轮次排列；无说话人场景（文档、PDF、图片、视频分镜）固定为 1 条并按顺序包含图文音视频 `ContentBlock[]`。`segments:list` 传 `include_entries = false` 时不返回 |
 | `text` | `string` | 条件 | **这一段完整的纯文本表达**（面向记忆层与纯文本 RAG 消费的唯一正文入口）：不局限于 `entries` 的机械拼接，也可以是图像/视频分镜的完整文字说明；人物已换成当前名字。`segments:list` 传 `include_entries = false` 时不返回 |
 | `title` | `string` | 是 | 一句话客观标题 |
-| `summary` | `string` | 是 | 这一段发生了什么，客观概括，不针对任何一种记忆 |
+| `summary` | `string` | 是 | 一段连贯的概括：接着什么、说了什么、停在哪里；客观描述，不针对任何一种记忆 |
+| `points` | `string[]` | 是 | 要点：这一段里的每件事各一条，不看原文也能懂（[规则](concepts.md#62-观察层item--segment--observation)）。加这个字段之前生成的段由当时的话题清单代替，可能为空数组 |
 | `tags` | `string[]` | 是 | 话题标签，可以为空 |
-| `mentions` | [Mention](#mention)`[]` | 是 | 出现的人物；`entries`、`text`、`title`、`summary` 里的人物已换成当前名字，带代号的原始写法不对外 |
+| `mentions` | [Mention](#mention)`[]` | 是 | 出现的人物；`entries`、`text`、`title`、`summary`、`points` 里的人物已换成当前名字，带代号的原始写法不对外 |
 | `sources` | [SegmentSource](#segmentsource)`[]` | 是 | 来源原文，至少一条；顺着 `item_id` 可在 `Item` 层取回原始母文件 |
 | `visibility` | `enum` | 是 | 来源里最严的密级，只用于展示和过滤；能不能读按来源判断（[规则](concepts.md#65-记忆的权限配料表)） |
 | `created_at` | `time` | 是 | 生成时间 |
@@ -537,7 +539,7 @@ Observation 切开的一个**自包含多模态切片**，是**和 kind、和记
 {
   "segment_id": "seg_7", "observation_id": "obs_3", "seq": 0, "owner_app_id": "glasses", "owner_app_name": "眼镜",
   "kind": "media", "subtype": "audio",
-  "time_range": ["2026-11-10T02:00:05+00:00", "2026-11-10T02:00:18+00:00"], "utc_offset": "+08:00",
+  "time_range": ["2026-11-10T02:00:05+00:00", "2026-11-10T02:00:18+00:00"], "utc_offset": "+08:00", "source_context": { "roles": ["participant", "user"] },
   "entries": [
     { "at": "2026-11-10T02:00:05+00:00", "end_at": "2026-11-10T02:00:09+00:00", "speaker": "张三", "role": "participant",
       "content": [{ "type": "audio", "ref": { "blob_id": "blob_123" }, "mime_type": "audio/mp4", "time_ms": [5000, 9000], "description": "这周先把检索方案定下来。" }],
@@ -547,12 +549,27 @@ Observation 切开的一个**自包含多模态切片**，是**和 kind、和记
       "source": { "item_id": "itm_31", "locator": { "time_ms": [12000, 18000] } } }
   ],
   "text": "[10:00:05] 张三：这周先把检索方案定下来。\n[10:00:12] 我：我倾向混合检索，下周给结论。",
-  "title": "周会定下检索方案", "summary": "张三要求本周定下检索方案，你倾向混合检索，答应下周给出结论。", "tags": ["工作", "检索方案"],
+  "title": "周会上商量检索方案的定稿时间", "summary": "周会上张三要求这周把检索方案定下来，我倾向用混合检索，答应下周给出结论，方案还没有最后定。",
+  "points": ["张三在周会上要求这周把检索方案定下来", "我倾向采用混合检索，答应下周给出检索方案的结论"], "tags": ["检索方案", "混合检索"],
   "mentions": [{ "person_id": "p_3", "name": "张三", "confirmed": true }, { "person_id": "p_1", "name": "我", "confirmed": true }],
   "sources": [{ "item_id": "itm_31", "item_version": 1, "owner_app_id": "glasses", "owner_app_name": "眼镜", "locator": { "time_ms": [5000, 18000] } }],
   "visibility": "app", "created_at": "2026-11-10T02:26:00+00:00"
 }
 ```
+
+### SourceContext
+
+没有的字段不返回。一段来自多条原文时，单值字段取第一条有的，`file_names` 和 `env` 合并。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `origin` | `string` | 否 | 来源系统，同 Item 的 `source.origin`，如 `claude_code` |
+| `title` | `string` | 否 | 原文自己的标题（`payload.title`） |
+| `author` | `string` | 否 | 作者 |
+| `url` | `string` | 否 | 原始地址 |
+| `file_names` | `string[]` | 否 | 原始文件名 |
+| `env` | `map<string, string>` | 否 | 对话的背景（`payload.context_info` 里的字符串和数字，最多 12 项），如 `cwd`、`git_branch` |
+| `roles` | `string[]` | 否 | 这一段里发言的角色，同 [Message](#message) 的 `role`；没有说话人时为空数组 |
 
 ### SegmentEntry
 

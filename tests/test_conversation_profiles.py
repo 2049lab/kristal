@@ -1,4 +1,4 @@
-"""对话类素材的清洗规则包（internals/pipeline.md §6.6）：聊天 `conversation/chat.*`、助手会话 `conversation/agent.session`。
+"""对话类素材的清洗规则包（internals/pipeline.md §6.6）：环境转写、助手会话。
 领域规则（选包、拆单元、按条数切段、渲染）直接测；链路用内存实现 + 假时钟驱动，从写入到成段、到写出叙事。"""
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ def _units(n: int, step_min: float = 1, start_min: float = 0, speakers=(ME, "p_3
                  f"第 {i} 条", **({} if speakers[i % len(speakers)] == ME else
                                   {"sender": {"id": "s", "person_id": speakers[i % len(speakers)]}}))
             for i in range(n)]
-    return MessageUnits(with_assistant=True).extract(_record("chat.im", msgs))
+    return MessageUnits(with_assistant=True).extract(_record("agent.session", msgs))
 
 
 def test_message_count_segmentation_hard_cut_soft_cut_and_tail():
@@ -249,14 +249,14 @@ def test_agent_session_feeds_a_memory_type_that_consumes_it(env):
 
 
 def test_understanding_prompt_gets_the_scene_before_the_material(env):
-    """场景说明拼在素材说明前面交给理解；提示词正文不变。"""
+    """场景说明拼在素材说明前面，标题、工作目录这些来源单独给；提示词正文不变。"""
     svc, clock, queue, gen = env
     seen = []
     run = gen.run
 
     def spy(spec, payload, *, trace="-"):
         if spec.stage.startswith("observation.understand."):
-            seen.append((spec.stage, payload["material"]))
+            seen.append((spec.stage, payload))
         return run(spec, payload, trace=trace)
 
     gen.run = spy
@@ -266,11 +266,10 @@ def test_understanding_prompt_gets_the_scene_before_the_material(env):
     clock.advance(timedelta(hours=1).total_seconds())
     _settle(clock, queue)
     got = dict(seen)
-    assert "conversation/transcript.ambient" in got["observation.understand.transcript"]
-    assert "AI 助手" in got["observation.understand.agent_session"]
-    assert "标题：查询周末天气" in got["observation.understand.agent_session"]
-    assert "cwd=/workspace/app" in got["observation.understand.agent_session"]
-    assert "git_branch=feat/mm" in got["observation.understand.agent_session"]
+    assert "conversation/transcript.ambient" in got["observation.understand.transcript"]["material"]
+    agent = got["observation.understand.agent_session"]
+    assert "AI 助手" in agent["material"]
+    assert "原始标题：查询周末天气" in agent["source"] and "cwd=/workspace/app，git_branch=feat/mm" in agent["source"]
 
 
 # ---------------- 多模态：消息里的文件块自包含保存在 entries[].content 并投影至 text ----------------
@@ -304,3 +303,90 @@ def test_agent_session_segment_carries_self_contained_content_blocks(env):
     assert [b["type"] for b in seg.entries[0]["content"]] == ["text", "image"]
     assert seg.entries[0]["content"][1]["description"] == "WAL 双写恢复流程图"
     assert seg.sources[0]["locator"] == {"message_ids": ["a", "b"]}
+
+
+# ---------------- 前情和来源：后一段看得到前一段，段里存下来源 ----------------
+
+def test_later_segment_sees_earlier_points_across_runs_and_stores_its_source(env):
+    svc, clock, queue, gen = env
+    seen, run = [], gen.run
+
+    def spy(spec, payload, *, trace="-"):
+        if spec.name == "observation.understand":
+            seen.append(payload)
+        return run(spec, payload, trace=trace)
+
+    gen.run = spy
+    first = [_msg("a", "user", 0, "林工负责眼镜端"), _msg("b", "participant", 1, "记下了")]
+    extra = {"title": "联调", "context_info": {"cwd": "/w/kristal"}}
+    _write(svc, _item("transcript.ambient", "bg-1", first, **extra))
+    clock.advance(timedelta(hours=4).total_seconds())
+    _settle(clock, queue)
+    _write(svc, _item("transcript.ambient", "bg-1", [*first, _msg("c", "user", 180, "明天和他联调")], **extra))
+    clock.advance(timedelta(hours=4).total_seconds())
+    _settle(clock, queue)
+    assert seen[0]["background"] == ""
+    assert "- {{me}}：林工负责眼镜端" in seen[-1]["background"] and "明天和他联调" not in seen[-1]["background"]
+    segs = svc.ctx.pipeline.segments.query_user("demo", "u_alice", light=False)
+    assert len(segs) == 2 and all(s.points and s.source_context["env"] == {"cwd": "/w/kristal"} for s in segs)
+
+
+def test_cross_segment_resolved_person_enters_persons_mentions_and_index(env):
+    """后一段借前情还原出的人物代号（本人独白里未作为发言人出现）同样进入段的人物集、对外 mentions 与按人检索索引。"""
+    from kristal.api.observation.segments import SegmentsListRequest
+
+    svc, clock, queue, gen = env
+    run = gen.run
+
+    def spy(spec, payload, *, trace="-"):
+        if spec.name == "observation.understand" and "【前情】" in spec.render(payload):
+            return spec.parse(
+                {"title": "约定与{{P1}}联调", "summary": "{{me}}决定次日和{{P1}}联调接口。",
+                 "points": ["{{me}}计划次日上午十点与{{P1}}联调眼镜端接口"], "tags": ["联调"]},
+                payload,
+            )
+        return run(spec, payload, trace=trace)
+
+    gen.run = spy
+    first = [_msg("a", "user", 0, "谁负责眼镜端？"),
+             _msg("b", "participant", 1, "我来负责", sender={"id": "s1", "person_id": "p_3", "name": "张总"})]
+    _write(svc, _item("transcript.ambient", "coref-1", first, participants=[{"id": "s1", "person_id": "p_3"}]))
+    clock.advance(timedelta(hours=4).total_seconds())
+    _settle(clock, queue)
+    # 第二段只有用户本人一句话，没有 p_3 发言；模型借前情把“他”还原为 {{P1}} -> p_3
+    _write(svc, _item("transcript.ambient", "coref-1", [*first, _msg("c", "user", 180, "明天上午十点和他联调")],
+                      participants=[{"id": "s1", "person_id": "p_3"}]))
+    clock.advance(timedelta(hours=4).total_seconds())
+    _settle(clock, queue)
+
+    listed = svc.segments.list(ASSIST, SegmentsListRequest(person_ids=["p_3"], order="asc"))
+    assert len(listed["segments"]) == 2
+    second = listed["segments"][1]
+    assert any(m["person_id"] == "p_3" for m in second["mentions"])
+    assert "p_3" not in second["points"][0] and "{{" not in second["points"][0]
+
+
+def test_out_of_order_backfill_keeps_background_chronological(env):
+    """已有 09:00 段时，同一次切段同时补进更早的 07:00 段和更晚的 12:00 段：12:00 段看到的前情严格按时间从早到晚排。"""
+    svc, clock, queue, gen = env
+    seen, run = [], gen.run
+
+    def spy(spec, payload, *, trace="-"):
+        if spec.name == "observation.understand":
+            seen.append((payload["text"], payload["background"]))
+        return run(spec, payload, trace=trace)
+
+    gen.run = spy
+    mid = [_msg("m_mid", "user", 120, "九点讨论架构")]
+    _write(svc, _item("transcript.ambient", "ooo-1", mid))
+    clock.advance(timedelta(hours=6).total_seconds())
+    _settle(clock, queue)
+
+    early = _msg("m_early", "user", 0, "七点出门")
+    late = _msg("m_late", "user", 300, "十二点收尾")
+    _write(svc, _item("transcript.ambient", "ooo-1", [early, *mid, late]))
+    clock.advance(timedelta(hours=6).total_seconds())
+    _settle(clock, queue)
+
+    late_bg = next(bg for txt, bg in seen if "十二点收尾" in txt)
+    assert late_bg.index("七点出门") < late_bg.index("九点讨论架构")

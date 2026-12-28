@@ -16,7 +16,7 @@ from ...models import ItemRecord, Kind
 from ...ports import Generator, UnpackedBlock
 from ..profiles import ObservationProfile
 from .blocks import ContentBlockRenderer, ContentBlockSegmentation, UnifiedBlockExtractor
-from .common import ItemThread, LlmUnderstander, TieredSummaryBuilder
+from .common import ItemThread, LlmUnderstander
 
 IMAGE_SCENE = "用户拍摄、截图或保存的图片（重点提炼画面中的核心事实、界面文字、报错或指标信息）"
 VIDEO_SCENE = "一段视频的分镜画面与语音记录（重点概括视频中的关键场景、操作步骤、核心文字指标与结论）"
@@ -203,7 +203,6 @@ def image_profile(generator: Generator) -> ObservationProfile:
         segmentation=ContentBlockSegmentation(),
         renderer=ContentBlockRenderer(),
         understander=LlmUnderstander(generator, "observation.understand.image", scene=IMAGE_SCENE),
-        builder=TieredSummaryBuilder(),
         accepts=is_image_item,
         parallel_understand=True,
     )
@@ -219,7 +218,6 @@ def video_profile(generator: Generator) -> ObservationProfile:
         segmentation=ContentBlockSegmentation(),
         renderer=ContentBlockRenderer(),
         understander=LlmUnderstander(generator, "observation.understand.video", scene=VIDEO_SCENE),
-        builder=TieredSummaryBuilder(),
         accepts=is_video_item,
         parallel_understand=True,
     )
@@ -235,7 +233,6 @@ def file_profile(generator: Generator) -> ObservationProfile:
         segmentation=ContentBlockSegmentation(),
         renderer=ContentBlockRenderer(),
         understander=LlmUnderstander(generator, "observation.understand.file", scene=FILE_SCENE),
-        builder=TieredSummaryBuilder(),
         accepts=is_file_item,
         parallel_understand=True,
     )

@@ -19,7 +19,8 @@ from kristal.domain.memory.registry import MemoryModelRegistry
 from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel, heat
 from kristal.domain.models import App, ItemRecord, PermissionRecord
 from kristal.domain.observation.kinds.audio import AudioUnits, audio_profile
-from kristal.domain.observation.kinds.common import GapDurationSegmentation, TieredSummaryBuilder, \
+from kristal.domain.observation.background import background_of, section_paths, source_context_of, source_lines
+from kristal.domain.observation.kinds.common import GapDurationSegmentation, \
     TimelineRenderer, describe_material
 from kristal.domain.observation.model import Segment, SegmentChange, SegmentDraft, TailState, Unit
 from kristal.domain.observation.profiles import ProfileRegistry
@@ -247,13 +248,57 @@ def test_draft_key_is_deterministic():
     assert a.key("obs1") == b.key("obs1") != a.key("obs2")
 
 
-def test_tiered_summary_never_leaks_stricter_segments():
-    b = TieredSummaryBuilder()
-    state = b.absorb(b.absorb(b.rebuild([]), segment("a", T0, T0, title="公开的事", vis="domain")),
-                     segment("b", T0, T0, title="银行卡", vis="once"))
-    assert "银行卡" not in b.context_for(state, "app") and "公开的事" in b.context_for(state, "app")
-    assert "银行卡" in b.context_for(state, "once")
-    assert b.context_for(b.rebuild([]), "app") == ""
+def test_background_gives_near_segments_in_full_and_far_ones_shorter():
+    segs = [segment(f"s{i}", T0 + timedelta(minutes=i), T0 + timedelta(minutes=i + 1), title=f"第{i}段") for i in range(10)]
+    for i, x in enumerate(segs):
+        x.summary, x.points = f"摘要{i}" + "长" * 40, [f"要点{i}" + "长" * 60]
+    full = background_of(segs[:3], "app")
+    assert full.index("第0段") < full.index("第1段") < full.index("第2段")   # 按时间排
+    assert all(f"摘要{i}" in full and f"- 要点{i}" in full for i in range(3))   # 放得下就都带摘要和要点
+    tight = background_of(segs, "app", limit=700)
+    assert len(tight) <= 700 + 60
+    assert "- 要点9" in tight and "要点0" not in tight and "摘要0" not in tight   # 近的给全，远的只剩标题或从略
+    assert tight.index("第8段") < tight.index("第9段")
+    assert background_of([], "app") == ""
+    assert "更早还有" in background_of(segs, "app", limit=250)
+
+
+def test_background_never_leaks_a_stricter_segment_into_a_wider_one():
+    public, secret = segment("a", T0, T0, title="公开的事", vis="domain"), \
+        segment("b", T0 + timedelta(minutes=20), T0 + timedelta(minutes=20), title="银行卡", vis="once")
+    assert "银行卡" not in background_of([public, secret], "app") and "公开的事" in background_of([public, secret], "app")
+    assert "银行卡" in background_of([public, secret], "once")
+
+
+def test_section_paths_follow_headings_and_ignore_code():
+    texts = ["# 设计\n## 存储\n正文", "```\n# 注释不是标题\n```\n继续讲存储", "### 索引\n正文", "## 队列\n正文", "尾声"]
+    assert section_paths(texts) == ["", "设计 > 存储", "设计 > 存储", "设计 > 存储 > 索引", "设计 > 队列"]
+
+
+def test_source_context_merges_items_and_keeps_only_readable_values():
+    def item(payload, source=None):
+        return ItemRecord("i", "d", "u", "app", "conversation", "agent.session", "e", "1.0", "1", payload, "app", "declared",
+                          "2026-11-10T10:00:00+08:00", "t", "t", source=source)
+    got = source_context_of([item({"title": " 重构 ", "context_info": {"cwd": "/w/kristal", "nested": {"a": 1}, "empty": ""}},
+                                  {"origin": "claude_code"}),
+                             item({"title": "别的", "files": [{"name": "a.pdf"}, {"name": "a.pdf"}],
+                                   "context_info": {"cwd": "/other", "git_branch": "main"}})],
+                            ["user", None, "assistant", "user"])
+    assert got == {"origin": "claude_code", "title": "重构", "file_names": ["a.pdf"],
+                   "env": {"cwd": "/w/kristal", "git_branch": "main"}, "roles": ["user", "assistant"]}
+    assert source_context_of([item({})], []) == {"roles": []}
+    lines = source_lines(got, "研发助手", {"tag": "周报", "deep": {}}, "共 2 段，这是第 1 段")
+    assert "- 写入方：研发助手" in lines and "cwd=/w/kristal" in lines and "tag=周报" in lines and "deep" not in lines
+    many = [item({"files": [{"name": f"f{i}.pdf"} for i in range(30)],
+                  "context_info": {f"k{i}_" + "x" * 80: f"v{i}" for i in range(20)}})]
+    bounded = source_context_of(many, [f"r{i}" for i in range(15)])
+    assert len(bounded["file_names"]) == 20 and len(bounded["env"]) == 12 and len(bounded["roles"]) == 8
+    assert all(len(k) <= 64 for k in bounded["env"])
+    s = segment("s_b", T0, T0)
+    s.source_context = got
+    assert "重构" in s.source_brief and "a.pdf" in s.source_brief and "cwd=/w/kristal" in s.source_brief
+    from kristal.domain.observation.model import ObservationState
+    assert ObservationState.from_dict({"tiers": {"0": {}}, "media_cache": "bad"}).media_cache == {}
 
 
 # ---------------- 人物代号 ----------------
@@ -536,47 +581,38 @@ def test_describe_material_merges_contexts():
     assert s == "media/recording.meeting（眼镜 app；周会）；关注：决定"
 
 
-def test_understand_v2_topics_are_normalized():
-    """理解 v2（internals/life-events.md）：话题清单最多 12 条，取值规整成代码，认不出的退回默认；话题清单可以为空（不因此重试）。"""
-    from kristal.domain.observation.understanding import UNDERSTAND
-    raw = {"title": "t", "summary": "s", "scene": "两人在咖啡馆", "mood": "笃定",
-           "topics": [{"what": f"话题{i}", "mode": "打算", "whose": "shared", "span": "大半段", "domains": ["钱", "不认识", "钱"],
-                       "quote": "原话"} for i in range(15)] + [{"what": ""}]}
-    out = UNDERSTAND.parse(raw, {})
-    assert len(out["topics"]) == 12 and out["scene"] == "两人在咖啡馆" and out["mood"] == "笃定"
-    assert out["topics"][0] == {"what": "话题0", "mode": "planned", "whose": "shared", "span": "most", "domains": ["money"],
-                                "quote": "原话"}
-    odd = UNDERSTAND.parse({"title": "t", "summary": "s", "topics": [{"what": "x", "mode": "?", "whose": "?", "span": "?"}]}, {})
-    assert odd["topics"][0] | {"what": "x"} == {"what": "x", "mode": "mentioned", "whose": "me", "span": "few", "domains": [],
-                                               "quote": ""}
-    assert UNDERSTAND.parse({"title": "t", "summary": "s"}, {})["topics"] == []
-    assert "全部罗列" in UNDERSTAND.system   # 用户自己的事、高影响领域的事一条不漏
+def test_understand_parse_checks_points():
+    from kristal.domain.observation.understanding import HARD_POINT_CHARS, HARD_POINTS, UNDERSTAND
+    ok = {"title": "t", "summary": "s", "points": [" 一件事 ", "一件事", "", 3, "另一件事"], "tags": ["Kristal", "{{P1}}", "Kristal"]}
+    assert UNDERSTAND.parse(ok, {}) == {"title": "t", "summary": "s", "points": ["一件事", "另一件事"], "tags": ["Kristal"]}
+    for bad, why in (({"points": []}, "至少写一条"), ({"points": [f"事{i}" for i in range(HARD_POINTS + 1)]}, "最多"),
+                     ({"points": ["长" * (HARD_POINT_CHARS + 1)]}, "太长"), ({"summary": ""}, "缺少")):
+        with pytest.raises(ValueError, match=why):
+            UNDERSTAND.parse({**ok, **bad}, {})
 
 
-def test_understander_decodes_topics_and_stores_extra():
-    """LlmUnderstander：话题里的短代号解码回长代号；Understanding.extra() 是存进 Segment.understanding 的部分。"""
+def test_understander_gives_source_and_background_and_decodes_points():
     from kristal.domain.observation.kinds.common import LlmUnderstander
-    from kristal.domain.observation.model import RenderedSegment, Understanding
+    from kristal.domain.observation.model import RenderedSegment
     from kristal.domain.observation.strategies import UnderstandContext
 
     class Gen:
         def run(self, spec, payload, trace="-"):
-            assert "{{P1}}" in payload["text"]
-            return spec.parse({"title": "{{P1}}来了", "summary": "{{me}}和{{P1}}", "scene": "和{{P1}}吃饭",
-                               "topics": [{"what": "{{P1}}要换工作", "mode": "谈到", "whose": "others", "span": "几句",
-                                           "domains": ["工作变动"], "quote": "{{P1}}说的"}]}, payload)
+            seen = spec.render(payload)
+            assert "cwd=/w" in seen and "p_9" not in seen and "p_8" not in seen   # 模型只看短代号
+            assert seen.index("【前情】") < seen.index("【这一段的正文】")
+            return spec.parse({"title": "{{P1}}来了", "summary": "{{me}}和{{P1}}", "points": ["{{P1}}告诉{{P2}}要换工作"],
+                               "tags": ["换工作"]}, payload)
 
     seg = RenderedSegment([], "[09:00:00] {{p_9}}：我要换工作", [], ["p_9"], {}, T0, T0, "+08:00", Label.of([]))
-    und = LlmUnderstander(Gen(), "observation.understand.audio").understand(seg, UnderstandContext("m", "", {}, "-"))
-    assert und.title == "{{p_9}}来了" and und.scene == "和{{p_9}}吃饭"
-    assert und.topics[0]["what"] == "{{p_9}}要换工作" and und.topics[0]["domains"] == ["job"] and und.topics[0]["quote"] == "{{p_9}}说的"
-    assert und.extra()["topics"][0]["mode"] == "mentioned"
-    assert Understanding("t", "s").extra() == {}
+    und = LlmUnderstander(Gen(), "observation.understand.audio").understand(
+        seg, UnderstandContext("m", "- 环境：cwd=/w", "[11-10 09:00–09:01] {{p_8}}先到了", {}, "-"))
+    assert und.title == "{{p_9}}来了" and und.points == ("{{p_9}}告诉{{p_8}}要换工作",) and und.tags == ("换工作",)
 
 
 def test_understand_parse_never_cuts_a_person_code():
     from kristal.domain.observation.understanding import UNDERSTAND
-    out = UNDERSTAND.parse({"title": "t", "summary": "a" * 795 + "{{p_0mwap4p3rqxlaeuuuqh}}后面"}, {})
+    out = UNDERSTAND.parse({"title": "t", "points": ["p"], "summary": "a" * 795 + "{{p_0mwap4p3rqxlaeuuuqh}}后面"}, {})
     assert out["summary"].endswith("……") and "{{" not in out["summary"]
 
 

@@ -84,9 +84,9 @@ def _render_extract(p: dict[str, Any]) -> str:
     segs = []
     for s in p.get("segments") or []:
         head = f"[{s['ref']}] 日期：{s['day']} {s['time']}｜素材：{s['material']}｜标题：{s['title']}"
-        body = f"概括：{s['summary']}"
-        if s.get("topics"):
-            body += "\n话题：" + "；".join(s["topics"])
+        body = (f"来源：{s['source']}\n" if s.get("source") else "") + f"概括：{s['summary']}"
+        if s.get("points"):
+            body += "\n要点：\n" + "\n".join(f"- {x}" for x in s["points"])
         if s.get("text"):
             body += f"\n原文：\n{s['text']}"
         segs.append(f"{head}\n{body}")

@@ -155,25 +155,21 @@ def test_tail_days_roundtrip_and_open_threads(env):
         assert obs_repo.get(d, u, o.observation_id).tail_days is None
 
 
-def test_understanding_round_trip_and_backfill_in_place(env):
-    """段的理解附加产出（话题清单）随段存取；存量回填只改这一列：不写 revision 日志，段的身份、标题、摘要不变。"""
+def test_points_and_source_context_round_trip_and_legacy_topics_read_as_points(env):
+    """要点、来源随段存取，轻读也有；加 points 之前生成的段（只有 understanding.topics）读出来，话题就是要点。"""
     obs_repo, seg_repo, d, u, db = env
     o = observation(d, u)
-    a = segment(o, "2026-11-10T09:00:00+08:00")
-    a.understanding = {"scene": "周会", "topics": [{"what": "{{me}}定了方案", "mode": "happened", "whose": "me",
-                                                   "span": "few", "domains": [], "quote": ""}], "mood": "笃定"}
-    b = segment(o, "2026-11-10T10:00:00+08:00")
+    a, b = segment(o, "2026-11-10T09:00:00+08:00"), segment(o, "2026-11-10T10:00:00+08:00")
+    a.points, a.source_context, a.seq = ["{{me}}定了方案"], {"origin": "claude_code", "roles": ["user"]}, 3
     commit(obs_repo, seg_repo, o, [a, b])
-    got = {s.segment_id: s for s in seg_repo.on_day(d, u, date(2026, 11, 10))}
-    assert got[a.segment_id].understanding == a.understanding and got[a.segment_id].topics[0]["what"] == "{{me}}定了方案"
-    assert got[b.segment_id].understanding == {} and got[b.segment_id].topics == []
-    if db is not None:  # MySQL 轻读不取这一列（话题清单可能很长）；内存实现不区分轻重
-        assert seg_repo.get_many(d, u, [a.segment_id], light=True)[0].understanding == {}
-    rev = seg_repo.latest_revision(d, u)
-    extra = {"scene": "", "topics": [{"what": "补上的话题", "mode": "mentioned", "whose": "me", "span": "line",
-                                      "domains": ["money"], "quote": ""}], "mood": ""}
-    assert seg_repo.set_understanding(d, u, b.segment_id, extra)
-    assert not seg_repo.set_understanding(d, "other", b.segment_id, extra)  # 用户隔离
-    again = seg_repo.get_many(d, u, [b.segment_id])[0]
-    assert again.understanding == extra and again.title == b.title and again.segment_key == b.segment_key
-    assert seg_repo.latest_revision(d, u) == rev and len(seg_repo.log_after(d, u, 0, 100)) == 2  # 不产生新的变化
+    for light in (False, True):
+        got = {s.segment_id: s for s in seg_repo.get_many(d, u, [a.segment_id, b.segment_id], light=light)}
+        assert (got[a.segment_id].points, got[a.segment_id].source_context, got[a.segment_id].seq) == \
+            (a.points, a.source_context, 3)
+        assert got[b.segment_id].points == [] and got[b.segment_id].source_context == {}
+    if db is not None:
+        db.execute(f"UPDATE {db.table('segments')} SET data=%s, understanding=%s WHERE segment_id=%s",
+                   ('{"seq": 1}', '{"scene": "周会", "topics": [{"what": "旧的话题", "span": "few"}, {"what": ""}]}', b.segment_id))
+        for light in (False, True):
+            [old] = seg_repo.get_many(d, u, [b.segment_id], light=light)
+            assert (old.points, old.source_context, old.seq) == (["旧的话题"], {}, 1)

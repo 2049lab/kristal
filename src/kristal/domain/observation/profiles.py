@@ -12,29 +12,27 @@ from typing import Callable
 
 from ..models import ItemRecord
 from ..scopes import scope_matches, scope_specificity
-from .strategies import ObservationBuilder, SegmentationPolicy, SegmentRenderer, \
-    SegmentUnderstander, ThreadResolver, UnitExtractor
+from .strategies import SegmentationPolicy, SegmentRenderer, SegmentUnderstander, ThreadResolver, UnitExtractor
 
 
 @dataclass(frozen=True)
 class ObservationProfile:
     name: str
-    selector: str                           # 'media/*'、'media/recording.*'
+    selector: str                           # 'media/audio'、'conversation/*'
     threads: ThreadResolver
     units: UnitExtractor
     segmentation: SegmentationPolicy
     renderer: SegmentRenderer
     understander: SegmentUnderstander
-    builder: ObservationBuilder
     accepts: Callable[[ItemRecord], bool] = field(default=lambda item: True)
-    # 静态快照型素材（如 document/*、media/file）各切片自带标题脉络、无需串行等待上一段生成滚动摘要：开启后多段并发调理解模型
+    # 静态快照型素材（如 document/*、media/file）各段靠章节位置就能看懂，不等上一段的前情：开启后多段并发调理解模型
     parallel_understand: bool = False
 
     @property
     def stages(self) -> tuple[str, ...]:
         """这个规则包里各策略调模型的阶段（策略的 stages 属性，如 LlmUnderstander 的 observation.understand.<profile>）。"""
         return tuple(s for strategy in (self.threads, self.units, self.segmentation, self.renderer,
-                                        self.understander, self.builder) for s in getattr(strategy, "stages", ()))
+                                        self.understander) for s in getattr(strategy, "stages", ()))
 
 
 class ProfileRegistry:

@@ -79,12 +79,14 @@ def test_attention_and_status_rules():
 
 def _assign_payload():
     return {"candidates": [{"ref": "E1"}],
-            "segments": [{"ref": "c1", "topics": [{"ref": "c1.t1"}, {"ref": "c1.t2"}]}, {"ref": "c2", "topics": [{"ref": "c2.t1"}]}]}
+            "segments": [{"ref": "c1", "topics": [{"ref": "c1.t1", "what": "{{me}}和同事推进项目"},
+                                                  {"ref": "c1.t2", "what": "同事在部署模型"}]},
+                         {"ref": "c2", "topics": [{"ref": "c2.t1", "what": "{{me}}要搬家"}]}]}
 
 
 def test_assign_parse_hard_checks():
     p = _assign_payload()
-    ok = {"routes": [{"topic": "c1.t1", "to": "E1"}, {"topic": "c1.t2", "to": "N1"}, {"topic": "c2.t1", "to": "none", "reason": "看法"}],
+    ok = {"routes": [{"topic": "c1.t1", "to": "E1", "whose": "shared", "span": "大半段"}, {"topic": "c1.t2", "to": "N1"}, {"topic": "c2.t1", "to": "none", "reason": "看法"}],
           "new": [{"id": "N1", "title": "拉老友进团队", "nature": "推进", "category": "关系", "status": "酝酿"},
                   {"id": "N2", "title": "没人用的新事件", "nature": "推进", "category": "其他"}],
           "entries": [{"segment": "c1", "event": "E1", "fact": "推进了", "mode": "发生", "weight": 0.9, "milestone": True},
@@ -97,7 +99,8 @@ def test_assign_parse_hard_checks():
     out = ASSIGN.parse(ok, p)
     assert [n["id"] for n in out["new"]] == ["N1"]  # 没有记录的新事件丢掉
     assert out["new"][0]["category"] is EventCategory.RELATIONSHIP and out["new"][0]["status"] is EventStatus.BREWING
-    assert out["routes"][2] == {"topic": "c2.t1", "to": "none", "reason": LooseReason.OPINION}
+    assert out["routes"][0] == {"topic": "c1.t1", "to": "E1", "whose": "shared", "span": "most"}
+    assert out["routes"][2] == {"topic": "c2.t1", "to": "none", "reason": LooseReason.OPINION, "whose": "me", "span": "few"}  # 没写的取默认
     assert out["entries"][1]["weight"] == 1.0 and out["entries"][1]["mode"] == "planned"
     assert len(out["status"]) == 1 and out["status"][0]["outcome"] is EventOutcome.ACHIEVED  # 证据不存在的丢掉
     assert [x["kind"] for x in out["links"]] == [EventLinkKind.ENABLES]  # 属于只由整理建；自环丢掉
@@ -105,6 +108,27 @@ def test_assign_parse_hard_checks():
         ASSIGN.parse({**ok, "routes": ok["routes"][:2]}, p)
     with pytest.raises(ValueError, match="没有记录"):
         ASSIGN.parse({**ok, "entries": ok["entries"][:1]}, p)
+
+
+def test_assign_never_opens_an_event_for_things_that_are_only_other_peoples():
+    """同事自己在忙的事，{{me}}只是在场：模型新建了事件也不收，话题记成“他人之事”；归入已有事件的不受影响。"""
+    out = ASSIGN.parse({
+        "routes": [{"topic": "c1.t2", "whose": "shared", "to": "N1"}, {"topic": "c1.t1", "whose": "others", "to": "E1"},
+                   {"topic": "c2.t1", "whose": "me", "to": "N2"}],
+        "new": [{"id": "N1", "title": "同事部署模型"}, {"id": "N2", "title": "搬家"}],
+        "entries": [{"segment": "c1", "event": "N1", "fact": "同事在部署"}, {"segment": "c1", "event": "E1", "fact": "推进了"},
+                    {"segment": "c2", "event": "N2", "fact": "定了搬家"}]}, _assign_payload())
+    assert [n["id"] for n in out["new"]] == ["N2"]
+    assert (out["routes"][0]["to"], out["routes"][0]["reason"]) == ("none", LooseReason.OTHERS)
+    assert out["routes"][1]["to"] == "E1" and [e["event"] for e in out["entries"]] == ["E1", "N2"]
+    # 家人的大事算{{me}}的（提示词里归到 me）：话题里没写到{{me}}也能新建
+    p = _assign_payload()
+    p["segments"][1]["topics"][0]["what"] = "妈妈下周做手术"
+    family = ASSIGN.parse({"routes": [{"topic": t, "to": "none"} for t in ("c1.t1", "c1.t2")] +
+                                     [{"topic": "c2.t1", "whose": "me", "to": "N1"}],
+                           "new": [{"id": "N1", "title": "妈妈做手术"}],
+                           "entries": [{"segment": "c2", "event": "N1", "fact": "妈妈下周做手术"}]}, p)
+    assert [n["id"] for n in family["new"]] == ["N1"]
 
 
 # ---------------------------------------------------------------- 仓储契约
@@ -233,7 +257,7 @@ def test_segments_to_event_line_and_api(env):
     p = svc.ctx.pipeline
     repo = p.life_events
     segs = p.segments.between(D, U, START - timedelta(days=1), START + timedelta(days=1))
-    assert len(segs) == 2 and all(s.topics for s in segs)  # 理解 v2 的话题清单存进了段
+    assert len(segs) == 2 and all(s.points for s in segs)  # 要点存进了段，就是归事件的话题
     [ev] = repo.candidates(D, U, 0, 10)
     assert sorted(x.segment_id for x in repo.entries_of(D, U, [ev.event_id])) == sorted(s.segment_id for s in segs)
     assert ev.days == 1 and ev.first_ms <= ev.last_ms and ev.attention > 0

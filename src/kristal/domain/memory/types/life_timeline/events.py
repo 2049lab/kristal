@@ -232,9 +232,9 @@ def _clock(s: Segment) -> str:
     return f"{timeutil.hms(s.start_at, s.utc_offset)[:5]}–{timeutil.hms(s.end_at, s.utc_offset)[:5]}"
 
 
-def segment_topics(s: Segment) -> list[dict[str, Any]]:
-    """段的话题清单；没有话题清单的旧段（理解 v2 之前的、回填前的）用标题当一个话题，原文另给前 FALLBACK_TEXT 字。"""
-    return s.topics or [{"what": s.title, "mode": "mentioned", "whose": "me", "span": "few", "domains": [], "quote": ""}]
+def segment_topics(s: Segment) -> list[str]:
+    """段里的每件事（要点）就是一个待归的话题；没有要点的旧段用标题当一个话题，原文另给前 FALLBACK_TEXT 字。"""
+    return s.points or [s.title]
 
 
 @dataclass
@@ -290,17 +290,17 @@ def assign_payload(segs: Sequence[Segment], candidates: Sequence[LifeEvent], car
         ref = f"c{i}"
         seg_refs[ref] = s
         topics = []
-        for j, t in enumerate(segment_topics(s), 1):
+        for j, what in enumerate(segment_topics(s), 1):
             tr = f"{ref}.t{j}"
             topic_refs[tr] = (s, j - 1)
-            topics.append({**t, "ref": tr})
+            topics.append({"ref": tr, "what": what})
         line = line_ref.setdefault(s.observation_id, f"L{len(line_ref) + 1}")
         out_segs.append({"ref": ref, "line": line, "day": s.local_day.isoformat(), "time": _clock(s),
                          "material": material(s) + (f" · 来自 {lines[s.observation_id]}" if lines.get(s.observation_id) else ""),
-                         "title": s.title, "scene": s.understanding.get("scene", ""), "summary": s.summary,
-                         "topics": topics, "text": "" if s.topics else (s.text or "")[:FALLBACK_TEXT]})
-    codec = PersonCodec([c for s in segs for c in s.persons], {c: n for s in segs for c, n in s.person_hints.items()},
-                        persons)
+                         "source": s.source_brief, "title": s.title, "summary": s.summary,
+                         "topics": topics, "text": "" if s.points else (s.text or "")[:FALLBACK_TEXT]})
+    codec = PersonCodec([c for s in segs for c in s.person_codes(False)],
+                        {c: n for s in segs for c, n in s.person_hints.items()}, persons)
     payload = codec.encode_obj({"candidates": cand, "segments": out_segs})
     payload["persons"] = codec.table()
     payload["links"] = list(link_refs)
@@ -349,13 +349,12 @@ def resolve(inp: AssignInput, out: dict[str, Any], d: str, u: str, now_ms: int,
     topics_of: dict[tuple[str, str], list[int]] = {}
     for r in out["routes"]:
         s, idx = inp.topics[r["topic"]]
-        t = segment_topics(s)[idx]
         if r["to"] == "none":
-            res.loose.append(LooseTopic(s.segment_id, idx, d, u, s.local_day, dec(t["what"]), t.get("whose", "me"),
+            res.loose.append(LooseTopic(s.segment_id, idx, d, u, s.local_day, segment_topics(s)[idx], r["whose"],
                                         r["reason"], created_ms=now_ms))
             continue
         k = (s.segment_id, ids[r["to"]])
-        spans[k] = spans.get(k, 0.0) + SPAN_WEIGHT.get(t.get("span", "few"), 0.5)
+        spans[k] = spans.get(k, 0.0) + SPAN_WEIGHT[r["span"]]
         topics_of.setdefault(k, []).append(idx)
     for x in out["entries"]:
         s, eid = inp.segments[x["segment"]], ids[x["event"]]

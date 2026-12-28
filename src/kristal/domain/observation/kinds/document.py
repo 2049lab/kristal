@@ -13,7 +13,7 @@ from ...ports import Generator, UnpackedBlock
 from ..profiles import ObservationProfile
 from .blocks import (ContentBlockRenderer, ContentBlockSegmentation, UnifiedBlockExtractor,
                      blocks_to_document_units, split_large_markdown_block)
-from .common import ItemThread, LlmUnderstander, TieredSummaryBuilder
+from .common import ItemThread, LlmUnderstander
 
 NOTE_SCENE = "用户本人记录的个人笔记、随想或备忘（内容代表用户自己的思考、记录、计划或复盘）"
 DOC_SCENE = "一份结构化的文档或参考资料（重点提炼该章节的核心主题、结论、事实与关键数据；若标有外部作者，注意区分作者观点与用户本人）"
@@ -61,7 +61,6 @@ def note_profile(generator: Generator) -> ObservationProfile:
         segmentation=ContentBlockSegmentation(),
         renderer=ContentBlockRenderer(),
         understander=LlmUnderstander(generator, "observation.understand.note", scene=NOTE_SCENE),
-        builder=TieredSummaryBuilder(),
         accepts=lambda item: item.kind is Kind.DOCUMENT,
         parallel_understand=True,
     )
@@ -77,7 +76,6 @@ def doc_profile(generator: Generator) -> ObservationProfile:
         segmentation=ContentBlockSegmentation(),
         renderer=ContentBlockRenderer(),
         understander=LlmUnderstander(generator, "observation.understand.doc", scene=DOC_SCENE),
-        builder=TieredSummaryBuilder(),
         accepts=lambda item: item.kind is Kind.DOCUMENT,
         parallel_understand=True,
     )

@@ -501,7 +501,7 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 
 | 层 | 支持 | 其他 |
 |---|---|---|
-| 观察层 | 对话 `conversation`：环境转写 `transcript.ambient`、助手主会话 `agent.session`；音频 `media/audio`（当前支持自带转写，自动理解与其余标准类型分批接入） | 其余已公开的标准 `kind/subtype`（`document/note`、`document/doc`、`media/image`、`media/video`、`media/file`）及自定义类型照常写入与溯源，接入切段前 `processing.segmenting` 为 `skipped` |
+| 观察层 | 8 种标准类型全部支持：`conversation/transcript.ambient`、`conversation/agent.session`、`document/note`、`document/doc`、`media/audio`、`media/image`、`media/video`、`media/file` | 自定义类型照常写入与溯源，`processing.segmenting` 为 `skipped` |
 | 记忆层 | 人生叙事 `life_timeline`（§6.4）、社交图谱记忆 `social_graph`（§6.4.2） | 以后按需增加类型；亦可接入外部开源记忆框架（如 `mem0`、`graphiti`、`hindsight`） |
 
 ### 6.2 观察层：Item → Segment → Observation
@@ -518,8 +518,21 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 | 段序号 `seq` | 该切片在所属 `Observation` 内的先后序号（`0, 1, 2...`） | 解决同一文件/同一时间戳拆多段时的局部保序问题 |
 | 多模态条目 `entries` | 由标准 `ContentBlock`（`text` / `image` / `audio` / `video` 及兜底 `file`）按顺序组成；多人交谈每轮发言一条（带 `speaker`/`role`），无说话人的文档/文件/视频分镜整段一条 | **面向外部富媒体渲染与还原**：自包含图文音视频内容与毫秒区间 `time_ms` |
 | 纯文本表达 `text` | 这一段 `Segment` 的完整文本模态说明（不局限于 `entries` 机械拼接：包含原话、文档 Markdown、以及图像/音视频的多模态文字详述） | **面向记忆层与纯文本 RAG 的唯一正文入口**：记忆层统一消费纯文本，不碰二进制 `Blob` |
-| 理解结果 | `title`、`summary`、`tags`，客观概括这一段 | 和特定记忆类型无关，用于目录预览、前情承接与切面准入过滤 |
+| 背景 `source_context` | 素材从哪来：来源系统、原始标题、作者、链接、文件名、工作目录等环境信息、参与的角色 | 由代码从原文提取，不调模型；只读段就知道在说哪个项目、哪份文件 |
+| 索引 | `title`、`summary`、`points`、`tags`：这一段里有什么（见下方“索引怎么写”） | **只描述，不判断对谁重要**：和特定记忆类型无关，各种记忆按自己的需要取用 |
 | 来源与人物 | `sources`（指向源 `Item` 及粗粒度 `Locator`，原始母文件在 `Item` 层获取）、`mentions`（出现的人物） | 完整保留 `Segment → Item → Blob` 血缘与权限配料表 |
+
+**索引怎么写**：段是感知层，只回答“这里有什么”；对人生、对人际关系、对知识有没有用，由各种记忆自己判断。
+
+| 字段 | 写什么 |
+|---|---|
+| `title` | 一句话，写出具体的项目、文件或事情 |
+| `summary` | 一段连贯的话：接着什么、说了什么、停在哪里 |
+| `points` | 每件事一条。围着同一个目标的来回讨论合成一条；不相干的事哪怕只有一句也单独一条。每条不看原文也能懂：谁、在什么事情上、做了什么、结果怎样 |
+| `tags` | 可以拿来搜索的名称和概念 |
+
+- **前后连贯**：写一段的索引时，同一条素材线上更早的段（`summary` 和 `points`，由近到远，总量有上限）作为前情一起看，用来弄清“他”“这件事”指什么；只写这一段新出现的内容，不重复前情。比这一段密级更严的段不作前情。
+- 文档、图片、视频、文件的各段同时处理，没有同一批的前情，改用文档标题和所在章节。
 
 **标的物归组 `thread_id`**：
 - Item 的可选字段。同一写入方、同一 `thread_id` 的 Item 归入同一条 Observation；作用域是（账号域, 用户, 写入方），不同写入方同名互不干扰。
@@ -535,9 +548,9 @@ B 弹窗、用户同意后，B 调用 `tickets:approve` 被拒绝：B 是第三�
 
 **切段与派生文件**：切段只看时间、长度、语义，**不看密级**。大音视频按逻辑时间片 `time_ms` 切段，不重复拷贝切割原音视频文件；文档/PDF 等原始文件解析提取出的内嵌图片存为派生 `Blob`（按内容 `sha256` 去重并自动绑定母 `Item` 的读取权限与删除生命周期）。各类型的详细进度见 [internals/pipeline.md](internals/pipeline.md#66-标准类型进度与待开放清单)。
 
-**音频的输入**：服务不做 ASR，也不自己识别说话人。调用方先做 ASR，并确认每句话是谁说的，写入时给出：用户本人写 `role: user`；其他人知道是社交图谱里的哪个人物时，在 `participants[].person_id` 或分段的 `sender.person_id` 里给出。没有转写的音频不进入观察层。只有转写、没有音频时写成 `conversation/transcript.*`：每句话一条消息，`role: user` 是用户本人，其他人写 `role: participant`，知道是谁就在 `sender.person_id` 里给出；可以同一个 `external_id` 持续续写（按消息 `id` 合并，已经成段的部分不重新生成），也可以像音频一样切成多条、用同一个 `thread_id` 串起来。
+**音频的输入**：自带转写的直接采用；没有转写的由服务端 ASR 转写并区分说话人（`spk1`、`spk2`）。服务不判断说话人是谁：调用方可以先做 ASR，并确认每句话是谁说的，写入时给出：用户本人写 `role: user`；其他人知道是社交图谱里的哪个人物时，在 `participants[].person_id` 或分段的 `sender.person_id` 里给出。只有转写、没有音频时写成 `conversation/transcript.*`：每句话一条消息，`role: user` 是用户本人，其他人写 `role: participant`，知道是谁就在 `sender.person_id` 里给出；可以同一个 `external_id` 持续续写（按消息 `id` 合并，已经成段的部分不重新生成），也可以像音频一样切成多条、用同一个 `thread_id` 串起来。
 
-**没有身份的说话人统一是“其他人”**：既不是用户本人、调用方也没给 `person_id` 的话，服务不归属、不建人物（§8.3），段里的说话人统一写成“其他人”。它不是人物代号，不进段的人物表，可能是好几个人；调用方给的 `sender.id`、`sender.name` 原样存在原文里，不用来区分说话人。只能可靠地区分“本人”和“别人”的调用方，其他人的话直接写 `role: participant`、不带 `sender` 即可。给的 `person_id` 不存在时同样按“其他人”处理。
+**没有身份的说话人**：音频（`media/audio`）保留转写里的分离代号 `spk1`、`spk2`，没有分离时写成 `unknown`；对话类素材统一写成“其他人”，规则如下。既不是用户本人、调用方也没给 `person_id` 的话，服务不归属、不建人物（§8.3），段里的说话人统一写成“其他人”。它不是人物代号，不进段的人物表，可能是好几个人；调用方给的 `sender.id`、`sender.name` 原样存在原文里，不用来区分说话人。只能可靠地区分“本人”和“别人”的调用方，其他人的话直接写 `role: participant`、不带 `sender` 即可。给的 `person_id` 不存在时同样按“其他人”处理。
 
 **不同 thread 各切各的**：切段只在同一条素材线（同一个 `thread_id`）里做。两条原文时间上首尾相接，但 `thread_id` 不同，就是两条线、各自成段，跨过边界的那段话会被分在两段里；它们只在记忆层按天汇合。所以同一次连续录音拆成的多条原文必须带同一个 `thread_id`。
 

@@ -39,7 +39,6 @@ from kristal.domain.memory.types.life_timeline.event_prompts import (
 from kristal.domain.memory.types.life_timeline.model import LifeTimelineModel
 from kristal.domain.memory.types.social_graph.clues import TIE_ORDER, person_of_unit
 from kristal.domain.models import MemoryType, TieStrength
-from kristal.domain.observation.understanding import DOMAIN_NAMES, MODE_NAMES, SPAN_NAMES
 from kristal.infrastructure.telemetry.logs import clean
 
 from ..support import AppContext
@@ -53,12 +52,6 @@ CLUE_MODE_NAMES = {"direct": "当面对话", "together": "共同在场", "mentio
 PERSON_SOURCE_NAMES = {"user": "用户确认", "imported": "业务导入", "memory": "记忆提取", "inferred": "服务推断"}
 COUNT_CAP = 1000
 
-WHOSE_NAMES = {
-    "me": "{{me}}自己的事",
-    "others": "在场其他人的事",
-    "third": "不在场的人的事",
-    "shared": "{{me}}和在场的人一起的事",
-}
 SIGN_NAMES: dict[str, str] = {}
 for _zh, _code in prof.SIGN_KINDS.items():
     SIGN_NAMES.setdefault(_code, _zh)
@@ -887,30 +880,12 @@ class WorkbenchAppService:
         return WorkbenchPage(items=[self._segment_item(s, show) for s in page_rows], next_cursor=nxt)
 
     def _segment_item(self, s: Any, show: Callable[[str | None], str]) -> WorkbenchItem:
-        u = s.understanding or {}
-        topics_list = [
-            {
-                "what": show(t.get("what")),
-                "mode": MODE_NAMES.get(t.get("mode"), t.get("mode", "")),
-                "whose": show(WHOSE_NAMES.get(t.get("whose"), t.get("whose", ""))),
-                "span": SPAN_NAMES.get(t.get("span"), t.get("span", "")),
-                "domains": [DOMAIN_NAMES.get(x, x) for x in (t.get("domains") or [])],
-                "quote": t.get("quote") or "",
-            }
-            for t in (u.get("topics") or []) if isinstance(t, dict) and t.get("what")
-        ]
-        topics_md = "\n".join(
-            f"- {t['what']}（{t['mode']} · {t['whose']} · 占{t['span']}"
-            + (" · " + "、".join(t["domains"]) if t["domains"] else "") + "）"
-            + (f"：“{t['quote']}”" if t["quote"] else "")
-            for t in topics_list
-        )
+        points = [show(p) for p in s.points]
+        source = s.source_brief
         when = (f"{s.start_at.astimezone(timeutil.tz(s.utc_offset)).strftime('%Y-%m-%d %H:%M')} – "
                 f"{s.end_at.astimezone(timeutil.tz(s.utc_offset)).strftime('%H:%M')}")
         title = show(s.title) or s.segment_id
-        scene = show(u.get("scene")) if u.get("scene") else ""
         summary = show(s.summary) if s.summary else ""
-        mood = show(u.get("mood")) if u.get("mood") else ""
         transcript = show(s.text) if s.text else ""
         tags = list(s.tags or [])
         upd_s = _fmt_iso(s.created_at, s.utc_offset)
@@ -918,10 +893,9 @@ class WorkbenchAppService:
             f"### {title}",
             f"**{s.kind}/{s.subtype}** · {when} · 写入方 `{s.owner_app_id}` · 密级 `{s.visibility}` · 入库于 {upd_s}"
             + (" · 已被替代" if s.superseded else ""),
-            f"**场景**：{scene}" if scene else "",
+            f"**来源**：{source}" if source else "",
             f"**总结**：{summary}" if summary else "",
-            f"**{show('{{me}}')}在场面里的样子**：{mood}" if mood else "",
-            "**这一段里的事**\n" + topics_md if topics_md else "",
+            "**要点**\n" + "\n".join(f"- {p}" for p in points) if points else "",
             f"**话题标签**：{'、'.join(tags)}" if tags else "",
             "**原文**\n\n" + transcript if transcript else "",
         )
@@ -935,10 +909,10 @@ class WorkbenchAppService:
             "visibility": str(s.visibility),
             "revision": s.revision,
             "superseded": bool(s.superseded),
-            "scene": scene,
+            "source": source,
+            "source_context": s.source_context,
             "summary": summary,
-            "mood": mood,
-            "topics": topics_list,
+            "points": points,
             "tags": tags,
             "transcript": transcript,
             "item_ids": [src.get("item_id") for src in (s.sources or []) if isinstance(src, dict) and src.get("item_id")],

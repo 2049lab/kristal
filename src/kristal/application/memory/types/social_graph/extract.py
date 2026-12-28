@@ -132,7 +132,7 @@ class ExtractSocialGraph(TaskHandler):
     def _extract(self, d: str, u: str, segs: list[Segment], now_ms: int,
                  trace: str) -> tuple[list[SocialClue], set[str], int]:
         people = self.rt.ctx.people
-        seg_codes = [c for s in segs for c in s.persons if c and c != ME]
+        seg_codes = [c for s in segs for c in s.person_codes() if c and c != ME]
         seg_set = set(seg_codes)
         humans = sorted(people.visible_humans(d, u),
                         key=lambda p: (0 if p.person_id in seg_set else 1, -(p.last_seen_ms or 0)))[:MAX_ROSTER_FOR_EXTRACT]
@@ -168,14 +168,13 @@ class ExtractSocialGraph(TaskHandler):
         for ref, s in seg_by_ref.items():
             day = (s.local_day or timeutil.local_day(s.start_at, s.utc_offset)).isoformat()
             tm = f"{timeutil.hms(s.start_at, s.utc_offset)[:5]}–{timeutil.hms(s.end_at, s.utc_offset)[:5]}"
-            topics = [str(t.get("what") or "") for t in (s.understanding or {}).get("topics") or [] if t.get("what")]
             txt = s.text or ""
             if len(txt) > SEG_TEXT_LIMIT:
                 txt = txt[:SEG_TEXT_LIMIT] + "\n……"
             seg_payload.append({
                 "ref": ref, "day": day, "time": tm, "material": self.rt.material_of(None, s),
                 "title": codec.encode(s.title), "summary": codec.encode(s.summary),
-                "topics": [codec.encode(x) for x in topics], "text": codec.encode(txt),
+                "source": s.source_brief, "points": [codec.encode(x) for x in s.points], "text": codec.encode(txt),
             })
 
         roster_ids = {p.person_id for p in humans}

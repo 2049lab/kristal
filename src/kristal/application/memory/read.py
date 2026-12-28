@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from dataclasses import dataclass, field
@@ -50,15 +51,13 @@ def renderer_for(ctx: AppContext, models: MemoryModelRegistry, record: MemoryRec
 
 
 def codes_of(memories: Iterable[MemoryRecord], segs: Iterable[Segment] = ()) -> set[str]:
-    """一批记忆、段里出现的全部人物代号（正文、结构化内容、标题、摘要）：渲染前一次批量预取。"""
+    """一批记忆、段里出现的全部人物代号（正文、结构化内容、标题、摘要、要点）：渲染前一次批量预取。"""
     out: set[str] = set()
     for m in memories:
         out.update(TOKEN.findall(m.content_template or ""))
         out.update(TOKEN.findall(json.dumps(m.data, ensure_ascii=False)))
     for s in segs:
-        out.update(s.persons)
-        for t in (s.title, s.summary, s.text):
-            out.update(TOKEN.findall(t or ""))
+        out.update(s.person_codes())
     return out
 
 
@@ -363,10 +362,11 @@ class MemoryReadService:
                 "segment_id": s.segment_id, "observation_id": s.observation_id, "seq": s.seq,
                 "owner_app_id": s.owner_app_id, "owner_app_name": self.ctx.app_name(s.owner_app_id),
                 "kind": s.kind, "subtype": s.subtype, "time_range": [timeutil.iso(s.start_at), timeutil.iso(s.end_at)],
-                "utc_offset": s.utc_offset, "entries": [self._entry(e, render_fn) for e in s.entries],
+                "utc_offset": s.utc_offset, "source_context": copy.deepcopy(s.source_context),
+                "entries": [self._entry(e, render_fn) for e in s.entries],
                 "text": render_fn(s.text), "title": render_fn(s.title),
-                "summary": render_fn(s.summary), "tags": s.tags,
-                "mentions": self._mentions(lookup, " ".join("{{" + c + "}}" for c in s.persons)),
+                "summary": render_fn(s.summary), "points": [render_fn(p) for p in s.points], "tags": list(s.tags),
+                "mentions": self._mentions(lookup, " ".join("{{" + c + "}}" for c in s.person_codes())),
                 "sources": self._segment_sources(s), "visibility": str(s.visibility),
                 "created_at": s.created_at})
         return out

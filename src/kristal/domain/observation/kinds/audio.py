@@ -22,7 +22,7 @@ from ...ports import Generator, MediaClip
 from ..model import Unit
 from ..profiles import ObservationProfile
 from ..strategies import UnitExtractor
-from .common import GapDurationSegmentation, ItemThread, LlmUnderstander, TieredSummaryBuilder, TimelineRenderer
+from .common import GapDurationSegmentation, ItemThread, LlmUnderstander, TimelineRenderer
 
 UNKNOWN_SPEAKER = "unknown"
 
@@ -201,6 +201,6 @@ def audio_profile(generator: Generator, segmentation: GapDurationSegmentation | 
     return ObservationProfile(
         name="audio", selector="media/audio", threads=ItemThread(), units=AudioUnits(),
         segmentation=segmentation or GapDurationSegmentation(), renderer=TimelineRenderer(merge_speaker=True),
-        understander=LlmUnderstander(generator, "observation.understand.audio"), builder=TieredSummaryBuilder(),
+        understander=LlmUnderstander(generator, "observation.understand.audio"),
         accepts=is_audio,
     )

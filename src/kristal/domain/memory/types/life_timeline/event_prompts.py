@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import Any
 
 from ....models import EntryMode, EventCategory, EventLinkKind, EventNature, EventOutcome, EventStatus, LooseReason
-from ....observation.understanding import DOMAIN_NAMES, MODE_NAMES, MODES, SPAN_NAMES
 from ....ports import PromptSpec
 from ....writing_check import edit_spec
 from ....writing import FIDELITY, OBSERVER_BRIEF, PEOPLE, PROPORTION, READABLE, TASTE
@@ -27,6 +26,10 @@ LINKS = {"causes": EventLinkKind.CAUSES, "enables": EventLinkKind.ENABLES, "cont
          "conflicts": EventLinkKind.CONFLICTS, "part_of": EventLinkKind.PART_OF}
 LINK_NAMES = {EventLinkKind.CAUSES: "导致", EventLinkKind.ENABLES: "促成", EventLinkKind.CONTINUES: "延续",
               EventLinkKind.CONFLICTS: "牵制", EventLinkKind.PART_OF: "属于"}
+MODES = {"发生": "happened", "谈到": "mentioned", "打算": "planned", "回忆": "recalled", "转述": "reported"}
+MODE_NAMES = {v: k for k, v in MODES.items()}
+SPANS = {"一句": "line", "几句": "few", "大半段": "most"}
+WHOSE = ("me", "others", "third", "shared")
 NONE_REASONS = {"日常": LooseReason.DAILY, "看法": LooseReason.OPINION, "读到听说": LooseReason.HEARD,
                 "他人之事": LooseReason.OTHERS, "零星": LooseReason.VAGUE}
 NATURE_NAMES = {v: k for k, v in NATURES.items()}
@@ -62,7 +65,7 @@ TITLE_RULE = """【事件的标题起名规范】
 # ================================================================ 归事件
 
 ASSIGN_SYSTEM = """你在帮用户整理他的人生事件线。下面用 {{me}} 代指用户。
-你会不断收到{{me}}生活里的片段，每个片段里的话题都已经列好了。你要判断每个话题属于{{me}}人生里的哪一件事，没有合适的就新建一件事，
+你会不断收到{{me}}生活里的片段，每个片段里的话题都已经列好了，一个话题就是片段里的一件事。你要判断每个话题属于{{me}}人生里的哪一件事，没有合适的就新建一件事，
 然后记下这件事在这个片段里有什么进展。
 这条事件线以后要用来构建{{me}}的人生叙事和经历，也用来帮助我深度认识{{me}}这个人。它应该像{{me}}在经历了一些事情后自我回顾时会在意、罗列的事件。
 事件线只记{{me}}自己的人生或{{me}}参与进去的那一部分。
@@ -102,7 +105,12 @@ ASSIGN_SYSTEM = """你在帮用户整理他的人生事件线。下面用 {{me}}
 - 候选里有应该归属的事件，哪怕是说法 叫法不一样 也应该归属进去。当几个话题讲的是同一个新事件时，也只建一个新事件。
 - 新建的时候，在 why_new 里用一句话说明它为什么不是候选里的任何一个。不要建子事件。
 - 属于人生大事的，哪怕只出现一句也要新建或者归入，不能标成 none。
-- routes 里每个话题都要写去向，一个都不能少。
+- routes 里每个话题都要写去向，一个都不能少。每个话题先写 whose 和 span，想清楚这是谁的事，再写去向：
+  - whose：这是谁的事。看话题里是谁在做、谁在打算、落在谁身上。me 是{{me}}自己的经历、处境、打算和看法，还有落到{{me}}的家人、伴侣身上的大事，比如妈妈要做手术；shared 是{{me}}也动手或者拿了主意的事，比如共同的项目；
+    others 是在场的其他人自己的事；third 是不在场的其他人、机构的事，还有文章、文件里讲的东西。
+    同事之间在商量、在做一件事，话题里没有{{me}}做什么，就是 others，和{{me}}同一个团队也一样。
+    whose 是 others 或 third 的话题不能新建事件；它要是{{me}}某个已有事件的进展，可以归进去。
+  - span：它在这个片段里占多大篇幅。片段的标题和概括主要在讲它，写“大半段”；概括里提到了它，写“几句”；概括里没提，只在话题里出现，写“一句”。
 
 <<TITLE_RULE>>
 
@@ -150,7 +158,7 @@ reason 写一句理由，evidence 写作为证据的话题。关系两头的事�
 - 其他
 
 只输出一个 JSON 对象：
-{"routes": [{"topic": "c1.t1", "to": "E1 或 N1 或 none", "reason": "to 为 none 时必填"}],
+{"routes": [{"topic": "c1.t1", "whose": "me", "span": "几句", "to": "E1 或 N1 或 none", "reason": "to 为 none 时必填"}],
  "new": [{"id": "N1", "title": "…", "nature": "推进", "category": "工作与事业", "status": "进行中", "why_new": "…"}],
  "entries": [{"segment": "c1", "event": "E1 或 N1", "fact": "…", "mode": "发生", "weight": 0.6, "milestone": false}],
  "status": [{"event": "E1", "to": "结束", "outcome": "达成", "evidence": "c1.t2"}],
@@ -185,14 +193,9 @@ def _render_assign(p: dict[str, Any]) -> str:
     segs = []
     for s in p["segments"]:
         body = [f"[{s['ref']} · {s['line']}] {s['day']} {s['time']} · {s['material']}", f"标题：{s['title']}"]
-        if s.get("scene"):
-            body.append(f"场景：{s['scene']}")
-        body += [f"概括：{s['summary']}", "话题："]
-        for t in s["topics"]:
-            extra = "；".join(x for x in (f"领域：{'、'.join(DOMAIN_NAMES.get(d, d) for d in t['domains'])}" if t.get("domains") else "",
-                                          f"原话：“{t['quote']}”" if t.get("quote") else "") if x)
-            body.append(f"  {t['ref']} [{MODE_NAMES.get(t['mode'], '谈到')} · {t['whose']} · {SPAN_NAMES.get(t['span'], '几句')}] "
-                        f"{t['what']}" + (f"（{extra}）" if extra else ""))
+        if s.get("source"):
+            body.append(f"来源：{s['source']}")
+        body += [f"概括：{s['summary']}", "话题：", *(f"  {t['ref']} {t['what']}" for t in s["topics"])]
         if s.get("text"):
             body.append(f"原文（这一段还没有话题清单，按原文理解）：\n{s['text']}")
         segs.append("\n".join(body))
@@ -202,7 +205,8 @@ def _render_assign(p: dict[str, Any]) -> str:
 
 def _parse_assign(out: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
     """解析时的硬校验（不合格带着原因重试）：每个话题都有去向；有话题归入的（段, 事件）都有记录；证据话题真实存在；两端事件存在。"""
-    topics = {t["ref"] for s in p["segments"] for t in s["topics"]}
+    topics = {t["ref"]: t["what"] for s in p["segments"] for t in s["topics"]}
+    fallback_segs = {s["ref"] for s in p["segments"] if s.get("text")}
     segs = {s["ref"] for s in p["segments"]}
     cand = {e["ref"] for e in p["candidates"]}
     new = []
@@ -220,11 +224,20 @@ def _parse_assign(out: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
         if t not in topics or t in seen:
             continue
         seen.add(t)
-        routes.append({"topic": t, "to": to} if to in ids else
-                      {"topic": t, "to": "none", "reason": NONE_REASONS.get(_s(a.get("reason")), LooseReason.VAGUE)})
-    missing = sorted(topics - seen)
+        whose = _s(a.get("whose"))
+        if whose == "shared" and t.split(".")[0] not in fallback_segs and "{{me}}" not in topics[t]:
+            # 有正式要点时，本人参与的事必写 {{me}}；话题里完全没有 {{me}} 就不是一起的事
+            whose = "others"
+        routes.append({"topic": t, "whose": whose if whose in WHOSE else "me", "span": SPANS.get(_s(a.get("span")), "few"),
+                       **({"to": to} if to in ids else
+                          {"to": "none", "reason": NONE_REASONS.get(_s(a.get("reason")), LooseReason.VAGUE)})})
+    missing = sorted(set(topics) - seen)
     if missing:
         raise ValueError(f"这些话题没有给出去向：{'、'.join(missing[:10])}")
+    mine = {r["to"] for r in routes if r["whose"] in ("me", "shared")}
+    for r in routes:   # 全是别人的事，不能给{{me}}新建事件
+        if r["to"] != "none" and r["to"] not in cand | mine:
+            r.update(to="none", reason=LooseReason.OTHERS)
     routed = {(r["topic"].split(".")[0], r["to"]) for r in routes if r["to"] != "none"}
     entries, have = [], set()
     for x in _dicts(out.get("entries")):
@@ -274,7 +287,7 @@ def _mock_assign(p: dict[str, Any]) -> dict[str, Any]:
     target = p["candidates"][0]["ref"] if p["candidates"] else "N1"
     new = [] if p["candidates"] else [{"id": "N1", "title": p["segments"][0]["title"][:16] or "一件事", "nature": "推进",
                                        "category": "工作与事业", "status": "进行中", "why_new": "还没有事件"}]
-    routes = [{"topic": t["ref"], "to": target} for s in p["segments"] for t in s["topics"]]
+    routes = [{"topic": t["ref"], "to": target, "whose": "me", "span": "几句"} for s in p["segments"] for t in s["topics"]]
     entries = [{"segment": s["ref"], "event": target, "fact": s["title"], "mode": "发生", "weight": 0.5,
                 "milestone": False} for s in p["segments"] if s["topics"]]
     return {"routes": routes, "new": new if entries else [], "entries": entries, "status": [], "links": [],

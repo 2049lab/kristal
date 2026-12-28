@@ -64,7 +64,7 @@
 ```python
 class Mem0Model(ExternalMemoryModel):
     memory_type = "mem0"
-    sources = ("conversation/chat.*", "conversation/agent.session")
+    sources = ("conversation/agent.session",)
     config_model = Mem0Options                     # [memory_types.mem0.options]
 
     def apply(self, namespace, changes, ledger): ...   # 必须：写入，返回 单元引用 → 外部记忆 ID
@@ -102,7 +102,7 @@ class Mem0Model(ExternalMemoryModel):
 ```toml
 [memory_types.mem0]
 enabled = true
-sources = ["conversation/chat.*", "conversation/agent.session"]   # 默认值
+sources = ["conversation/agent.session"]   # 默认值
 [memory_types.mem0.options]
 infer = true                  # false：不调模型、原样存
 search_threshold = 0.1

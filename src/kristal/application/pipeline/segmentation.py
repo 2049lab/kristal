@@ -10,16 +10,20 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import timedelta
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, Sequence
 
 from kristal.domain import timeutil
 from kristal.domain.graph.directory import OTHERS
+from kristal.domain.graph.persons import TOKEN
 from kristal.domain.graph.reassign import apply_attributions
 from kristal.domain.graph.repositories import SegmentPerson
 from kristal.domain.models import ItemRecord, Pool, Stage, StageStatus
+from kristal.domain.observation.background import background_of, section_paths, source_context_of, source_lines
 from kristal.domain.observation.kinds.common import describe_material
-from kristal.domain.observation.model import Segment, SegmentDraft, TailState, Unit, UnitRef
+from kristal.domain.observation.model import (Observation, RenderedSegment, Segment, SegmentDraft, TailState, Unit,
+                                              UnitRef)
+from kristal.domain.observation.profiles import ObservationProfile
 from kristal.domain.observation.repositories import CommitBatch, ItemProgress
 from kristal.domain.observation.strategies import UnderstandContext
 from kristal.domain.ports import FileUnpacker, MediaAnalyzer, MediaDescriber, NoopFileUnpacker, NoopMediaAnalyzer, Task
@@ -172,75 +176,23 @@ class SegmentObservation(TaskHandler):
              still_superseded=sorted(superseded))
 
         # 6. 渲染、对话内嵌媒体描述与理解（统一块级管线已在步骤 1 完成多模态充实，仅轮次管线在此补齐内嵌描述）
-        kept_segs = [s for s in rt.segments.of_observation(d, u, oid, now - timedelta(days=36500), now + timedelta(days=36500))
-                     if s.segment_id not in superseded]
-        if not superseded:
-            state = obs.state
-        else:
-            state = profile.builder.rebuild(kept_segs)
-            state.media_cache = dict(obs.state.media_cache)
-        material = rt.material_of(items.get(next(iter(items))) if items else None, obs)
+        kept_segs = sorted((s for s in rt.segments.query_user(d, u, observation_ids=[oid], light=True)
+                            if s.segment_id not in superseded), key=lambda s: (s.start_at, s.seq, s.segment_id))
         sup_seqs = sorted(s.seq for s in superseded.values())
         base_seq = (max(s.seq for s in kept_segs) + 1) if kept_segs else 0
+        seqs = sup_seqs if len(sup_seqs) == len(drafts) else range(base_seq, base_seq + len(drafts))
         describer: MediaDescriber | None = ctx.media_describer
         enriched_drafts = (
             list(drafts) if hasattr(profile.units, "raw_blocks")
             else enrich_drafts_media(ctx, d, u, drafts, describer, task.trace)
         )
-        rendered_list = [profile.renderer.render(edr) for edr in enriched_drafts]
-        all_person_codes = list(dict.fromkeys(c for r in rendered_list for c in r.persons))
-        shared_cards = rt.persons(d, u, all_person_codes) if all_person_codes else {}
-
-        new_segments: list[Segment] = []
-        if profile.parallel_understand and len(drafts) > 1:
-            base_progress_by_vis = {r.label.visibility: profile.builder.context_for(state, r.label.visibility)
-                                    for r in rendered_list}
-            for n, (dr, r) in enumerate(zip(drafts, rendered_list), 1):
-                step("6 渲染", f"第 {n}/{len(drafts)} 段渲染完成：{timeutil.iso(r.start)} ~ {timeutil.iso(r.end)}，"
-                     f"{len(r.entries)} 条，{len(r.text)} 字", draft=dr, rendered=r, material=material,
-                     progress=base_progress_by_vis[r.label.visibility])
-
-            def _understand_one(pair: tuple[int, Any]) -> Any:
-                _, r_item = pair
-                cards = {c: shared_cards[c] for c in r_item.persons if c in shared_cards}
-                return profile.understander.understand(
-                    r_item, UnderstandContext(material, base_progress_by_vis[r_item.label.visibility], cards, task.trace)
-                )
-
-            understandings = parallel_map(_understand_one, list(enumerate(rendered_list)))
-            for n, (dr, r, und) in enumerate(zip(drafts, rendered_list, understandings), 1):
-                key = dr.key(oid)
-                seq = sup_seqs[n - 1] if sup_seqs and len(sup_seqs) == len(drafts) else base_seq + n - 1
-                seg = Segment(Segment.segment_id_of(key), key, d, u, oid, obs.owner_app_id, obs.kind, obs.subtype,
-                              r.start, r.end, r.utc_offset, r.entries, r.text, und.title, und.summary, list(und.tags),
-                              r.sources, r.persons, r.label.label_id(d, u), r.label, dr.refs,
-                              r.person_hints, supersedes=sorted(superseded), created_at=timeutil.iso(now),
-                              understanding=und.extra(), seq=seq)
-                new_segments.append(seg)
-                state = profile.builder.absorb(state, seg)
-                step("6 理解", f"第 {n}/{len(drafts)} 段理解完成：{seg.segment_id}「{und.title}」", understanding=und, segment=seg)
-        else:
-            for n, (dr, r) in enumerate(zip(drafts, rendered_list), 1):
-                progress = profile.builder.context_for(state, r.label.visibility)
-                step("6 渲染", f"第 {n}/{len(drafts)} 段渲染完成：{timeutil.iso(r.start)} ~ {timeutil.iso(r.end)}，"
-                     f"{len(r.entries)} 条，{len(r.text)} 字", draft=dr, rendered=r, material=material, progress=progress)
-                cards = {c: shared_cards[c] for c in r.persons if c in shared_cards}
-                und = profile.understander.understand(r, UnderstandContext(material, progress, cards, task.trace))
-                key = dr.key(oid)
-                seq = sup_seqs[n - 1] if sup_seqs and len(sup_seqs) == len(drafts) else base_seq + n - 1
-                seg = Segment(Segment.segment_id_of(key), key, d, u, oid, obs.owner_app_id, obs.kind, obs.subtype,
-                              r.start, r.end, r.utc_offset, r.entries, r.text, und.title, und.summary, list(und.tags),
-                              r.sources, r.persons, r.label.label_id(d, u), r.label, dr.refs,
-                              r.person_hints, supersedes=sorted(superseded), created_at=timeutil.iso(now),
-                              understanding=und.extra(), seq=seq)
-                new_segments.append(seg)
-                state = profile.builder.absorb(state, seg)
-                step("6 理解", f"第 {n}/{len(drafts)} 段理解完成：{seg.segment_id}「{und.title}」", understanding=und, segment=seg)
+        rendered = [profile.renderer.render(edr) for edr in enriched_drafts]
+        new_segments = self._understand(obs, profile, items, drafts, rendered, seqs, kept_segs, sorted(superseded), now,
+                                        task.trace)
         if new_segments:
             rt.labels.ensure(d, u, [s.label for s in new_segments])
 
         # 7. 记号：尾部缓冲、原文进度
-        obs.state = state
         waiting = [u for d in deferred for u in d.units] + list(plan.tail)
         obs.pending = [u.ref for u in waiting]
         obs.tail_days = sorted({timeutil.local_day(u.at, u.utc_offset).isoformat() for u in waiting})
@@ -286,7 +238,7 @@ class SegmentObservation(TaskHandler):
              new_segment_ids=[x.segment_id for x in new_segments], superseded_ids=sorted(superseded), progress=progress,
              purged=[(i.item_id, i.version) for i in tombstones],
              changes=changes, done_items=[(i.item_id, i.version) for i in done_now], pending=obs.pending,
-             tail_days=obs.tail_days, last_arrival_at=obs.last_arrival_at, state=state)
+             tail_days=obs.tail_days, last_arrival_at=obs.last_arrival_at, state=obs.state)
 
         # 8. 下游：有新的 revision 就唤醒每个记忆类型的消费者；尾部非空就过一会儿再来看能不能闭合
         if changes:
@@ -299,6 +251,55 @@ class SegmentObservation(TaskHandler):
             wait = profile.segmentation.wake_after(plan.tail, TailState(obs.last_arrival_at), now)
             step("8 下游", f"尾部还有 {len(plan.tail)} 个单元：{wait:.0f} 秒后再来看能不能闭合", wait_seconds=wait)
             rt.submit_segment(d, u, oid, task.lane, task.trace, delay=wait)
+
+    def _understand(self, obs: Observation, profile: ObservationProfile, items: dict[str, ItemRecord],
+                    drafts: Sequence[SegmentDraft], rendered: Sequence[RenderedSegment], seqs: Sequence[int],
+                    kept: Sequence[Segment], superseded_ids: list[str], now: datetime, trace: str) -> list[Segment]:
+        """逐段理解成 Segment。默认一段一段来，后一段的前情里有前一段；规则包声明 parallel_understand 的（文档）各段并发，
+        前情只有这次之前的段，另给每一段它所在的章节。"""
+        d, u, rt = obs.account_domain, obs.user_id, self.rt
+        codes = dict.fromkeys([*(c for r in rendered for c in r.persons),
+                               *(c for s in kept for c in s.person_codes(False))])
+        cards = rt.persons(d, u, list(codes)) if codes else {}
+        parallel = profile.parallel_understand and len(drafts) > 1
+        sections = section_paths([r.text for r in rendered]) if parallel else [""] * len(drafts)
+
+        def one(n: int, earlier_pool: Sequence[Segment]) -> Segment:
+            draft, r, seq = drafts[n], rendered[n], seqs[n]
+            own = [items[s["item_id"]] for s in r.sources if s["item_id"] in items]
+            source_context = source_context_of(own, (e.get("role") for e in r.entries))
+            position = f"共 {len(drafts)} 段，这是第 {n + 1} 段" + (f"，接在“{sections[n]}”下面" if sections[n] else "") if parallel else ""
+            earlier = sorted(
+                (s for s in earlier_pool if (s.start_at, s.seq) < (r.start, seq)),
+                key=lambda s: (s.start_at, s.seq, s.segment_id),
+            )
+            context = UnderstandContext(
+                rt.material_of(own[0] if own else None, obs),
+                source_lines(source_context, rt.ctx.app_name(obs.owner_app_id), own[0].metadata if own else None, position),
+                background_of(earlier, r.label.visibility), cards, trace)
+            step("6 渲染", f"第 {n + 1}/{len(drafts)} 段渲染完成：{timeutil.iso(r.start)} ~ {timeutil.iso(r.end)}，"
+                 f"{len(r.entries)} 条，{len(r.text)} 字，前情 {len(context.background)} 字", draft=draft, rendered=r, context=context)
+            und = profile.understander.understand(r, context)
+            seg_persons = list(dict.fromkeys([
+                *r.persons,
+                *(c for t in (und.title, und.summary, *und.points) for c in TOKEN.findall(t or "")),
+            ]))
+            key = draft.key(obs.observation_id)
+            seg = Segment(Segment.segment_id_of(key), key, d, u, obs.observation_id, obs.owner_app_id, obs.kind, obs.subtype,
+                          r.start, r.end, r.utc_offset, r.entries, r.text, und.title, und.summary, list(und.tags),
+                          r.sources, seg_persons, r.label.label_id(d, u), r.label, draft.refs, r.person_hints,
+                          supersedes=superseded_ids, created_at=timeutil.iso(now), points=list(und.points),
+                          source_context=source_context, seq=seq)
+            step("6 理解", f"第 {n + 1}/{len(drafts)} 段理解完成：{seg.segment_id}「{und.title}」，{len(und.points)} 条要点",
+                 understanding=und, segment=seg)
+            return seg
+
+        if parallel:
+            return parallel_map(lambda n: one(n, kept), range(len(drafts)))
+        out: list[Segment] = []
+        for n in range(len(drafts)):
+            out.append(one(n, [*kept, *out]))
+        return out
 
     def on_poison(self, task: Task, error: BaseException) -> None:
         """反复失败的素材线：这条线上还在进行中的原文标记失败，对外可见（processing.segmenting = failed）。
@@ -315,28 +316,5 @@ class SegmentObservation(TaskHandler):
                                 "stage": Stage.SEGMENTING}, "items")
 
 
-def _payload_meta_context(item: ItemRecord | None) -> dict[str, Any] | None:
-    if item is None or not isinstance(item.payload, dict):
-        return None
-    bits: list[str] = []
-    title = item.payload.get("title")
-    if isinstance(title, str) and title.strip():
-        bits.append(f"标题：{title.strip()[:120]}")
-    author = item.payload.get("author")
-    if isinstance(author, str) and author.strip():
-        bits.append(f"作者：{author.strip()[:80]}")
-    url = item.payload.get("url")
-    if isinstance(url, str) and url.strip():
-        bits.append(f"链接：{url.strip()[:160]}")
-    ci = item.payload.get("context_info")
-    if isinstance(ci, dict):
-        env_bits = [f"{k}={str(ci[k]).strip()[:120]}" for k in ("cwd", "git_branch", "location", "project")
-                    if isinstance(ci.get(k), str) and str(ci[k]).strip()]
-        if env_bits:
-            bits.append("环境：" + "，".join(env_bits))
-    return {"description": "；".join(bits)} if bits else None
-
-
 def material_text(item: ItemRecord | None, kind: str, subtype: str, contexts: list[dict[str, Any] | None]) -> str:
-    extra = [item.context, _payload_meta_context(item)] if item else []
-    return describe_material(kind, subtype, contexts + extra)
+    return describe_material(kind, subtype, [*contexts, item.context if item else None])
