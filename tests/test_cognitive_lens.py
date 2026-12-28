@@ -1340,6 +1340,10 @@ def test_legacy_v0_1_user_upgrade_cursor_alignment_regenerate_continue_and_reado
         cur_map = {c.consumer: c.cursor for c in ov_ro.pipeline.consumers}
         assert cur_map[ASSESS_CONSUMER] == legacy_rev
         assert ro_rt.services.ctx.derived_view.cursors.get("demo", "u_legacy_wearable", ASSESS_CONSUMER) == 0
+
+        # PIPELINE=off（rt=None）下基于已有 signs 纯蒸馏画像同样安全无错
+        me_pid = ro_rt.services.ctx.people.ensure_me("demo", "u_legacy_wearable").person_id
+        assert ro_rt.services.ctx.person_profiles.run("demo", "u_legacy_wearable", me_pid, "", "", "tr-ro-distill") in (True, False)
     finally:
         ro_rt.stop()
 

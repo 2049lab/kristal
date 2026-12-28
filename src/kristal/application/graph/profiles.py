@@ -242,7 +242,9 @@ class PersonProfiles:
         return values, new_signs
 
     def _derived(self, d: str, u: str, unit: str, subject, sections, source: str, as_of: str) -> dict[str, Any]:
-        model = self.rt.models.get(source) if self.rt is not None and source else None
+        if not sections or self.rt is None:
+            return {}
+        model = self.rt.models.get(source) if source else None
         rd = self.rt.reader_for(model) if model is not None else self.rt.reader
         return {prof.section_key(source, s.key): s.compute(UserKey(d, u), unit, subject, rd,
                                                            date.fromisoformat(as_of))
