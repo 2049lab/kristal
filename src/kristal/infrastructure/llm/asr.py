@@ -225,25 +225,29 @@ def _probe_audio_duration_ms(src_path: str, ffmpeg_bin: str) -> int | None:
     return None
 
 
+_FFMPEG_ASR_SEMAPHORE = threading.BoundedSemaphore(4)
+
+
 def _transcode_wav_16k(ffmpeg_bin: str, src_path: str, start_ms: int, dur_ms: int | None) -> bytes | None:
-    with tempfile.TemporaryDirectory(prefix="kristal-asr-") as tmp:
-        out_wav = str(Path(tmp) / "out.wav")
-        pre = ["-ss", f"{start_ms / 1000:.3f}"] if start_ms > 0 else []
-        post = (["-t", f"{max(0.2, dur_ms / 1000):.3f}"] if dur_ms and dur_ms > 0 else []) + [
-            "-vn", "-ac", "1", "-ar", "16000", "-f", "wav",
-        ]
-        cmd = [ffmpeg_bin, "-nostdin", "-loglevel", "error", "-y", *pre, "-i", src_path, *post, out_wav]
-        try:
-            r = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_ASR_TIMEOUT_SECONDS)
-            if r.returncode != 0 or not Path(out_wav).is_file():
-                logger.warning("ffmpeg 转 16k wav 失败 start_ms={} code={} err={}",
-                               start_ms, r.returncode, (r.stderr or b"")[-200:])
+    with _FFMPEG_ASR_SEMAPHORE:
+        with tempfile.TemporaryDirectory(prefix="kristal-asr-") as tmp:
+            out_wav = str(Path(tmp) / "out.wav")
+            pre = ["-ss", f"{start_ms / 1000:.3f}"] if start_ms > 0 else []
+            post = (["-t", f"{max(0.2, dur_ms / 1000):.3f}"] if dur_ms and dur_ms > 0 else []) + [
+                "-vn", "-ac", "1", "-ar", "16000", "-f", "wav",
+            ]
+            cmd = [ffmpeg_bin, "-nostdin", "-loglevel", "error", "-y", *pre, "-i", src_path, *post, out_wav]
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_ASR_TIMEOUT_SECONDS)
+                if r.returncode != 0 or not Path(out_wav).is_file():
+                    logger.warning("ffmpeg 转 16k wav 失败 start_ms={} code={} err={}",
+                                   start_ms, r.returncode, (r.stderr or b"")[-200:])
+                    return None
+                raw = Path(out_wav).read_bytes()
+                return raw if raw else None
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("ffmpeg 转 16k wav 异常 start_ms={} err={}", start_ms, exc)
                 return None
-            raw = Path(out_wav).read_bytes()
-            return raw if raw else None
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("ffmpeg 转 16k wav 异常 start_ms={} err={}", start_ms, exc)
-            return None
 
 
 class MockAsrAnalyzer(MediaAnalyzer):

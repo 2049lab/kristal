@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -272,39 +273,43 @@ def _probe_duration_ms(src_path: str, ffmpeg_bin: str) -> int | None:
     return None
 
 
+_FFMPEG_PROCESS_SEMAPHORE = threading.BoundedSemaphore(4)
+
+
 def _transcode_window(ffmpeg_bin: str, src_path: str, media_type: str, start_ms: int,
                       dur_ms: int | None) -> tuple[bytes, str] | None:
-    """截取指定时间窗并降采样为轻量分析片（音频 16k 单声道 mp3；视频 480p 低码率 mp4），失败返回 None。"""
-    with tempfile.TemporaryDirectory(prefix="kristal-mm-") as tmp:
-        pre: list[str] = []
-        post: list[str] = []
-        if start_ms > 0:
-            pre += ["-ss", f"{start_ms / 1000:.3f}"]
-        if dur_ms is not None and dur_ms > 0:
-            post += ["-t", f"{max(0.2, dur_ms / 1000):.3f}"]
-        if media_type == "audio":
-            out_file, out_mime = str(Path(tmp) / "win.mp3"), "audio/mpeg"
-            post += ["-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", "-f", "mp3"]
-        else:
-            out_file, out_mime = str(Path(tmp) / "win.mp4"), "video/mp4"
-            post += [
-                "-vf", "scale='min(854,iw)':-2,fps=2",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
-                "-c:a", "aac", "-ac", "1", "-ar", "16000", "-b:a", "48k",
-                "-movflags", "+faststart",
-            ]
-        cmd = [ffmpeg_bin, "-nostdin", "-loglevel", "error", "-y", *pre, "-i", src_path, *post, out_file]
-        try:
-            r = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT_SECONDS)
-            if r.returncode != 0 or not Path(out_file).is_file():
-                logger.warning("ffmpeg 分窗降采样失败 media={} start_ms={} code={} err={}",
-                               media_type, start_ms, r.returncode, (r.stderr or b"")[-200:])
+    """截取指定时间窗并降采样为轻量分析片（进程级有界信号量限制并发 ffmpeg 数，防止嵌套线程池打爆 CPU/内存）。"""
+    with _FFMPEG_PROCESS_SEMAPHORE:
+        with tempfile.TemporaryDirectory(prefix="kristal-mm-") as tmp:
+            pre: list[str] = []
+            post: list[str] = []
+            if start_ms > 0:
+                pre += ["-ss", f"{start_ms / 1000:.3f}"]
+            if dur_ms is not None and dur_ms > 0:
+                post += ["-t", f"{max(0.2, dur_ms / 1000):.3f}"]
+            if media_type == "audio":
+                out_file, out_mime = str(Path(tmp) / "win.mp3"), "audio/mpeg"
+                post += ["-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", "-f", "mp3"]
+            else:
+                out_file, out_mime = str(Path(tmp) / "win.mp4"), "video/mp4"
+                post += [
+                    "-vf", "scale='min(854,iw)':-2,fps=2",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+                    "-c:a", "aac", "-ac", "1", "-ar", "16000", "-b:a", "48k",
+                    "-movflags", "+faststart",
+                ]
+            cmd = [ffmpeg_bin, "-nostdin", "-loglevel", "error", "-y", *pre, "-i", src_path, *post, out_file]
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT_SECONDS)
+                if r.returncode != 0 or not Path(out_file).is_file():
+                    logger.warning("ffmpeg 分窗降采样失败 media={} start_ms={} code={} err={}",
+                                   media_type, start_ms, r.returncode, (r.stderr or b"")[-200:])
+                    return None
+                raw = Path(out_file).read_bytes()
+                return (raw, out_mime) if raw else None
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("ffmpeg 分窗降采样异常 media={} start_ms={} err={}", media_type, start_ms, exc)
                 return None
-            raw = Path(out_file).read_bytes()
-            return (raw, out_mime) if raw else None
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("ffmpeg 分窗降采样异常 media={} start_ms={} err={}", media_type, start_ms, exc)
-            return None
 
 
 def _base_media_block(inp: MediaAnalyzeInput, *, description: str,

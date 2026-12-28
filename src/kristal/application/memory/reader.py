@@ -122,8 +122,6 @@ class RepoMemoryReader:
         latest = self.rt.segments.latest_revision(d, u)
         if cap < latest:
             tail = self.rt.segments.log_after(d, u, cap, 200)
-            # 若 cap 之后全是 REMOVE 作废事件（无需 JEV 判别），直接无损推进评估水线；
-            # 若存在尚未过 T2.5 评估的新增 ADD 段，严格卡在 cap，绝不让下游记忆偷跑读取未评估的新段
             if tail and all(c.op == SegmentChange.REMOVE for c in tail):
                 new_cap = tail[-1].revision
                 self.rt.cursors.advance(d, u, ASSESS_CONSUMER, cap, new_cap)
@@ -302,7 +300,7 @@ class RepoMemoryReader:
 
 
 class ScopedMemoryReader:
-    """绑定了目标 MemoryModel 的受限读取器：所有段查询自动遵守 memory.assess 水线与切面投影。"""
+    """绑定了目标 MemoryModel 的无状态受限读取器：所有段查询自动遵守实时 memory.assess 水线与切面投影。"""
 
     def __init__(self, base: RepoMemoryReader, model: MemoryModel):
         self._base = base

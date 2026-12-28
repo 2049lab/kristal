@@ -900,3 +900,242 @@ def test_spec_hash_reassessment_batch_upsert_no_n_plus_one_and_light_first_io(tm
         assert len(full_segs) == 1 and "FULL_ONLY_TARGET" in full_segs[0].text
     finally:
         db.close()
+
+
+# ==============================================================================
+# 8. 基建交互、流式远程对象存储（S3 模拟）、异常数值鲁棒性与 Flush 同层并发加速验证
+# ==============================================================================
+
+def test_s3_stream_only_blob_unpack_jev_numeric_robustness_and_parallel_tier_flush(tmp_path):
+    import io
+    import threading
+    import time as _time
+    from kristal.domain.access.labels import Label, PermissionGroup
+    from kristal.domain.memory.lens import FacetFocus, FacetSpec, parse_assessment_answers
+    from kristal.domain.memory.types.social_graph.clues import SocialClue
+    from kristal.domain.models import ClueMode
+    from tests.test_phase1_acceptance import _build_two_page_illustrated_pdf
+
+    # A. JEV 数值边界鲁棒性：防御 bool 伪装 int、NaN、Inf 与越界概率
+    spec = FacetSpec(
+        title="鲁棒性测试切面", what="测试", purpose="测试",
+        focus=(
+            FacetFocus("b_true", "布尔干扰", "bool true"),
+            FacetFocus("nan_v", "NaN干扰", "nan"),
+            FacetFocus("inf_v", "Inf干扰", "inf"),
+            FacetFocus("high_v", "超界高分", "clamp high"),
+            FacetFocus("neg_v", "负数低分", "clamp low"),
+        ),
+        ignore=(), criteria_full="F", criteria_index="I", criteria_none="N",
+    )
+    from kristal.domain.observation.model import Segment
+    dummy_seg = Segment(
+        "seg_rob", "k", "demo", "u", "obs_1", "app", "document", "note",
+        BASE_TIME, BASE_TIME, "+08:00", [], "txt", "t", "s", [], [], [],
+        "lbl", Label(()), [], {},
+    )
+    parsed = parse_assessment_answers(
+        dummy_seg,
+        [("test_mt", spec)],
+        {
+            "test_mt__level": {"type": "choice", "choice": "none"},
+            "test_mt__f__b_true": {"type": "noul", "noul": True},           # bool 绝不能当作 1.0 触发 rescue！
+            "test_mt__f__nan_v": {"type": "noul", "noul": float("nan")},
+            "test_mt__f__inf_v": {"type": "noul", "noul": float("inf")},
+            "test_mt__f__high_v": {"type": "noul", "noul": 0.4},
+            "test_mt__f__neg_v": {"type": "noul", "noul": -3.0},
+        },
+        1000,
+    )
+    assert parsed[0].level is AttentionLevel.NONE and parsed[0].aspects == ()
+
+    # 当合法 float 超出 1.0 时安全裁剪为 1.0 并触发防漏抬升为 index
+    parsed2 = parse_assessment_answers(
+        dummy_seg,
+        [("test_mt", spec)],
+        {
+            "test_mt__level": {"type": "choice", "choice": "none"},
+            "test_mt__f__high_v": {"type": "noul", "noul": 1.5},
+        },
+        1000,
+    )
+    assert parsed2[0].level is AttentionLevel.INDEX and parsed2[0].aspects == ("high_v",)
+
+    # B. 模拟真实 S3 远程对象存储（read() 恒返回 None、local_path() 恒返回 None，仅提供 open_read() 流）
+    class _TrackedStream(io.BytesIO):
+        def __init__(self, raw: bytes, tracker: list[bool]):
+            super().__init__(raw)
+            self._tracker = tracker
+            self._idx = len(tracker)
+            tracker.append(False)
+
+        def close(self) -> None:
+            self._tracker[self._idx] = True
+            super().close()
+
+    class _RemoteStreamOnlyBlobStorage:
+        def __init__(self) -> None:
+            self._objects: dict[str, bytes] = {}
+            self.closed_flags: list[bool] = []
+
+        def local_path(self, blob) -> None:
+            return None
+
+        def read(self, blob) -> None:
+            return None
+
+        def write(self, blob, data: bytes) -> None:
+            self._objects[blob.blob_id] = bytes(data)
+
+        def open_read(self, blob):
+            raw = self._objects.get(blob.blob_id)
+            return _TrackedStream(raw, self.closed_flags) if raw is not None else None
+
+        def download_url(self, blob) -> str:
+            return f"https://s3.example.invalid/{blob.blob_id}"
+
+        def remove(self, blob) -> None:
+            self._objects.pop(blob.blob_id, None)
+
+        def size_of(self, blob) -> int | None:
+            raw = self._objects.get(blob.blob_id)
+            return len(raw) if raw is not None else None
+
+        def sha256_of(self, blob) -> str | None:
+            import hashlib as _hl
+            raw = self._objects.get(blob.blob_id)
+            return _hl.sha256(raw).hexdigest() if raw is not None else None
+
+    db = SQLite(path=tmp_path / "infra_rob.sqlite3")
+    ensure_schema(db)
+    remote_store = _RemoteStreamOnlyBlobStorage()
+    from kristal.infrastructure.tasks.local import SystemClock
+    clock = SystemClock()
+    queue = LocalTaskQueue(clock, autostart=True, workers={"main": 4, "heavy": 4})
+    try:
+        ctx = sql_context(db, "http://test", blob_storage=remote_store)
+        bootstrap_catalog(ctx)
+        from kristal.infrastructure.mock.seed import load_seed
+        from pathlib import Path
+        load_seed(ctx, Path(__file__).parent / "fixtures" / "mock_data")
+        from kristal.domain.ports import NoopMediaAnalyzer, NoopMediaDescriber
+        from kristal.infrastructure.observation.file_unpacker import XbergFileUnpacker
+        from kristal.application.container import memory_retrieval
+        from kristal.application.graph.support import attach_profiles
+        from kristal.infrastructure.storage.mysql.standalone import SqlVectorIndex
+        from kristal.domain.observation.kinds.common import GapDurationSegmentation
+
+        class SlowSocialGenerator(MockGenerator):
+            def __init__(self) -> None:
+                super().__init__()
+                self._lock = threading.Lock()
+                self.active_social = 0
+                self.max_concurrent_social = 0
+
+            def run(self, spec, payload, *, trace="-"):
+                if spec.stage == "social_graph.write":
+                    with self._lock:
+                        self.active_social += 1
+                        self.max_concurrent_social = max(self.max_concurrent_social, self.active_social)
+                    try:
+                        _time.sleep(0.12)
+                        return super().run(spec, payload, trace=trace)
+                    finally:
+                        with self._lock:
+                            self.active_social -= 1
+                return super().run(spec, payload, trace=trace)
+
+        gen = SlowSocialGenerator()
+        ctx.decision = MockDecisionModel()
+        ctx.media_describer = NoopMediaDescriber()
+        ctx.media_analyzer = NoopMediaAnalyzer()
+        ctx.file_unpacker = XbergFileUnpacker()
+        ctx.retrieval = memory_retrieval(gen)
+        ctx.retrieval.vectors = SqlVectorIndex(db)
+        repos = sql_repos(db)
+        ctx.derived = [repos.memories, repos.dirty, repos.cursors, repos.attentions, repos.labels,
+                       repos.segments, repos.observations, repos.life_events, repos.social_graph]
+        attach_profiles(ctx, gen, interpretation=False)
+        rt = memory_pipeline(
+            ctx, clock, queue, gen, repos=repos,
+            segmentation=GapDurationSegmentation(silence=0),
+            debounce_seconds=9999, assign_delay=9999, social_delay=9999,
+        )
+        svc = assemble(ctx, rt.models)
+
+        # 1) 验证多值批量 SQL（labels.ensure / dirty.mark / social_graph.apply_extract）在 SQLite/MySQL 方言下完全正确
+        labs = [Label.of([PermissionGroup("assistant", "document", f"x.assistant.t{i}", "app")]) for i in range(25)]
+        assert len(repos.labels.ensure("demo", "u_batch_sql", labs)) == 25
+        repos.dirty.mark("demo", "u_batch_sql", "life_timeline", {f"day:2026-11-{i:02d}": i for i in range(1, 26)})
+        assert len(repos.dirty.of_user("demo", "u_batch_sql", "life_timeline")) == 25
+        from datetime import date as _date
+        clues_batch = [
+            SocialClue(f"seg_{i}", f"p_{i % 5}", "demo", "u_batch_sql", _date(2026, 12, 20), 1000 + i,
+                       ClueMode.MENTIONED, f"线索{i}", {}, 0.6, False, "lbl", None, 2000 + i)
+            for i in range(25)
+        ]
+        repos.social_graph.apply_extract("demo", "u_batch_sql", [], clues_batch, 15, 3000)
+        assert repos.social_graph.state("demo", "u_batch_sql").extracted_rev == 15
+        # 乱序写更小的 extracted_rev=8：GREATEST 保证状态单调不回退！
+        repos.social_graph.apply_extract("demo", "u_batch_sql", [], [], 8, 3001)
+        assert repos.social_graph.state("demo", "u_batch_sql").extracted_rev == 15
+
+        # 2) 验证 S3 流式存储下双页图文 PDF 正常经 open_read() 解包成段且所有流句柄 100% 关闭零泄漏！
+        import base64 as _b64
+        pdf_b64 = _b64.b64encode(_build_two_page_illustrated_pdf()).decode("ascii")
+        [r_pdf] = svc.items.write_batch(CALLER, ItemsBatchRequest(items=[{
+            "schema_version": "1.0",
+            "kind": "media",
+            "kind_version": "1",
+            "subtype": "file",
+            "external_id": "s3-pdf-01",
+            "occurred_at": _ts(2),
+            "payload": {"media_type": "file", "mime_type": "application/pdf", "name": "s3_doc.pdf", "data": pdf_b64},
+        }]))["results"]
+        assert r_pdf["status"] == "accepted"
+
+        # 3) 同时预置 4 个待重建社交人物卡，验证 FlushMemories 同层级有界并行加速（max_concurrent_social >= 2）
+        p_ids = [
+            svc.persons.create(CALLER, PersonCreateRequest(name=f"好友{i}", relation_to_user="朋友", description=f"同窗{i}"))["person"]["person_id"]
+            for i in range(4)
+        ]
+        fl_pre = svc.memory_flush.flush(CALLER, MemoryFlushRequest())
+        for _ in range(100):
+            if svc.memory_flush.get_flush(CALLER, fl_pre["flush_id"])["status"] == "done":
+                break
+            _time.sleep(0.05)
+
+        got_pdf_item = svc.items.get(CALLER, r_pdf["item_id"], None)["item"]
+        assert got_pdf_item["processing"]["segmenting"] == "done"
+        assert remote_store.closed_flags and all(remote_store.closed_flags), "S3 流句柄必须 100% 关闭无泄漏"
+        [pdf_seg] = repos.segments.using_items("demo", "u_lens", [r_pdf["item_id"]])
+        assert pdf_seg.sources[0]["locator"]["pages"] == [1, 2]
+
+        # 为 4 位好友挂上线索并标脏，触发并行 flush
+        repos.social_graph.apply_extract(
+            "demo", "u_lens", [],
+            [SocialClue(pdf_seg.segment_id, pid, "demo", "u_lens", _date(2026, 12, 20), 5000,
+                        ClueMode.DIRECT, "一起聚餐", {}, 0.8, False, pdf_seg.label_id, None, 6000)
+             for pid in p_ids],
+            99, 6000,
+        )
+        svc.ctx.decision = MockDecisionModel(decider=lambda st, qs: {
+            k: ({"type": "choice", "choice": "full", "confidence": 1.0, "probabilities": {"full": 1.0, "index": 0.0, "none": 0.0}}
+                if v["type"] == "choice" else {"type": "noul", "noul": 0.9})
+            for k, v in qs.items()
+        })
+        repos.attentions.delete_user("demo", "u_lens")
+        rev_now = repos.segments.latest_revision("demo", "u_lens") + 1
+        repos.dirty.mark("demo", "u_lens", "social_graph", {f"person:{pid}": rev_now for pid in p_ids})
+
+        fl2 = svc.memory_flush.flush(CALLER, MemoryFlushRequest(memory_types=["social_graph"]))
+        for _ in range(100):
+            st2 = svc.memory_flush.get_flush(CALLER, fl2["flush_id"])
+            if st2["status"] in ("done", "failed"):
+                break
+            _time.sleep(0.05)
+        assert st2["status"] == "done"
+        assert gen.max_concurrent_social >= 2, f"同层 4 张人物卡应并行构建，实际最大并发={gen.max_concurrent_social}"
+    finally:
+        queue.close()
+        db.close()

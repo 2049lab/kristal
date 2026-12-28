@@ -27,6 +27,7 @@ from kristal.domain.ports import RateLimited, Task
 from kristal.infrastructure.telemetry import trace as tracing
 from kristal.infrastructure.telemetry.logs import step
 
+from ..pipeline.media_prep import parallel_map
 from ..pipeline.tasks import LockBusy, TaskHandler, TaskName
 from ..support import AppContext, audit, now_iso, require_scope, require_user
 
@@ -325,7 +326,7 @@ class FlushMemories(TaskHandler):
                     if rt.cursors.get(d, u, fn) <= cur:
                         break
 
-            # Step 3: 自底向上生成全部脏记忆单元并同步刷新向量索引（心理画像 person.profile 不追平，维持原后台延迟）
+            # Step 3: 自底向上按依赖层级（event -> day/person -> month -> year -> story）生成全部脏单元，同层级无依赖单元有界并行执行
             self._save_state(fid, stage="building")
             indexed_ids: list[tuple[str, str]] = []
             for mt in mts:
@@ -333,29 +334,40 @@ class FlushMemories(TaskHandler):
                     dirty_map = rt.dirty.of_user(d, u, mt)
                     if not dirty_map:
                         break
-                    units_sorted = sorted(dirty_map, key=_unit_priority)
+                    by_tier: dict[int, list[str]] = {}
+                    for u_name in dirty_map:
+                        pr, _ = _unit_priority(u_name)
+                        by_tier.setdefault(pr, []).append(u_name)
                     progressed = False
-                    for unit in units_sorted:
-                        before_mem = rt.memories.get(d, u, mt, unit)
-                        before_ver = before_mem.version if before_mem else 0
-                        self._exec_sync(Task(
-                            TaskName.BUILD,
-                            {"account_domain": d, "user_id": u, "memory_type": mt, "unit": unit},
-                            f"flush-build:{d}:{u}:{mt}:{unit}:{dirty_map[unit]}",
-                            lane=Lane.RT,
-                            trace=task.trace,
-                        ))
-                        after_mem = rt.memories.get(d, u, mt, unit)
-                        if after_mem is not None and (before_mem is None or after_mem.version != before_ver):
-                            if unit not in built_units[mt]:
-                                built_units[mt].append(unit)
-                            indexed_ids.append((mt, after_mem.memory_id))
-                            progressed = True
-                        elif before_mem is not None and after_mem is None:
-                            indexed_ids.append((mt, before_mem.memory_id))
-                            progressed = True
-                        elif rt.dirty.get(d, u, mt, unit) is None:
-                            progressed = True
+                    for tier in sorted(by_tier):
+                        tier_units = sorted(by_tier[tier])
+
+                        def _build_one(unit: str) -> tuple[str, Any, Any, bool]:
+                            before_mem = rt.memories.get(d, u, mt, unit)
+                            before_ver = before_mem.version if before_mem else 0
+                            self._exec_sync(Task(
+                                TaskName.BUILD,
+                                {"account_domain": d, "user_id": u, "memory_type": mt, "unit": unit},
+                                f"flush-build:{d}:{u}:{mt}:{unit}:{dirty_map[unit]}",
+                                lane=Lane.RT,
+                                trace=task.trace,
+                            ))
+                            after_mem = rt.memories.get(d, u, mt, unit)
+                            cleared = rt.dirty.get(d, u, mt, unit) is None
+                            return unit, before_mem if before_ver else None, after_mem, cleared
+
+                        outcomes = parallel_map(_build_one, tier_units, max_workers=4)
+                        for unit, before_mem, after_mem, cleared in outcomes:
+                            if after_mem is not None and (before_mem is None or after_mem.version != before_mem.version):
+                                if unit not in built_units[mt]:
+                                    built_units[mt].append(unit)
+                                indexed_ids.append((mt, after_mem.memory_id))
+                                progressed = True
+                            elif before_mem is not None and after_mem is None:
+                                indexed_ids.append((mt, before_mem.memory_id))
+                                progressed = True
+                            elif cleared:
+                                progressed = True
                     self._save_state(fid, progress={
                         "target_revision": target_rev,
                         "closed_segments": closed_segs,
@@ -366,14 +378,18 @@ class FlushMemories(TaskHandler):
 
             if indexed_ids:
                 self._save_state(fid, stage="indexing")
-                for mt, mid in dict.fromkeys(indexed_ids):
-                    self._exec_sync(Task(
+                uniq_idx = list(dict.fromkeys(indexed_ids))
+                parallel_map(
+                    lambda pair: self._exec_sync(Task(
                         TaskName.INDEX,
-                        {"account_domain": d, "user_id": u, "memory_type": mt, "memory_id": mid},
-                        f"flush-index:{mid}:{time.time_ns()}",
+                        {"account_domain": d, "user_id": u, "memory_type": pair[0], "memory_id": pair[1]},
+                        f"flush-index:{pair[1]}:{time.time_ns()}",
                         lane=Lane.RT,
                         trace=task.trace,
-                    ))
+                    )),
+                    uniq_idx,
+                    max_workers=4,
+                )
 
             self._save_state(fid, status="done", stage="done", progress={
                 "target_revision": target_rev,

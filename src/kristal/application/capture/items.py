@@ -61,7 +61,7 @@ class ItemAppService:
         domain, user = require_user(caller)
         if len(req.items) > MAX_BATCH:
             raise too_large(f"单次最多 {MAX_BATCH} 条", limit=MAX_BATCH)
-        if len(json.dumps(req.model_dump(), ensure_ascii=False).encode()) > MAX_BATCH_BYTES:
+        if len(json.dumps(req.items, ensure_ascii=False).encode()) > MAX_BATCH_BYTES:
             raise too_large("单次请求超过 20 MiB")
         # 写入背压（concepts §6.9）：先计数再保存，超过硬上限整批拒绝；超过软上限这批的后续处理走批量车道
         lane = self.ctx.pipeline.admit_write(domain, user, len(req.items)) if self.ctx.pipeline is not None else None

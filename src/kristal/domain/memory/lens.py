@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -239,11 +240,11 @@ def render_segment_state(
         elif seg.person_hints.get(c):
             people_bits.append(seg.person_hints[c])
 
-    title = _render_tokens_for_jev(seg.title, cards_map, seg.person_hints)
-    summary = _render_tokens_for_jev(seg.summary, cards_map, seg.person_hints)
-    points = [_render_tokens_for_jev(p, cards_map, seg.person_hints) for p in seg.points]
+    title = _render_tokens_for_jev(seg.title, cards_map, seg.person_hints)[:300]
+    summary = _render_tokens_for_jev(seg.summary, cards_map, seg.person_hints)[:1200]
+    points = [_render_tokens_for_jev(p, cards_map, seg.person_hints)[:400] for p in seg.points[:16]]
     if not points and summary:
-        points = [summary]
+        points = [summary[:400]]
 
     src_ctx = dict(seg.source_context or {})
     meta_lines = [
@@ -316,11 +317,15 @@ def parse_assessment_answers(
         max_noul = 0.0
         for f in spec.focus:
             ans_f = answers.get(focus_question_id(mt, f.key))
-            if isinstance(ans_f, Mapping) and isinstance(ans_f.get("noul"), (int, float)):
-                val = float(ans_f["noul"])
-                max_noul = max(max_noul, val)
-                if val >= ASPECT_THRESHOLD:
-                    matched.append(f.key)
+            if isinstance(ans_f, Mapping):
+                raw_noul = ans_f.get("noul")
+                if isinstance(raw_noul, (int, float)) and not isinstance(raw_noul, bool):
+                    val = float(raw_noul)
+                    if math.isfinite(val):
+                        val = max(0.0, min(1.0, val))
+                        max_noul = max(max_noul, val)
+                        if val >= ASPECT_THRESHOLD:
+                            matched.append(f.key)
 
         if level is AttentionLevel.NONE and max_noul >= RESCUE_THRESHOLD:
             level = AttentionLevel.INDEX

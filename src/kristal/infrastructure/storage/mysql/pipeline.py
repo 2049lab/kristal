@@ -179,9 +179,15 @@ class MySQLSegmentRepo:
                                                  s.kind, s.subtype, s.owner_app_id, s.label_id))
                     continue
                 rev += 1
-                for src in s.sources:
-                    tx.execute(f"INSERT IGNORE INTO {self.ts} (segment_id, item_id, account_domain, user_id, item_version) "
-                               f"VALUES (%s,%s,%s,%s,%s)", (s.segment_id, src["item_id"], d, u, src["item_version"]))
+                src_rows = [(s.segment_id, src["item_id"], d, u, src["item_version"]) for src in s.sources]
+                for part in chunks(src_rows, 100):
+                    vals = ",".join(["(%s,%s,%s,%s,%s)"] * len(part))
+                    flat = [v for row in part for v in row]
+                    tx.execute(
+                        f"INSERT IGNORE INTO {self.ts} (segment_id, item_id, account_domain, user_id, item_version) "
+                        f"VALUES {vals}",
+                        tuple(flat),
+                    )
                 tx.execute(f"INSERT INTO {self.tl} (account_domain, user_id, revision, segment_id, op, start_ms, utc_offset, "
                            f"kind, subtype, owner_app_id, label_id) VALUES (%s,%s,%s,%s,'add',%s,%s,%s,%s,%s,%s)",
                            (d, u, rev, s.segment_id, ms(s.start_at), s.utc_offset, s.kind, s.subtype, s.owner_app_id,
@@ -204,13 +210,19 @@ class MySQLSegmentRepo:
                        (ms(o.start_at), ms(o.end_at), dumps(o.state.to_dict()), dumps([r.to_dict() for r in o.pending]),
                         None if o.tail_days is None else dumps(o.tail_days), ms(o.last_arrival_at), now_ms(),
                         o.observation_id))
+            # 合并相同状态参数组的原文进度更新，大幅缩短 user_revisions FOR UPDATE 行锁持有时间
+            progress_groups: dict[tuple[int, str, str | None], list[str]] = {}
             for p in batch.items:
-                # 进度只推进到 T2 收进来的版本：期间又被覆盖、删除（库里版本更新）的保持 pending，新版本的 T1 / 下一次 T2 接着做
-                tx.execute(f"UPDATE {self.ti} SET segmenting_status=IF(GREATEST(received_version, %s) < version, %s, %s), "
-                           f"received_version=GREATEST(received_version, %s), observation_id=%s, touched_ms=%s "
-                           f"WHERE item_id=%s",
-                           (p.received_version, str(StageStatus.PENDING), str(p.segmenting), p.received_version,
-                            p.observation_id, now_ms(), p.item_id))
+                progress_groups.setdefault((p.received_version, str(p.segmenting), p.observation_id), []).append(p.item_id)
+            ts_now = now_ms()
+            for (rver, seg_st, oid_val), iids in progress_groups.items():
+                for part in chunks(list(dict.fromkeys(iids)), 100):
+                    tx.execute(
+                        f"UPDATE {self.ti} SET segmenting_status=IF(GREATEST(received_version, %s) < version, %s, %s), "
+                        f"received_version=GREATEST(received_version, %s), observation_id=%s, touched_ms=%s "
+                        f"WHERE item_id IN ({placeholders(len(part))})",
+                        (rver, str(StageStatus.PENDING), seg_st, rver, oid_val, ts_now, *part),
+                    )
             for t in batch.tombstones:  # 版本条件：T2 期间又被重新写入的不删
                 if tx.execute(f"DELETE FROM {self.ti} WHERE item_id=%s AND version=%s AND deleted_ms IS NOT NULL",
                               (t.item_id, t.version)):
@@ -386,10 +398,17 @@ class MySQLLabelRepo:
     @deadlock_retry
     def ensure(self, domain: str, user: str, labels: Sequence[Label]) -> dict[str, Label]:
         out = {lab.label_id(domain, user): lab for lab in labels}
+        if not out:
+            return out
+        items_list = list(out.items())
         with self.db.transaction() as tx:
-            for lid, lab in out.items():
-                tx.execute(f"INSERT IGNORE INTO {self.t} (account_domain, user_id, label_id, `groups`) VALUES "
-                           f"(%s,%s,%s,%s)", (domain, user, lid, dumps(lab.keys)))
+            for part in chunks(items_list, 100):
+                vals = ",".join(["(%s,%s,%s,%s)"] * len(part))
+                params: list[Any] = []
+                for lid, lab in part:
+                    params.extend((domain, user, lid, dumps(lab.keys)))
+                tx.execute(f"INSERT IGNORE INTO {self.t} (account_domain, user_id, label_id, `groups`) VALUES {vals}",
+                           tuple(params))
         return out
 
     def all_of(self, domain: str, user: str) -> dict[str, Label]:
@@ -524,14 +543,20 @@ class MySQLDirtyRepo:
         if not units:
             return
         shard, now = shard_of(domain, user), now_ms()
+        sorted_items = sorted(units.items())
         with self.db.transaction() as tx:
-            for unit, rev in sorted(units.items()):
-                tx.execute(f"INSERT INTO {self.t} (unit_key, account_domain, user_id, memory_type, unit, revision, shard, "
-                           f"updated_ms) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE "
-                           f"revision=GREATEST(revision, VALUES(revision)), "
-                           f"updated_ms=GREATEST(updated_ms + 1, VALUES(updated_ms))",  # 戳严格变大：同一毫秒再标也能看出
-                           (_unit_key(domain, user, memory_type, unit), domain, user, memory_type, unit, rev, shard,
-                            now))
+            for part in chunks(sorted_items, 100):
+                vals = ",".join(["(%s,%s,%s,%s,%s,%s,%s,%s)"] * len(part))
+                params: list[Any] = []
+                for unit, rev in part:
+                    params.extend((_unit_key(domain, user, memory_type, unit), domain, user, memory_type, unit, rev, shard, now))
+                tx.execute(
+                    f"INSERT INTO {self.t} (unit_key, account_domain, user_id, memory_type, unit, revision, shard, "
+                    f"updated_ms) VALUES {vals} ON DUPLICATE KEY UPDATE "
+                    f"revision=GREATEST(revision, VALUES(revision)), "
+                    f"updated_ms=GREATEST(updated_ms + 1, VALUES(updated_ms))",
+                    tuple(params),
+                )
 
     def get(self, domain: str, user: str, memory_type: str, unit: str) -> int | None:
         r = self.db.fetch_one(f"SELECT revision FROM {self.t} WHERE unit_key=%s",

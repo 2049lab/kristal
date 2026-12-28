@@ -163,7 +163,13 @@ class XbergFileUnpacker(FileUnpacker):
             if inp.name:
                 blk["name"] = inp.name
             if category == "image" and head:
-                raw_small = inp.data if (inp.data is not None and len(inp.data) <= 65536) else head
+                if inp.data is not None:
+                    raw_small = inp.data[:65536]
+                elif inp.local_path and Path(inp.local_path).is_file():
+                    with open(inp.local_path, "rb") as fh:
+                        raw_small = fh.read(65536)
+                else:
+                    raw_small = head
                 dims = sniff_image_dimensions(raw_small)
                 if dims:
                     blk["width"], blk["height"] = dims

@@ -84,20 +84,27 @@ class MySQLSocialGraphRepo:
     @deadlock_retry
     def apply_extract(self, d: str, u: str, removed_segments: Sequence[str], upserts: Sequence[SocialClue],
                       extracted_rev: int, now_ms: int) -> None:
+        row_ph = f"({placeholders(_n(_C_COLS))})"
+        deduped = {(c.segment_id, c.person_id, c.account_domain, c.user_id): c for c in upserts}
         with self.db.transaction() as tx:
             for part in chunks(list(dict.fromkeys(removed_segments))):
                 tx.execute(f"DELETE FROM {self.tc} WHERE segment_id IN ({placeholders(len(part))}) "
                            f"AND account_domain=%s AND user_id=%s", (*part, d, u))
-            for c in upserts:
-                tx.execute(f"INSERT INTO {self.tc} ({_C_COLS}) VALUES ({placeholders(_n(_C_COLS))}) "
-                           f"ON DUPLICATE KEY UPDATE {_upsert(_C_COLS, ('segment_id', 'person_id', 'account_domain', 'user_id'))}",
-                           _clue_row(c))
-            cur = tx.fetch_one(f"SELECT extracted_rev FROM {self.ts} WHERE account_domain=%s AND user_id=%s", (d, u))
-            next_rev = max(int(cur["extracted_rev"]) if cur else 0, extracted_rev)
+            for part in chunks(list(deduped.values()), 100):
+                vals = ",".join([row_ph] * len(part))
+                flat = [v for c in part for v in _clue_row(c)]
+                tx.execute(
+                    f"INSERT INTO {self.tc} ({_C_COLS}) VALUES {vals} "
+                    f"ON DUPLICATE KEY UPDATE {_upsert(_C_COLS, ('segment_id', 'person_id', 'account_domain', 'user_id'))}",
+                    tuple(flat),
+                )
             tx.execute(
                 f"INSERT INTO {self.ts} (account_domain, user_id, extracted_rev, tidied_ms, tidy_batch, updated_ms) "
-                f"VALUES (%s, %s, %s, 0, NULL, %s) ON DUPLICATE KEY UPDATE extracted_rev=%s, updated_ms=%s",
-                (d, u, next_rev, now_ms, next_rev, now_ms))
+                f"VALUES (%s, %s, %s, 0, NULL, %s) "
+                f"ON DUPLICATE KEY UPDATE extracted_rev=GREATEST(extracted_rev, VALUES(extracted_rev)), "
+                f"updated_ms=VALUES(updated_ms)",
+                (d, u, extracted_rev, now_ms),
+            )
 
     def mark_tidied(self, d: str, u: str, batch_id: str, now_ms: int) -> None:
         self.db.execute(

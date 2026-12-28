@@ -101,14 +101,22 @@ class MySQLItemRepo:
             tx.execute(f"DELETE FROM {self.tb} WHERE account_domain=%s AND user_id=%s AND item_id=%s",
                        (rec.account_domain, rec.user_id, rec.item_id))
             return
-        new_bids = blob_refs(rec.payload)
+        new_bids = list(dict.fromkeys(b for b in blob_refs(rec.payload) if b))
         if not fresh and old_payload is not None:
-            for gone in set(blob_refs(old_payload)) - set(new_bids):
-                tx.execute(f"DELETE FROM {self.tb} WHERE account_domain=%s AND user_id=%s AND blob_id=%s AND item_id=%s",
-                           (rec.account_domain, rec.user_id, gone, rec.item_id))
-        for bid in new_bids:
-            tx.execute(f"INSERT IGNORE INTO {self.tb} (account_domain, user_id, blob_id, item_id) VALUES (%s,%s,%s,%s)",
-                       (rec.account_domain, rec.user_id, bid, rec.item_id))
+            gone_list = sorted(set(blob_refs(old_payload)) - set(new_bids))
+            for part in chunks(gone_list, 100):
+                tx.execute(
+                    f"DELETE FROM {self.tb} WHERE account_domain=%s AND user_id=%s AND item_id=%s "
+                    f"AND blob_id IN ({placeholders(len(part))})",
+                    (rec.account_domain, rec.user_id, rec.item_id, *part),
+                )
+        for part in chunks(new_bids, 100):
+            vals = ",".join(["(%s,%s,%s,%s)"] * len(part))
+            params: list[Any] = []
+            for bid in part:
+                params.extend((rec.account_domain, rec.user_id, bid, rec.item_id))
+            tx.execute(f"INSERT IGNORE INTO {self.tb} (account_domain, user_id, blob_id, item_id) VALUES {vals}",
+                       tuple(params))
 
     @deadlock_retry
     def insert(self, rec: ItemRecord) -> bool:
@@ -204,9 +212,13 @@ class MySQLItemRepo:
                                 f"{self._live()}",
                                 (item_id, domain, user)):
                 return
-            for bid in uniq:
-                tx.execute(f"INSERT IGNORE INTO {self.tb} (account_domain, user_id, blob_id, item_id) VALUES (%s,%s,%s,%s)",
-                           (domain, user, bid, item_id))
+            for part in chunks(uniq, 100):
+                vals = ",".join(["(%s,%s,%s,%s)"] * len(part))
+                params: list[Any] = []
+                for bid in part:
+                    params.extend((domain, user, bid, item_id))
+                tx.execute(f"INSERT IGNORE INTO {self.tb} (account_domain, user_id, blob_id, item_id) VALUES {vals}",
+                           tuple(params))
 
     def blobs_of_item(self, domain: str, user: str, item_id: str) -> list[str]:
         rows = self.db.fetch_all(f"SELECT blob_id FROM {self.tb} WHERE account_domain=%s AND user_id=%s AND item_id=%s",

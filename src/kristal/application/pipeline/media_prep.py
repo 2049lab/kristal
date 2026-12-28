@@ -38,27 +38,19 @@ def parallel_map(fn: Callable[[_T], _R], items: Sequence[_T], max_workers: int =
         return [f.result() for f in futs]
 
 
-def _resolve_media_for_describe(ctx, domain: str, user: str, blob_id: str,
-                                max_bytes: int) -> tuple[bytes | None, str | None, str]:
-    """为对话内嵌媒体描述器准备输入（返回 `bytes, external_url, mime_type`）。"""
-    blob = ctx.blobs.get(blob_id)
-    if blob is None or blob.status != "ready" or (blob.account_domain, blob.user_id) != (domain, user):
-        return None, None, ""
-    is_remote_store = ctx.blob_storage.local_path(blob) is None and not hasattr(ctx.blob_storage, "verify")
+def _read_blob_bounded(ctx, blob, max_bytes: int) -> tuple[bytes | None, bool]:
+    """兼容本地/内存存储（read）与 S3 远程流式存储（open_read）的有界字节读取。
+    返回 (字节内容或 None, 是否因超出软上限而中止)。"""
     if blob.size > max_bytes:
-        if is_remote_store:
-            return None, ctx.blob_storage.download_url(blob), blob.mime_type
-        step("6 多模态描述", f"媒体文件 {blob_id} 体积 {blob.size} 字节超过单次理解软上限 {max_bytes} 字节，跳过理解并退化为占位符",
-             _level="WARNING", blob_id=blob_id, size=blob.size, max_media_bytes=max_bytes, mime_type=blob.mime_type)
-        return None, None, blob.mime_type
+        return None, True
     data = ctx.blob_storage.read(blob)
     if data is not None:
-        return data, None, blob.mime_type
+        return (None, True) if len(data) > max_bytes else (data, False)
     stream = ctx.blob_storage.open_read(blob)
     if stream is None:
-        return (None, ctx.blob_storage.download_url(blob), blob.mime_type) if is_remote_store else (None, None, blob.mime_type)
+        return None, False
     try:
-        chunks = []
+        chunks_buf: list[bytes] = []
         total = 0
         while True:
             part = stream.read(1 << 20)
@@ -66,13 +58,32 @@ def _resolve_media_for_describe(ctx, domain: str, user: str, blob_id: str,
                 break
             total += len(part)
             if total > max_bytes:
-                step("6 多模态描述", f"媒体文件 {blob_id} 读取超过软上限 {max_bytes} 字节，跳过理解并退化为占位符",
-                     _level="WARNING", blob_id=blob_id, max_media_bytes=max_bytes)
-                return None, None, blob.mime_type
-            chunks.append(part)
-        return b"".join(chunks), None, blob.mime_type
+                return None, True
+            chunks_buf.append(part)
+        return b"".join(chunks_buf), False
     finally:
         stream.close()
+
+
+def _resolve_media_for_describe(ctx, domain: str, user: str, blob_id: str,
+                                max_bytes: int) -> tuple[bytes | None, str | None, str]:
+    """为对话内嵌媒体描述器准备输入（返回 `bytes, external_url, mime_type`）。"""
+    blob = ctx.blobs.get(blob_id)
+    if blob is None or blob.status != "ready" or (blob.account_domain, blob.user_id) != (domain, user):
+        return None, None, ""
+    is_remote_store = ctx.blob_storage.local_path(blob) is None and not hasattr(ctx.blob_storage, "verify")
+    raw, over = _read_blob_bounded(ctx, blob, max_bytes)
+    if over:
+        if is_remote_store:
+            return None, ctx.blob_storage.download_url(blob), blob.mime_type
+        step("6 多模态描述", f"媒体文件 {blob_id} 体积超过单次理解软上限 {max_bytes} 字节，跳过理解并退化为占位符",
+             _level="WARNING", blob_id=blob_id, size=blob.size, max_media_bytes=max_bytes, mime_type=blob.mime_type)
+        return None, None, blob.mime_type
+    if raw is not None:
+        return raw, None, blob.mime_type
+    if is_remote_store:
+        return None, ctx.blob_storage.download_url(blob), blob.mime_type
+    return None, None, blob.mime_type
 
 
 def _unit_context_window(units: tuple[Unit, ...], idx: int) -> str:
@@ -211,16 +222,16 @@ def _resolve_media_for_analyze(ctx, domain: str, user: str, ref: dict[str, Any],
         return None, str(lp), None, blob.size, blob.mime_type, bname
     is_remote_store = lp is None and not hasattr(ctx.blob_storage, "verify")
     if is_remote_store:
-        if blob.size <= min(max_bytes, 10 * 1024 * 1024):
-            raw = ctx.blob_storage.read(blob)
-            if raw is not None:
-                return raw, None, ctx.blob_storage.download_url(blob), blob.size, blob.mime_type, bname
-        return None, None, ctx.blob_storage.download_url(blob), blob.size, blob.mime_type, bname
-    if blob.size > max_bytes:
+        # S3 远程存储场景下 read() 返回 None，统一经 _read_blob_bounded 走 open_read() 流式读取（兼容文件解包器与中小音视频分析）
+        raw, _ = _read_blob_bounded(ctx, blob, max_bytes)
+        signed = ctx.blob_storage.download_url(blob)
+        if raw is not None:
+            return raw, None, signed, blob.size, blob.mime_type, bname
+        return None, None, signed, blob.size, blob.mime_type, bname
+    raw, over = _read_blob_bounded(ctx, blob, max_bytes)
+    if over:
         step("1 独立媒体理解", f"媒体文件 {bid} 体积 {blob.size} 字节超过内存软上限 {max_bytes} 字节且无本地磁盘路径",
              _level="WARNING", blob_id=bid, size=blob.size, max_media_bytes=max_bytes)
-        return None, None, None, blob.size, blob.mime_type, bname
-    raw = ctx.blob_storage.read(blob)
     return raw, None, None, blob.size, blob.mime_type, bname
 
 
