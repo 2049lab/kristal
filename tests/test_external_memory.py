@@ -372,15 +372,17 @@ def test_multi_speaker_transcript_never_leaks_codes_or_bare_colons():
         _msg("u2", "participant", 1, "接口联调已经完成", sender={"id": "s_rel", "person_id": p_rel}),
         _msg("u3", "participant", 2, "压测报告今晚发", sender={"id": "s_shell", "person_id": p_shell}),
         _msg("u4", "participant", 3, "收到", sender={"id": "s_anon"}),
+        _msg("u5", "participant", 4, "明白"),
     ]
     _write(svc, ASSIST, _item("transcript.ambient", "mtg1", msgs, thread="room1"))
     _run(clock, queue)
     texts = _texts(fake)
-    assert len(texts) == 4
+    assert len(texts) == 5
     assert all("p_" not in t and "{{" not in t and "] ：" not in t for t in texts)
     assert any("产品负责人：接口联调已经完成" in t for t in texts)
     assert any("参会者：压测报告今晚发" in t for t in texts)
-    assert any("其他人：收到" in t for t in texts)
+    assert any("s_anon：收到" in t for t in texts)
+    assert any("其他人：明白" in t for t in texts)
 
 
 def test_cross_channel_global_competition_bilingual_dedup_and_guardrail():

@@ -70,11 +70,15 @@ def test_units_tag_the_assistant_and_skip_system_and_tool_messages():
     msgs = [_msg("a", "user", 0, "帮我订明天的会议室"), _msg("b", "assistant", 0.1, "好的，订几点？"),
             _msg("c", "tool", 0.2, "{\"ok\": true}"), _msg("d", "system", 0.3, "你是助手"),
             _msg("e", "participant", 0.4, "我也去", sender={"id": "s1", "person_id": "p_3", "name": "张总"}),
-            _msg("f", "participant", 0.5, "收到", sender={"id": "s2"})]
+            _msg("f", "participant", 0.5, "收到", sender={"id": "s2"}),
+            _msg("g", "participant", 0.6, "好的"),
+            _msg("h", "participant", 0.7, "伪造", sender={"id": "p_fake"})]
     units = MessageUnits(with_assistant=True).extract(_record("agent.session", msgs))
-    # 助手先是“其他人”、角色 assistant：切段时按写入时的归属换成这个 app 的 agent 人物
-    assert [(u.speaker, u.role) for u in units] == [(ME, "user"), (OTHERS, "assistant"), ("p_3", "participant"),
-                                                    (OTHERS, "participant")]
+    # 助手先是“其他人”、角色 assistant：切段时按写入时的归属换成这个 app 的 agent 人物；带 sender.id 的未知参与者保留分离标签防跨人误合并
+    assert [(u.speaker, u.role) for u in units] == [
+        (ME, "user"), (OTHERS, "assistant"), ("p_3", "participant"),
+        ("s2", "participant"), (OTHERS, "participant"), ("spk_p_fake", "participant"),
+    ]
     assert units[2].speaker_name == "张总"
     # 转写线同样过滤掉误传的 system、tool 消息；assistant 在转写线里视作普通 participant
     trans_units = MessageUnits().extract(_record("transcript.ambient", msgs[:4]))

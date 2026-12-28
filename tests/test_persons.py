@@ -1040,8 +1040,11 @@ def test_speakers_without_identity_are_others_and_nobody_is_created(env):
     bogus = recording("bogus-id", at=START + timedelta(hours=3), participants=[
         {"id": "s1", "person_id": "p_3"}, {"id": "s2", "role": "user"}, {"id": "s3", "person_id": "p_not_mine"}])
     s.items.write_batch(REC, ItemsBatchRequest(items=[bogus]))
-    msgs = [("m1", "user", None, "今天去哪吃"), ("m2", "participant", None, "楼下那家面馆吧"),
-            ("m3", "participant", {"id": "speaker_2", "name": "欧文"}, "我都行"), ("m4", "user", None, "那走吧")]
+    msgs = [("m1", "user", None, "今天去哪吃"), ("m2", "participant", None, "楼下那家面馆"),
+            ("m2b", "participant", None, "吧"),
+            ("m3", "participant", {"id": "speaker_2", "name": "欧文"}, "我都行"),
+            ("m3b", "participant", {"id": "speaker_2", "name": "欧文"}, "走起"),
+            ("m4", "user", None, "那走吧")]
     conv = {"schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "transcript.ambient",
             "external_id": "others-1", "occurred_at": (START + timedelta(hours=6)).astimezone(BEIJING).isoformat(),
             "payload": {"messages": [
@@ -1056,8 +1059,9 @@ def test_speakers_without_identity_are_others_and_nobody_is_created(env):
     assert len(segs) == 3
     assert segs[0].persons == ["me"] and "s3：好，发我一下。" in segs[0].text
     assert segs[1].persons == ["p_3", "me"] and "p_not_mine" not in segs[1].text and "s3：对比数据我来准备。" in segs[1].text
-    assert segs[2].persons == ["me"] and "欧文" not in segs[2].text and "speaker_2" not in segs[2].text
-    assert segs[2].text.count("其他人：") == 1 and "楼下那家面馆吧我都行" in segs[2].text, "连续的其他人合成一条"
+    # 未绑定 person_id 的 sender.name 不采信，但保留 sender.id（speaker_2）并与无标签的“其他人”严格分开；同标签内部照常合并
+    assert segs[2].persons == ["me"] and "欧文" not in segs[2].text
+    assert "其他人：楼下那家面馆吧" in segs[2].text and "speaker_2：我都行走起" in segs[2].text
     und = [x for n, x in gen.payloads if n == "observation.understand"]
     assert all("身份未知" not in x["persons"] for x in und), "人物表里没有不认识的人"
     day = s.ctx.pipeline.memories.of_units("demo", "u_alice", "life_timeline", ["day:2026-11-10"])

@@ -579,7 +579,7 @@ Observation 切开的一个**自包含多模态切片**，是**和 kind、和记
 |---|---|---|---|
 | `at` | `time` | 是 | 这一条的时间：一句话的开始、消息的发送时间、切片锚点时间 |
 | `end_at` | `time` | 否 | 结束时间，有持续时长的才有（如语音句、视频片段） |
-| `speaker` | `string` | 否 | 说话的人：读取时已换成当前显示名（见 `mentions`）；没有身份的说话人统一是“其他人”（不是代号，可能是好几个人）。无说话人的内容（文档、PDF、图片、纯画面视频）不返回 |
+| `speaker` | `string` | 否 | 说话的人：已确认身份的渲染为当前显示名（见 `mentions`）；未绑定身份但带分离标签的保留分离代号（如 `speaker_2`、`spk1`）；完全未分离的音频为 `unknown`、对话为 `其他人`。无说话人的内容（文档、PDF、图片、纯画面视频）不返回 |
 | `role` | `enum` | 否 | 同 [Message](#message) 的 `role`；有说话人时才有 |
 | `content` | [ContentBlock](#contentblock)`[]` | 是 | 自包含的多模态内容块列表（`text` / `image` / `audio` / `video` 及未拆解兜底 `file`）；服务端从 PDF/视频等提取出的子图存为独立派生 Blob（按 `sha256` 去重并自动继承母 `Item` 权限） |
 | `source` | `object` | 是 | 指向原文：`{ "item_id": …, "locator"?: `[Locator](#locator)` }` |

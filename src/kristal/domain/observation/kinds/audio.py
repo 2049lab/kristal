@@ -27,6 +27,16 @@ from .common import GapDurationSegmentation, ItemThread, LlmUnderstander, Timeli
 UNKNOWN_SPEAKER = "unknown"
 
 
+def _safe_speaker_tag(raw: Any) -> str | None:
+    """规范化未绑定身份的说话人分离代号；禁止未验证的 sender.id 伪装成 me 或人物代号 p_*。"""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if s == ME or s.startswith("p_"):
+        return f"spk_{s}"
+    return s
+
+
 def is_audio(item: ItemRecord) -> bool:
     return item.kind is Kind.MEDIA and item.payload.get("media_type") == "audio"
 
@@ -124,8 +134,9 @@ class AudioUnits(UnitExtractor):
                     if not text:
                         continue
                     sender = seg.get("sender") if isinstance(seg.get("sender"), Mapping) else {}
-                    sid = str(sender.get("id") or "").strip() or None
-                    part = parts.get(sid, {}) if sid else {}
+                    raw_sid = str(sender.get("id") or "").strip() or None
+                    sid = _safe_speaker_tag(raw_sid)
+                    part = parts.get(raw_sid, {}) if raw_sid else {}
                     raw_role = seg.get("role") or part.get("role") or "participant"
                     role = "user" if raw_role == "user" else "participant"
                     pid = sender["person_id"] if "person_id" in sender else part.get("person_id")

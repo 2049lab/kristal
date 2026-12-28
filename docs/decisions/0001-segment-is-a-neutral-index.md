@@ -29,6 +29,6 @@
 |---|---|
 | 段不再返回 `attachments`、`data`；图片、音频等在 `entries[].content` 里 | 读这两个字段的调用方 |
 | 段新增 `points`、`source_context` | 不用处理 |
-| `media/audio` 的台词从 `text` 块移到 `audio` 块的 `description`；没有身份的说话人写成 `spk1`、`spk2` 或 `unknown` | 直接解析音频段 `entries` 的调用方；读 `text` 的不受影响 |
+| `media/audio` 的台词从 `text` 块移到 `audio` 块的 `description`；音频与对话中未绑定 `person_id` 的说话人若带分离标签（`sender.id`）则保留分离代号（如 `spk1`、`speaker_2`），无分离标签时音频写 `unknown`、对话写 `其他人` | 直接解析段 `entries` 说话人字符串的调用方 |
 | 标准类型只保留 8 种（[concepts §4](../concepts.md#4-数据类型)），其余 20 种下线 | 写入这些类型的调用方。已有的库里类型定义不会自动删除，要彻底拒收需清理 `kristal_definitions` |
 | 启动时必须配置 `[multimodal]`、`[asr]`、`[jev]`，以及笔记、文档、图片、视频、文件的理解阶段（或 `stages.default`） | 部署方 |

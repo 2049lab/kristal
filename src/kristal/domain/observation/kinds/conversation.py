@@ -45,7 +45,7 @@ def _blocks(content: list[dict]) -> tuple[dict, ...]:
 
 class MessageUnits(UnitExtractor):
     """一条消息是一个 Unit。身份取法和语音线一致：role 为 user 的是用户本人，其次 sender.person_id；
-    都没有的统一写成“其他人”（服务不自己认人）。
+    未给 person_id 但带 sender.id 分离标签（如 speaker_2、spk1）的保留该标签防跨人误合并，都没有的写成“其他人”。
 
     with_assistant=True（助手会话）：role 为 assistant 的单元标成 assistant（写入时它已经归属到这个 app 的
     agent 人物，切段时按归属表换成 agent 的代号）；system、tool 消息不是对话内容，不展开。转写线保持原来的取法（False）。"""
@@ -69,10 +69,14 @@ class MessageUnits(UnitExtractor):
             sender = m.get("sender") or {}
             user = m.get("role") == "user"
             assistant = self.with_assistant and m.get("role") == "assistant"
-            part = table.get(str(sender.get("id"))) if sender.get("id") is not None else None
+            raw_sid = str(sender.get("id") or "").strip() or None
+            sid = (f"spk_{raw_sid}" if raw_sid and (raw_sid == ME or raw_sid.startswith("p_")) else raw_sid)
+            part = table.get(raw_sid) if raw_sid is not None else None
             pid = sender["person_id"] if "person_id" in sender else (part or {}).get("person_id")
             name = (sender.get("name") or (part or {}).get("name")) if pid else None
-            speaker = ME if user else (pid or OTHERS)
+            fallback_spk = OTHERS if assistant else (sid or OTHERS)
+            speaker = ME if user else (pid or fallback_spk)
+            spk_tag = None if (user or assistant) else sid
             rev = hashlib.sha1(json.dumps([m["at"], m.get("role"), sender, blocks, m.get("visibility")],
                                           ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
             own = timeutil.offset_of(m["at"]) if timeutil.is_local_time(m["at"]) else offset
@@ -80,7 +84,7 @@ class MessageUnits(UnitExtractor):
                             blocks, PermissionGroup.of(item, m.get("visibility")), own, arrived, speaker=speaker,
                             speaker_name=None if user else name,
                             role="user" if user else "assistant" if assistant else "participant",
-                            content_rev=rev, seq=i))
+                            content_rev=rev, seq=i, speaker_tag=spk_tag))
         return out
 
 

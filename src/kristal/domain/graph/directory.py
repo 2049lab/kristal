@@ -20,8 +20,8 @@ ME = "me"
 OTHERS = "其他人"   # 没有身份的说话人在段里的统一标签：不是人物代号，不进人物表，可能是好几个人
 CODE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 _SHORT = re.compile(r"^P\d+$")
-# 转写里的泛称不是名字（“其他”“说话人1”“speaker 2”）：当作没有名字，模型才会按上下文给他起身份标签
-_GENERIC_NAME = re.compile(r"^(其他|其他人|其他发言人|未知|未识别|陌生人|发言人\s*\d*|说话人\s*\d*|speaker\s*\d*|spk\s*\d*|"
+# 转写里的泛称不是名字（“其他”“说话人1”“speaker 2”“speaker_2”）：当作没有名字，模型才会按上下文给他起身份标签
+_GENERIC_NAME = re.compile(r"^(其他|其他人|其他发言人|未知|未识别|陌生人|(发言人|说话人|speaker|spk)[\s_-]*\d*|"
                            r"unknown|other)$", re.IGNORECASE)
 
 
