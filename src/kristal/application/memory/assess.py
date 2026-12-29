@@ -43,10 +43,12 @@ def align_legacy_assess_cursor(
     fallback_consumers: Sequence[str] = (),
     persist: bool = True,
 ) -> int:
-    """向前兼容存量老用户：当 `memory.assess` 游标尚未建立（为 0），但下游记忆切面已存在消费进度（> 0）时，
-    将 `memory.assess` 水线一次性对齐至既有下游最大已消费水位，避免升级瞬间全库历史段重跑 JEV 或水线阻断历史重生成。"""
+    """向前兼容存量老用户与滚动发布时间窗：当 `memory.assess` 落后于 `latest_revision`，且下游记忆切面已存在更高消费水位
+    （`max_downstream > cap`，如预执行 DML 后到新代码上线间隙、或滚动发布期间旧版副本推进了下游游标）时，
+    将 `memory.assess` 原子追平至既有下游已消费水位，避免重跑已消费段或水线阻断在途构建。"""
     cap = rt.cursors.get(domain, user, ASSESS_CONSUMER)
-    if cap > 0:
+    latest = rt.segments.latest_revision(domain, user)
+    if latest <= 0 or cap >= latest:
         return cap
     models = getattr(rt, "models", None)
     if models is not None:
@@ -58,20 +60,18 @@ def align_legacy_assess_cursor(
     else:
         names = list(dict.fromkeys(fallback_consumers))
     if not names:
-        return 0
+        return cap
     legacy_rev = max((rt.cursors.get(domain, user, c) for c in names), default=0)
-    if legacy_rev <= 0:
-        return 0
-    latest = rt.segments.latest_revision(domain, user)
-    target = min(legacy_rev, latest) if latest > 0 else legacy_rev
-    if target <= 0:
-        return 0
+    target = min(legacy_rev, latest)
+    if target <= cap:
+        return cap
     if not persist:
         return target
-    if rt.cursors.advance(domain, user, ASSESS_CONSUMER, 0, target):
+    if rt.cursors.advance(domain, user, ASSESS_CONSUMER, cap, target):
         step(
             "游标对齐",
-            f"存量用户升级对齐：memory.assess 游标 0 → {target}（承接既有下游消费水位）",
+            f"存量或发布窗口游标对齐：memory.assess 游标 {cap} → {target}（承接既有下游消费水位）",
+            cursor_from=cap,
             cursor_to=target,
         )
     return rt.cursors.get(domain, user, ASSESS_CONSUMER)

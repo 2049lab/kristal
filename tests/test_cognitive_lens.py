@@ -1570,6 +1570,15 @@ def test_legacy_v0_1_user_upgrade_cursor_alignment_regenerate_continue_and_reado
         assert all(v == 88 for v in aligned_vals), f"并发对齐结果必须全部为 88：{set(aligned_vals)}"
         assert repos.cursors.get("demo", "u_race_legacy", ASSESS_CONSUMER) == 88
 
+        # 场景 8B：模拟“提前执行了 DML（memory.assess=50 > 0），但代码上线前空窗期旧版又消费到了 88” -> 自动从 50 追平到 88！
+        db.execute(
+            f"UPDATE {db.table('consumer_cursors')} SET revision=50 WHERE account_domain=%s AND user_id=%s AND consumer=%s",
+            ("demo", "u_race_legacy", ASSESS_CONSUMER),
+        )
+        assert align_legacy_assess_cursor(rt, "demo", "u_race_legacy", persist=False) == 88
+        assert align_legacy_assess_cursor(rt, "demo", "u_race_legacy", persist=True) == 88
+        assert repos.cursors.get("demo", "u_race_legacy", ASSESS_CONSUMER) == 88
+
         # 场景 9：删除存量 v0.1.20 原文（wearable-rec-d1）-> 纯 REMOVE 事件自动推进水线并级联撤回旧段与单日记忆
         d1_item = svc.items.lookup(caller, "conversation", "wearable-rec-d1")
         svc.items.delete(caller, d1_item["item_id"], "tr-del-legacy")
