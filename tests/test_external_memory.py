@@ -512,3 +512,60 @@ def test_cross_channel_global_competition_bilingual_dedup_and_guardrail():
     assert pkg["fusion"]["selected_hits"] == 2
 
 
+def test_units_of_preserves_observation_origin_end_time_and_neutral_index_points():
+    """ExternalUnit 完整透传 observation_id、kind、subtype、origin、精确 end_at；
+    end_at 修正会触发版本变化；index 档静态切片不伪造为 user 发言。"""
+    from kristal.domain.access.labels import Label
+    from kristal.domain.graph.directory import PersonCard
+    from kristal.domain.memory.external import _rev, units_of
+    from kristal.domain.observation.model import Segment
+
+    lbl = Label(())
+    entry_a = {
+        "at": "2026-11-10T02:00:05+00:00",
+        "end_at": "2026-11-10T02:00:14+00:00",
+        "speaker": "p_3",
+        "role": "participant",
+        "content": [{"type": "audio", "ref": {"blob_id": "blob_a1"}, "time_ms": [5000, 14000], "description": "这周定下检索方案"}],
+        "source": {"item_id": "itm_aud_1", "locator": {"time_ms": [5000, 14000]}},
+    }
+    seg_audio = Segment(
+        segment_id="seg_aud_1", segment_key="k1", account_domain="demo", user_id="u_alice",
+        observation_id="obs_meeting_1", owner_app_id="recorder", kind="media", subtype="audio",
+        start_at=START + timedelta(seconds=5), end_at=START + timedelta(seconds=14), utc_offset="+08:00",
+        entries=[entry_a], text="[10:00:05] {{p_3}}：这周定下检索方案", title="会议", summary="会议", tags=[],
+        sources=[{"item_id": "itm_aud_1", "item_version": 1, "owner_app_id": "recorder"}],
+        persons=["p_3"], label_id="lbl_1", label=lbl, unit_refs=[],
+        source_context={"origin": "glasses", "roles": ["participant"]}, seq=2,
+    )
+    cards = {"p_3": PersonCard("p_3", "陈明", None, "同事", False, True)}
+    [u] = units_of(seg_audio, cards)
+    assert u.role == "participant" and u.speaker == "p_3" and u.speaker_name == "陈明"
+    assert u.observation_id == "obs_meeting_1" and u.seq == 2
+    assert u.kind == "media" and u.subtype == "audio" and u.owner_app_id == "recorder" and u.origin == "glasses"
+    assert (u.end - u.at).total_seconds() == 9.0
+
+    # 仅修正结束时间 end_at 时，_rev 哈希必须变化以触发外部框架更新；无 end_at 时保持与存量哈希一致
+    entry_b = {**entry_a, "end_at": "2026-11-10T02:00:19+00:00"}
+    assert _rev(entry_a, "glasses") != _rev(entry_b, "glasses")
+    plain_entry = {"at": "2026-11-10T02:00:00+00:00", "speaker": "me", "role": "user", "content": [{"type": "text", "text": "hi"}]}
+    assert _rev(plain_entry) == _rev({**plain_entry, "end_at": "2026-11-10T02:00:00+00:00"})
+
+    # index 档静态段（entries 与 text 已清空，只留 points）不应伪造 role='user' 或 speaker='me'
+    seg_idx = Segment(
+        segment_id="seg_doc_idx", segment_key="k2", account_domain="demo", user_id="u_alice",
+        observation_id="obs_doc_1", owner_app_id="assistant", kind="document", subtype="doc",
+        start_at=START, end_at=START + timedelta(minutes=5), utc_offset="+08:00",
+        entries=[], text="", title="方案", summary="方案", tags=[],
+        sources=[{"item_id": "itm_doc_1", "item_version": 1, "owner_app_id": "assistant"}],
+        persons=["p_3"], label_id="lbl_1", label=lbl, unit_refs=[],
+        points=["{{p_3}}负责后端迁移"], source_context={"origin": "notion"}, seq=0,
+    )
+    [u_idx] = units_of(seg_idx, cards)
+    assert u_idx.role is None and u_idx.speaker is None and u_idx.speaker_name == ""
+    assert "陈明负责后端迁移" in u_idx.text
+    assert u_idx.observation_id == "obs_doc_1" and u_idx.origin == "notion"
+    assert (u_idx.end - u_idx.at).total_seconds() == 300.0
+
+
+

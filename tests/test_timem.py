@@ -219,3 +219,276 @@ def test_timem_options_and_cluster_or_missing_dep_validation(tmp_path, monkeypat
     m_missing = TiMemModel(tmp_path / "timem")
     with pytest.raises(ValueError, match=r"kristal\[timem\]"):
         m_missing.configure({})
+
+
+def test_timem_preserves_participant_role_observation_origin_end_time_and_policy_switch(tmp_path):
+    """验证下游反馈与深层契约：
+    1. participant 与 speaker 原生保留（绝不强转为 user，也不拼出 'user: 陈明：...' 双重前缀），assistant 轮不污染 '其他人'；
+    2. TiMem Event.data 与 Kristal 检索 hit.data 完整携带 observation_id、segment_id、kind、subtype、origin、time_ms、blob_id 及精确 end 时长；
+    3. 8 种标准 kind/subtype 直通同名 stream（含 document/doc 自动启用 TiMem REFERENCES 隔离），自定义 x.<app>.* 平滑归入基础流；
+    4. 时间码修正与 A -> B -> A 反复改写无 Conflict；
+    5. 未来时间戳日程不把 projection_clock 推向未来（零乱序回填 gaps），切换 use_kristal_model 开关自动重建索引策略不报错。"""
+    import sqlite3
+    from timem import Memory
+    from kristal.api.graph.persons import PersonCreateRequest
+    from kristal.application.capture.blobs import store_blob_bytes
+
+    from kristal.infrastructure.llm.jev import MockDecisionModel
+
+    svc, clock, queue, m, _ = _env(tmp_path)
+    orig_ask = svc.ctx.decision.ask
+    svc.ctx.decision = MockDecisionModel(
+        decider=lambda state, qs: (
+            {**orig_ask(state, qs), "timem__level": {"type": "choice", "choice": "index", "confidence": 1.0,
+                                                     "probabilities": {"full": 0.0, "index": 1.0, "none": 0.0}}}
+            if "个人年度复盘方案" in str(state) and "timem__level" in qs
+            else None
+        )
+    )
+    p_chen = svc.persons.create(ASSIST, PersonCreateRequest(name="陈明", relation_to_user="技术搭档"))["person"]["person_id"]
+    aud_blob = store_blob_bytes(svc.ctx, "demo", "u_alice", "assistant", b"RIFF\x24\x00\x00\x00WAVEfmt ", "audio/wav", "standup.wav")
+
+    # 写入：(1) 多人环境转写；(2) 带精确毫秒区间的音频转写；(3) 含 assistant 回复的会话；(4) 用户本人撰写的 doc；(5) 远期预排计划
+    _write(
+        svc,
+        ASSIST,
+        {
+            "schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "transcript.ambient",
+            "external_id": "tm-amb-1", "thread_id": "th-standup", "occurred_at": "2026-11-10T09:00:00+08:00",
+            "source": {"origin": "glasses"},
+            "payload": {
+                "participants": [{"id": "s_chen", "person_id": p_chen, "name": "陈明"}, {"id": "spk2"}],
+                "messages": [
+                    {"id": "t1", "role": "participant", "sender": {"id": "s_chen"}, "at": "2026-11-10T09:00:00+08:00",
+                     "content": [{"type": "text", "text": "网关限流阈值我们先定在每秒两千次？"}]},
+                    {"id": "t2", "role": "participant", "sender": {"id": "spk2"}, "at": "2026-11-10T09:00:10+08:00",
+                     "content": [{"type": "text", "text": "压测集群今晚八点可以就绪。"}]},
+                    {"id": "t3", "role": "user", "at": "2026-11-10T09:00:20+08:00",
+                     "content": [{"type": "text", "text": "我同意按每秒两千次上线灰度。"}]},
+                ],
+            },
+        },
+        {
+            "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
+            "external_id": "tm-aud-1", "thread_id": "th-audio-rec", "occurred_at": "2026-11-10T09:30:00+08:00",
+            "source": {"origin": "voice_recorder"},
+            "payload": {
+                "media_type": "audio", "ref": {"blob_id": aud_blob.blob_id}, "mime_type": "audio/wav", "duration_ms": 30000,
+                "participants": [{"id": "s1", "person_id": p_chen, "name": "陈明"}],
+                "transcript": {
+                    "segments": [
+                        {"time_ms": [5000, 14000], "sender": {"id": "s1"}, "role": "participant",
+                         "text": "周四下午三点在星巴克核对硬件物料清单。"},
+                        {"time_ms": [15000, 21000], "role": "user",
+                         "text": "好的，我周四带上最新电路板样品过去。"},
+                    ]
+                },
+            },
+        },
+        {
+            "schema_version": "1.0", "kind": "conversation", "kind_version": "1", "subtype": "agent.session",
+            "external_id": "tm-ag-1", "thread_id": "th-agent-1", "occurred_at": "2026-11-10T10:10:00+08:00",
+            "source": {"origin": "claude_code"},
+            "payload": {
+                "messages": [
+                    {"id": "a1", "role": "user", "at": "2026-11-10T10:10:00+08:00",
+                     "content": [{"type": "text", "text": "帮我记下周六去樟宜机场接父母"}]},
+                    {"id": "a2", "role": "assistant", "at": "2026-11-10T10:10:05+08:00",
+                     "content": [{"type": "text", "text": "已为您记下周六去樟宜机场接父母的行程。"}]},
+                ],
+            },
+        },
+        {
+            "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "doc",
+            "external_id": "tm-my-doc", "occurred_at": "2026-11-10T10:30:00+08:00",
+            "source": {"origin": "notion"},
+            "payload": {
+                "title": "个人年度复盘方案",
+                "author": "林小雨",
+                "content": [{"type": "text", "text": "林小雨决定把明年重点放在多模态端侧记忆系统架构研发上。"}],
+            },
+        },
+        {
+            "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+            "external_id": "tm-future-plan", "occurred_at": "2099-05-01T09:00:00+08:00",
+            "source": {"origin": "apple_notes"},
+            "payload": {
+                "title": "远期心愿单",
+                "content": [{"type": "text", "text": "我打算在冰岛环岛自驾看极光。"}],
+            },
+        },
+    )
+    _run(clock, queue)
+
+    # 再写一条正常当前时间的笔记，验证远期时间戳未污染 projection_clock（gaps / replay_ranges 保持为 0）
+    _write(svc, ASSIST, {
+        "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+        "external_id": "tm-normal-after-future", "occurred_at": "2026-11-10T11:00:00+08:00",
+        "source": {"origin": "apple_notes"},
+        "payload": {"title": "午间记录", "content": [{"type": "text", "text": "我中午预约了牙科洗牙检查。"}]},
+    })
+    _run(clock, queue)
+
+    # 1) 直接以原生 TiMem 客户端检查各权限命名空间底层 SQLite 库中的角色、说话人、流分流、结束时间与元数据
+    db_files = sorted((tmp_path / "timem").glob("*.db"))
+    assert len(db_files) >= 5
+    for db_p in db_files:
+        with sqlite3.connect(db_p) as raw_conn:
+            gap_cnt = raw_conn.execute("SELECT count(*) FROM gaps").fetchone()[0]
+            replay_cnt = raw_conn.execute("SELECT count(*) FROM replay_ranges").fetchone()[0]
+            assert gap_cnt == 0 and replay_cnt == 0, "远期事件不应推进 projection_clock 产生乱序回填区间"
+
+    def _find_in_dbs(q_str: str):
+        for db_p in sorted((tmp_path / "timem").glob("*.db")):
+            with sqlite3.connect(db_p) as raw_conn:
+                row = raw_conn.execute("SELECT user FROM policies LIMIT 1").fetchone()
+                if not row:
+                    continue
+                ns = row[0]
+            with Memory(db_p, user=ns) as tm:
+                hits = tm.search(q_str, as_of="2200-01-01T00:00:00Z")
+                if hits:
+                    ev = tm.get(hits[0].ref, as_of="2200-01-01T00:00:00Z")
+                    story = tm.recall(q_str, as_of="2200-01-01T00:00:00Z")
+                    return hits[0], ev, story
+        raise AssertionError(f"未在任何命名空间库中命中 {q_str!r}")
+
+    # 参会者陈明（环境转写）：role 必须为 participant，speaker 为陈明，绝无 'user: 陈明：'
+    seg_chen, ev_chen, _ = _find_in_dbs("网关限流阈值")
+    assert seg_chen.ref.stream == "conversation/transcript.ambient"
+    assert seg_chen.text.endswith("陈明: 网关限流阈值我们先定在每秒两千次？")
+    assert "user:" not in seg_chen.text
+    assert ev_chen.data["role"] == "participant"
+    assert ev_chen.data["speaker"] == "陈明"
+    assert ev_chen.data["person_id"] == p_chen
+    assert ev_chen.data["observation_id"].startswith("obs_")
+    assert ev_chen.data["kind"] == "conversation" and ev_chen.data["subtype"] == "transcript.ambient"
+    assert ev_chen.data["origin"] == "glasses"
+
+    # 匿名分离标签参会者 spk2：role 保持 participant，speaker 保持 spk2
+    seg_spk2, ev_spk2, _ = _find_in_dbs("压测集群今晚八点")
+    assert ev_spk2.data["role"] == "participant" and ev_spk2.data["speaker"] == "spk2"
+    assert seg_spk2.text == "spk2: 压测集群今晚八点可以就绪。"
+
+    # 用户本人发言：role 为 user，person_id 为 me，TiMem 侧保持 'user: ...' 第一人称标识
+    seg_me, ev_me, _ = _find_in_dbs("上线灰度")
+    assert ev_me.data["role"] == "user" and ev_me.data["person_id"] == "me"
+    assert seg_me.text == "user: 我同意按每秒两千次上线灰度。"
+
+    # 助手发言：role 为 assistant，speaker 绑定真实 Agent 名称（如 Claude Code）而不污染 '其他人'，轮次文本保持 'assistant: ...'
+    seg_asst, ev_asst, _ = _find_in_dbs("已为您记下周六")
+    assert seg_asst.ref.stream == "conversation/agent.session"
+    assert ev_asst.data["role"] == "assistant" and ev_asst.data.get("speaker") == "Claude Code"
+    assert seg_asst.text == "assistant: 已为您记下周六去樟宜机场接父母的行程。"
+
+    # 音频转写：stream 为 media/audio，携带精确 9 秒时长（[5000, 14000]）、time_ms 与 blob_id
+    seg_aud, ev_aud, _ = _find_in_dbs("硬件物料清单")
+    assert seg_aud.ref.stream == "media/audio"
+    assert (ev_aud.end - ev_aud.at).total_seconds() == 9.0
+    assert (seg_aud.interval[1] - seg_aud.interval[0]).total_seconds() == 9.0
+    assert ev_aud.data["role"] == "participant" and ev_aud.data["speaker"] == "陈明"
+    assert ev_aud.data["origin"] == "voice_recorder"
+    assert ev_aud.data["time_ms"] == [5000, 14000]
+    assert ev_aud.data["blob_id"] == aud_blob.blob_id
+
+    # document/doc 自动命中 TiMem REFERENCES 隔离（overview 带 [reference]）
+    _, _, doc_story = _find_in_dbs("多模态端侧记忆系统")
+    assert "[reference]" in doc_story.overview
+
+    # 额外直接验证自定义子类型（非内置 8 种标准流）与 media/file（blocks 路径 + REFERENCES 隔离）平滑落库且可检索
+    from kristal.domain.memory.external import ADDED, ExternalChange, ExternalUnit, Ledger
+    assert m is not None
+    m.apply("ns_direct", [
+        ExternalChange(ADDED, "u_custom_1", new=ExternalUnit(
+            "u_custom_1", "seg_c1", START, "+08:00", None, "", None,
+            "我计划年底前读完分布式存储内核设计笔记。", (), "rev_c1",
+            end_at=START + timedelta(minutes=2), observation_id="obs_c1",
+            kind="document", subtype="x.assistant.memo", owner_app_id="assistant", origin="obsidian",
+        )),
+        ExternalChange(ADDED, "u_file_1", new=ExternalUnit(
+            "u_file_1", "seg_f1", START, "+08:00", None, "", None,
+            "租赁合同附件：押金两个月。", ({"type": "file", "ref": {"blob_id": "blob_pdf_1"}},), "rev_f1",
+            observation_id="obs_f1", kind="media", subtype="file", owner_app_id="assistant", origin="finder",
+        )),
+    ], Ledger("ns_direct"))
+    custom_hits = m.search("ns_direct", "分布式存储内核设计笔记", 5)
+    file_hits = m.search("ns_direct", "押金两个月", 5)
+    assert custom_hits and custom_hits[0].data["stream"] == "document"
+    assert custom_hits[0].data["subtype"] == "x.assistant.memo" and custom_hits[0].data["origin"] == "obsidian"
+    assert file_hits and file_hits[0].data["stream"] == "media/file" and file_hits[0].data.get("reference") is True
+
+    # 2) 验证通过 Kristal context:query 返回的 hit.data 同样暴露完整元数据且剥掉 [reference] 脚手架前缀
+    aud_mems, _ = _query(svc, ASSIST, "星巴克 硬件物料清单")
+    assert aud_mems and "陈明: 周四下午三点在星巴克核对硬件物料清单。" in aud_mems[0]["content"]
+    aud_hit = aud_mems[0]["data"]["hits"][0]
+    assert aud_hit["data"]["role"] == "participant" and aud_hit["data"]["speaker"] == "陈明"
+    assert aud_hit["data"]["observation_id"].startswith("obs_")
+    assert aud_hit["data"]["kind"] == "media" and aud_hit["data"]["subtype"] == "audio"
+    assert aud_hit["data"]["origin"] == "voice_recorder"
+    assert aud_hit["data"]["end"] > aud_hit["data"]["at"]
+
+    doc_mems, _ = _query(svc, ASSIST, "多模态端侧记忆系统")
+    assert doc_mems and not doc_mems[0]["content"].startswith("[reference]")
+    assert doc_mems[0]["data"]["hits"][0]["data"].get("reference") is True
+
+    # 3) 时间码修正（[5000, 14000] -> [5000, 19000]）触发更新，以及 A -> B -> A 反复改写无 Conflict
+    _write(svc, ASSIST, {
+        "schema_version": "1.0", "kind": "media", "kind_version": "1", "subtype": "audio",
+        "external_id": "tm-aud-1", "thread_id": "th-audio-rec", "occurred_at": "2026-11-10T09:30:00+08:00",
+        "source": {"origin": "voice_recorder"},
+        "payload": {
+            "media_type": "audio", "ref": {"blob_id": aud_blob.blob_id}, "mime_type": "audio/wav", "duration_ms": 30000,
+            "participants": [{"id": "s1", "person_id": p_chen, "name": "陈明"}],
+            "transcript": {
+                "segments": [
+                    {"time_ms": [5000, 19000], "sender": {"id": "s1"}, "role": "participant",
+                     "text": "周四下午三点在星巴克核对硬件物料清单。"},
+                    {"time_ms": [20000, 26000], "role": "user",
+                     "text": "好的，我周四带上最新电路板样品过去。"},
+                ]
+            },
+        },
+    })
+    _run(clock, queue)
+    _, ev_aud_v2, _ = _find_in_dbs("硬件物料清单")
+    assert (ev_aud_v2.end - ev_aud_v2.at).total_seconds() == 14.0
+    assert ev_aud_v2.data["time_ms"] == [5000, 19000]
+
+    # A -> B -> A 改回曾被墓碑删除的完全相同文本，应平滑写入不抛 Conflict
+    _write(svc, ASSIST, {
+        "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+        "external_id": "tm-normal-after-future", "occurred_at": "2026-11-10T11:00:00+08:00",
+        "source": {"origin": "apple_notes"},
+        "payload": {"title": "午间记录", "content": [{"type": "text", "text": "我中午改约了眼科复查。"}]},
+    })
+    _run(clock, queue)
+    _write(svc, ASSIST, {
+        "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+        "external_id": "tm-normal-after-future", "occurred_at": "2026-11-10T11:00:00+08:00",
+        "source": {"origin": "apple_notes"},
+        "payload": {"title": "午间记录", "content": [{"type": "text", "text": "我中午预约了牙科洗牙检查。"}]},
+    })
+    _run(clock, queue)
+    reverted_mems, _ = _query(svc, ASSIST, "牙科洗牙检查")
+    assert reverted_mems and "牙科洗牙检查" in reverted_mems[0]["content"]
+
+    # 4) 在已有命名空间 .db 上切换 use_kristal_model: False -> True -> False，读写均平滑重建策略不抛 Conflict
+    assert m is not None
+    m.configure({"use_kristal_model": True})
+    _write(svc, ASSIST, {
+        "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+        "external_id": "tm-policy-on", "occurred_at": "2026-11-10T12:00:00+08:00",
+        "payload": {"title": "开关开启", "content": [{"type": "text", "text": "我报名了周日早上的网球私教课。"}]},
+    })
+    _run(clock, queue)
+    m.configure({"use_kristal_model": False})
+    _write(svc, ASSIST, {
+        "schema_version": "1.0", "kind": "document", "kind_version": "1", "subtype": "note",
+        "external_id": "tm-policy-off", "occurred_at": "2026-11-10T12:30:00+08:00",
+        "payload": {"title": "开关关闭", "content": [{"type": "text", "text": "我买好了下个月去北海道的滑雪板包。"}]},
+    })
+    _run(clock, queue)
+    tennis_mems, _ = _query(svc, ASSIST, "网球私教课")
+    ski_mems, _ = _query(svc, ASSIST, "北海道 滑雪板包")
+    assert tennis_mems and ski_mems
+

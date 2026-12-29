@@ -24,8 +24,8 @@
 
 ## 2. 变化的分类
 
-单元是段的一条 `entries`（对话的一条消息、录音的一句话），单元引用 = 原文 ID + 原文里的位置；内容版本是这条的内容、说话人、
-角色、时间的摘要。`gather` 按 revision 顺序回放这个命名空间的段变化（add 让单元出现，remove 让它所在的段的单元消失），再和账本比对：
+单元是段的一条 `entries`（对话的一条消息、录音的一句话）或无说话人静态切片本身，单元引用 = 原文 ID + 原文里的位置；内容版本是这条的内容、说话人、
+角色、起止时间（`at` / `end_at`）及来源标识（`origin`）的摘要。`gather` 按 revision 顺序回放这个命名空间的段变化（add 让单元出现，remove 让它所在的段的单元消失），再和账本比对：
 
 | 回放后 | 账本里 | 分类 | 处理 |
 |---|---|---|---|
@@ -74,7 +74,7 @@ class Mem0Model(ExternalMemoryModel):
     def to_messages(self, unit): ...               # 可选：默认是带当地时间、说话人名字的消息
 ```
 
-`ExternalUnit` 带着原样的内容块（`content`、`files`），多模态框架可以自己取用图片、文件。
+`ExternalUnit` 同时携带原样的内容块（`content`、`files`）、精确结束时间（`end_at` / `end`）以及所属观察上下文（`observation_id`、`seq`、`kind`、`subtype`、`owner_app_id`、`origin`、`source_context`），多模态或时序框架可直接用于分流、跨段串联与区间定位。
 
 ## 6. 已知的限制
 
@@ -176,7 +176,8 @@ custom_instructions = ""      # 交给 mem0 的抽取说明，附加在 Kristal 
 #### TiMem（`memory_type: timem`，轻量库形态 + 命名空间独立 SQLite）
 - 代码：`infrastructure/memory_frameworks/timem.py`；独立可选依赖 `kristal[timem]`（`timem-core==0.6.1`，纯 Python + SQLite 零必选第三方包，MIT 协议）；测试：`tests/test_timem.py`。
 - **物理分库隔离**：每个权限命名空间对应独立 SQLite 文件 `{KRISTAL_DATA_DIR}/timem/{namespace}.db`，与 Kristal 主库完全解耦；`drop(namespace)`（密级收紧重建或用户注销）直接物理删除对应的 `.db / -wal / -shm` 文件，确保零历史版本残留。
-- **JEV 认知透镜与演化召回**：启用后默认挂载通用原子事实与计划切面（`none` 垃圾段零入库，`index` 静态段写入精炼要点）；检索调 `Memory.recall` 按时间演化轴摘录并返回 `kristal_ref` 精确溯源。支持按需开启 `use_kristal_similarity`（复用 Kristal 向量模型余弦重打分）与 `use_kristal_model`（复用阶段 `timem.link`）。
+- **原生角色、标准流分流与观察元数据透传**：8 种标准 `kind/subtype` 直接映射为同名 TiMem `stream`（`document/doc` 与 `media/file` 自动启用 TiMem `REFERENCES` 隔离保护，其余自定义子类型按 `kind` 归入基础模态流）；完整保留 `user` / `participant` / `assistant` 原生角色与 `speaker` / `person_id`（不将参会者强转为 `user`），透传精确 `[at, end]` 时段与 `observation_id`、`segment_id`、`kind`、`subtype`、`origin`、`owner_app_id`、`time_ms`、`blob_id`。
+- **JEV 认知透镜与演化召回**：启用后默认挂载通用原子事实与计划切面（`none` 垃圾段零入库，`index` 静态段写入无角色精炼要点，`conversation/*` 与 `media/audio` 保留轮次归属）；检索调 `Memory.recall` 按时间演化轴摘录并返回 `kristal_ref` 精确溯源。支持按需开启 `use_kristal_similarity`（复用 Kristal 向量模型余弦重打分）与 `use_kristal_model`（复用阶段 `timem.link`，切换开关时自动重建命名空间索引策略）。
 
 ### 8.6 组合规则里的按需过滤（`min_score`）
 

@@ -53,18 +53,30 @@ class ExternalParams(BaseModel):
 
 @dataclass(frozen=True)
 class ExternalUnit:
-    """一个单元（一条消息、一句话）交给外部框架时的样子。"""
+    """一个单元（一条消息、一句话、一段切片）交给外部框架时的样子。"""
 
     ref: str                          # 单元引用：原文 ID + 原文里的位置，同一个单元在新旧段里不变
     segment_id: str
     at: datetime
     utc_offset: str
-    speaker: str | None               # 人物代号（me / p_3）或“其他人”
+    speaker: str | None               # 人物代号（me / p_3）或分离标签 / “其他人”
     speaker_name: str                 # 已换成名字的说话人
-    role: str | None                  # user / participant / assistant
+    role: str | None                  # user / participant / assistant / None（静态无轮次切片）
     text: str                         # 文字；文件块写成占位
-    content: tuple[dict[str, Any], ...]   # 原样的内容块（含图片、文件），多模态框架可以自己取用
-    rev: str                          # 内容版本：内容、说话人、角色、时间的摘要
+    content: tuple[dict[str, Any], ...]   # 原样的内容块（含图片、音视频 time_ms、文件），多模态框架可以自己取用
+    rev: str                          # 内容版本：内容、说话人、角色、起止时间与来源的摘要
+    end_at: datetime | None = None    # 精确结束时间（语音句、视频片段、整段切片）；瞬时消息为 None
+    observation_id: str = ""          # 所属素材线 ID（跨 Segment 串联同一场会话/录音/文档）
+    seq: int = 0                      # 所属 Segment 在 Observation 内的顺序号
+    kind: str = ""                    # 素材大类（conversation / document / media / event / custom）
+    subtype: str = ""                 # 素材子类型（如 agent.session / transcript.ambient / audio / note / doc）
+    owner_app_id: str = ""            # 写入应用 ID
+    origin: str = ""                  # 来源系统或设备标识（Item.source.origin，如 claude_code / glasses）
+    source_context: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def end(self) -> datetime:
+        return self.end_at if self.end_at is not None and self.end_at >= self.at else self.at
 
     @property
     def files(self) -> list[dict[str, Any]]:
@@ -123,9 +135,22 @@ def unit_ref(entry: Mapping[str, Any], idx: int = 0) -> str:
     return f"{src.get('item_id')}#{idx}"
 
 
-def _rev(entry: Mapping[str, Any]) -> str:
-    body = [entry.get("content"), entry.get("speaker"), entry.get("role"), entry.get("at")]
+def _rev(entry: Mapping[str, Any], origin: str = "") -> str:
+    body: list[Any] = [entry.get("content"), entry.get("speaker"), entry.get("role"), entry.get("at")]
+    if entry.get("end_at") and entry.get("end_at") != entry.get("at"):
+        body.append(entry.get("end_at"))
+    if origin:
+        body.append(origin)
     return hashlib.sha1(json.dumps(body, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _seg_rev(text: str, start_at: datetime, end_at: datetime | None, origin: str = "") -> str:
+    body: list[Any] = [text, timeutil.iso(start_at)]
+    if end_at is not None and end_at != start_at:
+        body.append(timeutil.iso(end_at))
+    if origin:
+        body.append(origin)
+    return hashlib.sha1(json.dumps(body, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def _text(content: Sequence[Mapping[str, Any]], *, spoken: bool = False) -> str:
@@ -160,33 +185,51 @@ def _render_point_tokens(text: str, persons: Mapping[str, PersonCard]) -> str:
     return TOKEN.sub(sub, text)
 
 
+def _is_turn_segment(s: Segment) -> bool:
+    return str(s.kind) == "conversation" or (str(s.kind) == "media" and s.subtype == "audio")
+
+
 def units_of(segment: Segment, persons: Mapping[str, PersonCard]) -> list[ExternalUnit]:
-    """段 → 交给外部框架的纯文本消费单元：
-    - index 档（entries/text 已由认知透镜清空，仅保留 points）：将要点渲染为紧凑事实单元；
-    - full 档对话/多说话人：按轮次提取（含媒体块 description）；
+    """段 → 交给外部框架的消费单元：
+    - index 档（entries/text 已由认知透镜清空，仅保留 points）：将要点渲染为紧凑无角色事实单元（不伪造为 user 原话）；
+    - full 档对话/多说话人：按轮次提取（保留原始 role、speaker、精确 end_at 及媒体块 description/time_ms）；
     - full 档无说话人切片：直接消费整段 Segment.text。"""
+    src_ctx = dict(segment.source_context or {})
+    origin = str(src_ctx.get("origin") or "").strip()
+    common_kw: dict[str, Any] = {
+        "observation_id": segment.observation_id,
+        "seq": segment.seq,
+        "kind": str(segment.kind),
+        "subtype": segment.subtype,
+        "owner_app_id": segment.owner_app_id,
+        "origin": origin,
+        "source_context": src_ctx,
+    }
     if not segment.entries and not (segment.text or "").strip() and segment.points:
         rendered_pts = "\n".join(f"- {_render_point_tokens(p, persons)}" for p in segment.points)
-        rev = hashlib.sha1(json.dumps([rendered_pts, timeutil.iso(segment.start_at)], ensure_ascii=False).encode()).hexdigest()[:16]
+        rev = _seg_rev(rendered_pts, segment.start_at, segment.end_at, origin)
         return [ExternalUnit(f"pts:{segment.segment_id}", segment.segment_id, segment.start_at, segment.utc_offset,
-                             ME, _speaker_label(ME, "user", persons.get(ME)), "user", rendered_pts, (), rev)]
+                             None, "", None, rendered_pts, (), rev, end_at=segment.end_at, **common_kw)]
     has_turns = str(segment.kind) == "conversation" or any(e.get("speaker") for e in segment.entries)
     if not has_turns:
         txt = (segment.text or "").strip()
         if not txt:
             return []
         all_blocks = tuple(b for e in segment.entries for b in (e.get("content") or []))
-        rev = hashlib.sha1(json.dumps([txt, timeutil.iso(segment.start_at)], ensure_ascii=False).encode()).hexdigest()[:16]
+        rev = _seg_rev(txt, segment.start_at, segment.end_at, origin)
         return [ExternalUnit(f"seg:{segment.segment_id}", segment.segment_id, segment.start_at, segment.utc_offset,
-                             None, "", None, txt, all_blocks, rev)]
+                             None, "", None, txt, all_blocks, rev, end_at=segment.end_at, **common_kw)]
     out = []
     for i, e in enumerate(segment.entries):
         speaker = e.get("speaker")
         card = persons.get(speaker) if speaker else None
         name = _speaker_label(speaker, e.get("role"), card)
-        out.append(ExternalUnit(unit_ref(e, i), segment.segment_id, timeutil.parse(e["at"]), segment.utc_offset, speaker,
+        at_dt = timeutil.parse(e["at"])
+        raw_end = e.get("end_at")
+        end_dt = timeutil.parse(raw_end) if raw_end else None
+        out.append(ExternalUnit(unit_ref(e, i), segment.segment_id, at_dt, segment.utc_offset, speaker,
                                 name, e.get("role"), _text(e.get("content") or [], spoken=bool(speaker)),
-                                tuple(e.get("content") or []), _rev(e)))
+                                tuple(e.get("content") or []), _rev(e, origin), end_at=end_dt, **common_kw))
     return out
 
 
@@ -293,13 +336,13 @@ class ExternalMemoryModel(MemoryModel):
         return {UNIT_PREFIX + c.label_id for c in changes if c.label_id}
 
     def _project_live(self, key: UserKey, reader: MemoryReader, raw_segs: Sequence[Segment]) -> dict[str, Segment]:
-        """对未作废段应用认知透镜：none 滤除；conversation 类保留条目保障 msg:<id> 增量账本，静态类在 index 下只留 points。"""
+        """对未作废段应用认知透镜：none 滤除；轮次类（conversation/*、media/audio）保留条目保障增量账本与说话人归属，静态类在 index 下只留 points。"""
         if not raw_segs:
             return {}
         proj_list = reader.project_segments(key, self, raw_segs)
         raw_by_id = {s.segment_id: s for s in raw_segs}
         return {
-            ps.segment_id: (raw_by_id[ps.segment_id] if str(ps.segment.kind) == "conversation" else ps.segment)
+            ps.segment_id: (raw_by_id[ps.segment_id] if _is_turn_segment(ps.segment) else ps.segment)
             for ps in proj_list
             if ps.segment_id in raw_by_id and not raw_by_id[ps.segment_id].superseded
         }
@@ -409,12 +452,18 @@ class ExternalMemoryModel(MemoryModel):
             batch = writes + [c for c in redo if c.ref not in {w.ref for w in writes}]
             ids = self.apply(namespace, batch, ledger) if batch else {}
             for c in batch:
-                ledger.units[c.ref] = {"rev": c.new.rev, "ids": list(ids.get(c.ref) or ()), "seg": c.new.segment_id,
-                                       "at": timeutil.iso(c.new.at)}
+                u_entry: dict[str, Any] = {
+                    "rev": c.new.rev, "ids": list(ids.get(c.ref) or ()), "seg": c.new.segment_id,
+                    "at": timeutil.iso(c.new.at),
+                }
+                if c.new.end > c.new.at:
+                    u_entry["end_at"] = timeutil.iso(c.new.end)
+                ledger.units[c.ref] = u_entry
         ledger.revision = max(ledger.revision, ex["revision"])
-        times = [timeutil.parse(v["at"]) for v in ledger.units.values() if v.get("at")]
-        start = min(times) if times else timeutil.now()
-        end = max(times) if times else start
+        starts = [timeutil.parse(v["at"]) for v in ledger.units.values() if v.get("at")]
+        ends = [timeutil.parse(v.get("end_at") or v["at"]) for v in ledger.units.values() if v.get("at")]
+        start = min(starts) if starts else timeutil.now()
+        end = max(ends) if ends else start
         return [MemoryDraft("", ledger.to_dict(), start, end, (), level="namespace")]
 
     def _rebuild(self, namespace: str, units: Sequence[ExternalUnit], ledger: Ledger) -> None:
@@ -424,8 +473,11 @@ class ExternalMemoryModel(MemoryModel):
         fresh = Ledger(namespace, ledger.revision)
         ids = self.apply(namespace, [ExternalChange(ADDED, u.ref, new=u) for u in units], fresh) if units else {}
         for u in units:
-            ledger.units[u.ref] = {"rev": u.rev, "ids": list(ids.get(u.ref) or ()), "seg": u.segment_id,
-                                   "at": timeutil.iso(u.at)}
+            u_entry: dict[str, Any] = {"rev": u.rev, "ids": list(ids.get(u.ref) or ()), "seg": u.segment_id,
+                                       "at": timeutil.iso(u.at)}
+            if u.end > u.at:
+                u_entry["end_at"] = timeutil.iso(u.end)
+            ledger.units[u.ref] = u_entry
 
     # ---------------- 读取 ----------------
     def recall(self, q: RecallQuery, scope: RecallScope, store: MemoryQuery) -> list[Candidate]:
