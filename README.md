@@ -212,14 +212,26 @@ at `/healthz`, a read-only workbench at `/workbench`, and interactive API docume
 </details>
 
 <details>
-<summary>Model routing and optional dependencies</summary>
+<summary>Model routing, privacy encryption, and optional dependencies</summary>
 
-In `kristal.toml`, configure the six model modules for live deployments: `[models.<name>]` + `[stages]` (text generation), `[multimodal]` (image/video understanding), `[asr]` (speech diarization), `[jev]` (TypeSafe `/v1/systemone` or OpenAI-compatible structured decision routing), `[embedding]`, and `[rerank]`. Set `llm_provider = "mock"` (or per-module `provider = "mock"`) for offline runs.
+In `kristal.toml`, configure the six model modules for live deployments: `[models.<name>]` + `[stages]` (text generation), `[multimodal]` (image/video understanding), `[asr]` (speech diarization), `[jev]` (TypeSafe `/v1/systemone` or OpenAI-compatible structured decision routing), `[embedding]`, and `[rerank]`. Set `llm_provider = "mock"` (or per-module `provider = "mock"`) for offline runs. Constructor arguments take precedence over environment variables, then TOML settings, then defaults.
 
-Constructor arguments take precedence over environment variables, then TOML settings, then defaults.
-Optional integrations include Milvus for vector storage and Langfuse for model tracing.
+Core `pip install kristal` stays minimal and runs out of the box on SQLite and local files. Install optional extras on demand (combinable, e.g. `pip install "kristal[server,mysql,redis,crypto]"`):
 
-`pip install "kristal[all]"` includes the server, infrastructure integrations, Chinese language utilities, and Mem0. Install `kristal[timem]` or `kristal[graphiti]` separately on demand.
+| Extra | Command | Purpose & underlying packages |
+| --- | --- | --- |
+| `server` | `pip install "kristal[server]"` | FastAPI + Uvicorn HTTP service (`kristal serve`) |
+| `mysql` | `pip install "kristal[mysql]"` | Shared MySQL relational storage (`SQLAlchemy`, `PyMySQL`) |
+| `redis` | `pip install "kristal[redis]"` | Distributed locks, nonces, short-lived tokens/tickets, and Redis Streams queue (`redis`) |
+| `s3` | `pip install "kristal[s3]"` | S3-compatible object storage for media and document blobs (`boto3`) |
+| `milvus` | `pip install "kristal[milvus]"` | Milvus vector index for semantic memory recall (`pymilvus`) |
+| `langfuse` | `pip install "kristal[langfuse]"` | OpenTelemetry / Langfuse LLM generation and retrieval tracing (`langfuse`, `openai`) |
+| `zh` | `pip install "kristal[zh]"` | Chinese phonetic person matching and lunar calendar support (`pypinyin`, `lunar_python`) |
+| `crypto` | `pip install "kristal[crypto]"` | Per-user `AES-256-GCM` field-level envelope encryption (`KRISTAL_ENCRYPTION_KEY` or custom `MasterKeyPort` KMS) and cryptographic user erasure (`cryptography`) |
+| `timem` / `mem0` / `graphiti` | `pip install "kristal[timem]"` | Local library-mode external memory engines (install individually on demand) |
+| `all` | `pip install "kristal[all]"` | Convenience bundle: `server`, `mysql`, `redis`, `s3`, `milvus`, `langfuse`, `zh`, `crypto`, and `mem0` |
+
+Set `KRISTAL_PRIVACY_MODE=redact` (with optional `KRISTAL_DEBUG_ALLOWLIST_USERS`) to automatically mask user plaintext and model prompts/outputs in logs and Langfuse traces while keeping IDs, status enums, character lengths, and latency metrics intact.
 
 </details>
 

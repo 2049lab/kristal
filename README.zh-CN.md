@@ -185,13 +185,26 @@ kristal serve --host 127.0.0.1 --port 8000
 </details>
 
 <details>
-<summary>模型路由与可选依赖</summary>
+<summary>模型路由、字段加密与可选依赖包一览</summary>
 
-真实环境在 `kristal.toml` 中配置 6 大模型模块：`[models.<name>]` + `[stages]`（文本生成与阶段路由）、`[multimodal]`（图像/视频多模态理解）、`[asr]`（语音转写与说话人分离）、`[jev]`（TypeSafe `/v1/systemone` 或兼容网关的快速结构化认知路由）、`[embedding]` 与 `[rerank]`；本地离线运行可设 `llm_provider = "mock"`（或单模块设 `provider = "mock"`）。
+真实环境在 `kristal.toml` 中配置 6 大模型模块：`[models.<name>]` + `[stages]`（文本生成与阶段路由）、`[multimodal]`（图像/视频多模态理解）、`[asr]`（语音转写与说话人分离）、`[jev]`（TypeSafe `/v1/systemone` 或兼容网关的快速结构化认知路由）、`[embedding]` 与 `[rerank]`；本地离线运行可设 `llm_provider = "mock"`（或单模块设 `provider = "mock"`）。配置优先级从高到低为：构造参数、环境变量、TOML 文件、默认值。
 
-配置优先级从高到低为构造参数、环境变量、TOML 文件、默认值。Milvus 和 Langfuse 分别提供可选的向量存储和模型调用追踪。
+裸装 `pip install kristal` 仅保留最精简核心依赖（默认使用 SQLite 与本地文件即可开箱运行）；其余能力通过可选依赖组（extras）按需组合安装（如 `pip install "kristal[server,mysql,redis,crypto]"`）：
 
-`pip install "kristal[all]"` 包含服务端、基础设施集成、中文辅助工具和 Mem0。`kristal[timem]` 与 `kristal[graphiti]` 按需单独安装。
+| 可选依赖组 | 安装命令 | 用途与包含组件 |
+| --- | --- | --- |
+| `server` | `pip install "kristal[server]"` | FastAPI + Uvicorn HTTP 服务端（`kristal serve`） |
+| `mysql` | `pip install "kristal[mysql]"` | 多副本共享 MySQL 关系存储（`SQLAlchemy`、`PyMySQL`） |
+| `redis` | `pip install "kristal[redis]"` | 分布式锁、防重放 Nonce、短期令牌/票据及 Redis Streams 队列（`redis`） |
+| `s3` | `pip install "kristal[s3]"` | S3 兼容对象存储，存放原始音视频与文档附件（`boto3`） |
+| `milvus` | `pip install "kristal[milvus]"` | Milvus 向量检索索引（`pymilvus`） |
+| `langfuse` | `pip install "kristal[langfuse]"` | Langfuse 大模型与检索链路追踪上报（`langfuse`、`openai`） |
+| `zh` | `pip install "kristal[zh]"` | 中文人名同音/拼音匹配与农历节气辅助（`pypinyin`、`lunar_python`） |
+| `crypto` | `pip install "kristal[crypto]"` | 存储层一户一密 `AES-256-GCM` 字段级信封加密（支持 `KRISTAL_ENCRYPTION_KEY` 本地密钥或实现 `MasterKeyPort` 对接外部 KMS）与注销密码学擦除（`cryptography`） |
+| `timem` / `mem0` / `graphiti` | `pip install "kristal[timem]"` | 本地库模式的外部记忆引擎扩展（按需单独安装） |
+| `all` | `pip install "kristal[all]"` | 常用生产合集：一次性安装 `server,mysql,redis,s3,milvus,langfuse,zh,crypto,mem0` |
+
+开启 `KRISTAL_PRIVACY_MODE=redact`（可配合 `KRISTAL_DEBUG_ALLOWLIST_USERS` 测试白名单）后，日志与 Langfuse 追踪会自动掩码用户自然语言与模型输入输出，仅保留排查所需的机器 ID、状态枚举、字符长度与耗时。
 
 </details>
 
