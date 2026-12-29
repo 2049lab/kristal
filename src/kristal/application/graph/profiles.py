@@ -32,7 +32,7 @@ from kristal.domain.memory.base import ProfileMaterial, ProfileRequest, ProfileS
 from kristal.domain.memory.model import UserKey
 from kristal.domain.models import Lane
 from kristal.domain.ports import GenerationError, Task
-from kristal.infrastructure.telemetry.logs import step
+from kristal.infrastructure.telemetry.logs import brief, step
 
 from ..pipeline.tasks import TaskName
 
@@ -164,7 +164,7 @@ class PersonProfiles:
         material, guide, sections, subject = self._material(d, u, p, source, unit) if origin else (None, "", [], None)
         signs = prof.signs_of(p.profile)
         others = [s for s in signs if not (origin and prof.of_unit(s, source, unit))]
-        step("2 材料", (f"材料：{material.title}，{len(material.sections)} 节" if material else "没有材料") +
+        step("2 材料", (f"材料：{brief(material.title)}，{len(material.sections)} 节" if material else "没有材料") +
              f"；已有信号 {len(signs)} 条，其中别的单元的 {len(others)} 条", material=material, guide=guide, sections=sections,
              signs=signs)
         if material is None:

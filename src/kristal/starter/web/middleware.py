@@ -78,10 +78,14 @@ def install(app: FastAPI, base_path: str = "") -> None:
         with trace.bind(trace_id=tid, flow=flow, user="", task=None, group=group):
             raw = await request.body()
             verbose = logs.enabled("INFO")   # 关掉 INFO 时不解析、不整理请求和响应体
-            logs.step("收到请求", f"{request.method} {request.url.path}", method=request.method,
-                      path=request.url.path, query=list(request.query_params.multi_items()),
-                      headers=dict(request.headers), client=request.client.host if request.client else None,
-                      body=_body(raw, request.headers.get("content-type", "")) if verbose else None)
+            hint_uid = request.headers.get("X-User-Id") or request.query_params.get("user_id") or ""
+            hint_dom = request.query_params.get("account_domain") or ""
+            hint_tag = f"{hint_dom}:{hint_uid}" if hint_dom and hint_uid else hint_uid
+            with trace.bind(user=hint_tag if logs.is_user_allowlisted(hint_tag) else ""):
+                logs.step("收到请求", f"{request.method} {request.url.path}", method=request.method,
+                          path=request.url.path, query=list(request.query_params.multi_items()),
+                          headers=dict(request.headers), client=request.client.host if request.client else None,
+                          body=_body(raw, request.headers.get("content-type", "")) if verbose else None)
             try:
                 response = await call_next(request)
             except Exception:  # 兜底：不把内部错误细节返回给调用方

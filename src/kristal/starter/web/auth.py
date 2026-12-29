@@ -103,7 +103,11 @@ async def workbench_auth(request: Request, svc: Services = Depends(services), cf
     不接受客户端 Bearer 令牌，也不触发 touch_me 写库。返回 (锁定的 account_domain 或 None, caller app_id 或 None)。"""
     if request.headers.get("X-Admin-Token"):
         await admin(request, cfg)
-        request.state.user_id = request.query_params.get("user_id") or "-"
+        uid = request.query_params.get("user_id") or ""
+        dom = request.query_params.get("account_domain") or ""
+        request.state.user_id = uid or "-"
+        if uid:
+            trace.annotate(user=f"{dom}:{uid}" if dom else uid)
         return None, None
     if request.headers.get("X-App-Key"):
         c = await _aksk(request, svc, cfg)
@@ -112,7 +116,10 @@ async def workbench_auth(request: Request, svc: Services = Depends(services), cf
             raise forbidden("app 已停用")
         if not app.first_party:
             raise forbidden("记忆工作台只给第一方 app（trust=first_party）")
-        request.state.app_id, request.state.user_id = c.app_id, request.query_params.get("user_id") or "-"
+        uid = request.query_params.get("user_id") or ""
+        request.state.app_id, request.state.user_id = c.app_id, uid or "-"
+        if uid:
+            trace.annotate(user=f"{c.account_domain}:{uid}" if c.account_domain else uid)
         return c.account_domain, c.app_id
     raise unauthorized("invalid_signature", "记忆工作台需要第一方 AK/SK 签名或 X-Admin-Token")
 

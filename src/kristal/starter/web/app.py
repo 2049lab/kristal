@@ -61,9 +61,10 @@ def _shutdown(app: FastAPI) -> None:
     app.state.runtime.stop()
 
 
-def create_app(settings: Settings | None = None, *, infra=None, task_queue=None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, infra=None, task_queue=None,
+               master_key=None, field_cipher=None) -> FastAPI:
     """所有路径（接口、文档页、工作台、文件存储、健康检查）都挂在 settings.base_path 下，网关按前缀整体转发。
-    infra / task_queue：供外部发行版注入自定义连接池（如服务发现 Redis）与外部消息队列（TaskQueue 实现）。"""
+    infra / task_queue / master_key / field_cipher：供外部发行版注入自定义连接池、外部消息队列与 KMS 主密钥。"""
     settings = settings or Settings()
     setup_telemetry(settings)
     base = settings.base_path
@@ -84,7 +85,10 @@ def create_app(settings: Settings | None = None, *, infra=None, task_queue=None)
     service_url = settings.public_base_url.rstrip("/") + base
     # 基础设施连接：懒加载，这里不触网；按 KRISTAL_STORAGE / PIPELINE / LLM_PROVIDER 组装运行时
     app.state.infra = infra if infra is not None else build_infra(settings)
-    app.state.runtime = build_runtime(settings, app.state.infra, service_url, task_queue=task_queue)
+    app.state.runtime = build_runtime(
+        settings, app.state.infra, service_url, task_queue=task_queue,
+        master_key=master_key, field_cipher=field_cipher,
+    )
     app.state.services = app.state.runtime.services
     app.router.on_startup.append(lambda: _start_worker(app))
     app.router.on_shutdown.append(lambda: _shutdown(app))

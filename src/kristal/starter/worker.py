@@ -61,7 +61,7 @@ class Worker:
         pipeline, queue = self.rt.pipeline, self.rt.queue
         for lane, concurrency in self.lanes.items():
             queue.consume(lane, pipeline.dispatcher.handle, concurrency)
-        sweeper = Sweeper(pipeline, MySQLSweepSource(self.infra.mysql), RedisLocker(self.infra.redis))
+        sweeper = Sweeper(pipeline, MySQLSweepSource(self.infra.mysql, pipeline.ctx.cipher), RedisLocker(self.infra.redis))
 
         def loop() -> None:
             while not self._stop.wait(SWEEP_INTERVAL_SECONDS):

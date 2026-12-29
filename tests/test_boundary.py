@@ -126,7 +126,7 @@ def test_memory_consumers_never_bypass_cognitive_lens_watermark():
 # 第三方导入只能是 pyproject.toml 里声明过的依赖（核心或可选依赖），numpy 是装了就用的加速
 DECLARED = {"pydantic", "pydantic_settings", "loguru", "dotenv", "httpx", "fastapi", "starlette", "uvicorn",
             "sqlalchemy", "pymysql", "redis", "boto3", "botocore", "pymilvus", "langfuse", "openai", "pypinyin",
-            "lunar_python", "numpy", "mem0", "graphiti_core", "falkordb", "timem", "xberg", "kristal"}
+            "lunar_python", "cryptography", "numpy", "mem0", "graphiti_core", "falkordb", "timem", "xberg", "kristal"}
 
 
 def test_only_declared_dependencies():

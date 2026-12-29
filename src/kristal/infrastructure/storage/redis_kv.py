@@ -15,6 +15,7 @@ from loguru import logger
 from kristal.domain.graph.bindings import SpeakerBinding
 from kristal.domain.graph.repositories import BindingCache
 from kristal.domain.models import Ticket, TokenRecord
+from kristal.domain.ports import NOOP_CIPHER, FieldCipher
 from kristal.infrastructure.clients.redis import Redis
 
 # 比对 token 再删 / 再续期：只动自己持有的锁
@@ -162,12 +163,15 @@ class RedisCounter:
 class RedisIdentificationRepo:
     """身份比对单：临时状态，存 Redis（internals/storage.md §2）。按用户的集合用于注销时删。"""
 
-    def __init__(self, r: Redis):
+    def __init__(self, r: Redis, cipher: FieldCipher = NOOP_CIPHER):
         self.r = r
+        self.cipher = cipher
 
     def save(self, x, ttl_seconds: int) -> None:
         c = self.r.client
-        c.set(self.r.key("identify", x.identification_id), json.dumps(x.to_dict(), ensure_ascii=False), ex=ttl_seconds)
+        payload = json.dumps(x.to_dict(), ensure_ascii=False)
+        stored = self.cipher.encrypt(x.account_domain, x.user_id, "identifications", payload)
+        c.set(self.r.key("identify", x.identification_id), stored, ex=ttl_seconds)
         usr = self.r.key("user_identify", x.account_domain, x.user_id)
         c.sadd(usr, x.identification_id)
         c.expire(usr, ttl_seconds)
@@ -177,7 +181,14 @@ class RedisIdentificationRepo:
         raw = self.r.client.get(self.r.key("identify", identification_id))
         if not raw:
             return None
-        x = Identification.from_dict(json.loads(raw))
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        try:
+            plain = self.cipher.decrypt(d, u, "identifications", text)
+        except Exception:  # noqa: BLE001  跨用户读取时 AAD 或用户密钥不匹配，视作不存在
+            return None
+        if not plain:
+            return None
+        x = Identification.from_dict(json.loads(plain))
         return x if (x.account_domain, x.user_id) == (d, u) else None
 
     def delete_user(self, d: str, u: str) -> None:

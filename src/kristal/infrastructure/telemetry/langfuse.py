@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from loguru import logger
 
 from . import trace
-from .logs import clean
+from .logs import telemetry_clean
 
 SERVICE = "kristal"
 _HEX32 = re.compile(r"[0-9a-f]{32}")
@@ -101,8 +101,8 @@ class Group:
             if self._span is None:
                 self._span = c.start_observation(
                     trace_context={"trace_id": trace_id_of(ctx.trace_id)} if ctx.trace_id else None, name=self.name,
-                    as_type="span", metadata=clean({"service": SERVICE, "trace_id": ctx.trace_id, "flow": ctx.flow,
-                                                    **self.metadata}))
+                    as_type="span", metadata=telemetry_clean({"service": SERVICE, "trace_id": ctx.trace_id,
+                                                              "flow": ctx.flow, **self.metadata}, ctx.user))
                 _trace_attrs(self._span, ctx)  # trace 的用户、标签取根节点上的：组是根，要在组上设
             return getattr(self._span, "id", None)
 
@@ -119,8 +119,9 @@ class Group:
 class Observation:
     """一条 observation 的句柄；没启用时所有方法都是空操作。"""
 
-    def __init__(self, obs: Any = None):
+    def __init__(self, obs: Any = None, user_tag: str = ""):
         self._obs = obs
+        self._user_tag = user_tag
 
     def update(self, *, output: Any = None, usage: dict[str, Any] | None = None, level: str | None = None,
                status: str | None = None, metadata: dict[str, Any] | None = None) -> None:
@@ -128,7 +129,7 @@ class Observation:
             return
         kw: dict[str, Any] = {}
         if output is not None:
-            kw["output"] = clean(output)
+            kw["output"] = telemetry_clean(output, self._user_tag)
         if usage:
             kw["usage_details"] = {k: v for k, v in usage.items() if isinstance(v, int) and not isinstance(v, bool)}
         if level:
@@ -136,7 +137,7 @@ class Observation:
         if status:
             kw["status_message"] = status
         if metadata:
-            kw["metadata"] = clean(metadata)
+            kw["metadata"] = telemetry_clean(metadata, self._user_tag)
         try:
             if kw:
                 self._obs.update(**kw)
@@ -170,15 +171,15 @@ def observe(name: str, *, as_type: str = "generation", model: str | None = None,
             if ctx.trace_id else None
         obs = c.start_observation(
             trace_context=tc, name=name,
-            as_type=as_type, model=model, input=clean(input),
+            as_type=as_type, model=model, input=telemetry_clean(input, ctx.user),
             model_parameters={k: v for k, v in (model_parameters or {}).items() if v is not None} or None,
-            metadata=clean(meta))
+            metadata=telemetry_clean(meta, ctx.user))
         _trace_attrs(obs, ctx)
     except Exception as e:  # noqa: BLE001
         _warn(e)
         yield Observation()
         return
-    handle = Observation(obs)
+    handle = Observation(obs, ctx.user)
     try:
         yield handle
     except BaseException as e:

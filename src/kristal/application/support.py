@@ -15,7 +15,7 @@ from kristal.domain.capture.repositories import BlobRepo, BlobStorage, DeletionR
 from kristal.domain.errors import DomainError, forbidden, invalid_request
 from kristal.domain.models import App, ItemRecord, PermissionRecord, Ticket
 from kristal.domain.platform.repositories import AppRepo, AuditRepo, ChangeRepo, DefinitionRepo, ProfileRepo
-from kristal.domain.ports import IdGen
+from kristal.domain.ports import FieldCipher, IdGen, NoopFieldCipher
 from kristal.infrastructure.telemetry.logs import step
 
 TICKET_TTL_SECONDS = 600
@@ -50,6 +50,7 @@ class AppContext:
     audits: AuditRepo
     ids: IdGen
     public_base_url: str = "http://127.0.0.1:8000"
+    cipher: FieldCipher = field(default_factory=NoopFieldCipher)
     pipeline: Any = None
     # 观察层、记忆层等派生数据的仓储（都有 delete_user）：不开生产链路的进程注销用户时也要删干净
     derived: list = field(default_factory=list)

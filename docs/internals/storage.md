@@ -33,6 +33,8 @@ Redis 的哈希 `scene:{账号域}:{用户}:{thread_id}` 里（字段是 `模态
 | 观察层 | `observations`、`segments`、`segment_sources`、`segment_log`、`user_revisions`、`permission_labels` | 见 [pipeline.md §9](pipeline.md#9-存储) |
 | 记忆层 | `memories`、`memory_versions`、`memory_sources`、`memory_dirty`、`consumer_cursors` | 所有记忆类型共用；`memories` 是最新一版，`memory_versions` 是逐版历史（同一事务写入） |
 | 人生事件 | `life_events`（身份、状态、`status_log`、事件时间、关注度、合并去向、version）、`life_event_entries`（一段对一个事件一条，主键 `(segment_id, event_id)`，段作废整体删）、`life_event_links`（关系，`link_key` 唯一，`origin` 记哪次归事件 / 整理发现的，`since_day` 证据日期）、`life_event_loose`（候补话题）、`life_event_chapters`（叙事章节 ↔ 事件，章节重写整体替换）、`life_event_state`（上次整理） | 只有人生叙事用；写入方只有归事件和整理，持同一把用户锁。事件的梗概、叙事是普通记忆（单元 `event:<id>`、`story:<id>`），在 `memories` 里 |
+| 社交图谱记忆 | `social_clues`、`social_graph_state` | 一段对一个角色一条完整线索；提取进度与整理时间在 `social_graph_state` |
+| 加密密钥 | `user_keys` | 启用字段级加密时每个 `(account_domain, user_id)` 一把 256-bit 数据密钥（经主密钥包裹后存储），用户注销时物理删除 |
 | 人物 | `persons`、`person_profiles`、`person_samples`、`person_relations`、`attributions`、`segment_persons`、`speaker_bindings` | 见下 |
 
 **人物的六张表**：
@@ -73,7 +75,16 @@ Redis 的哈希 `scene:{账号域}:{用户}:{thread_id}` 里（字段是 `模态
 | 死锁 | 开事务的仓储方法撞上 InnoDB 死锁（1213）或等锁超时（1205）时整体重做，最多 4 次（`deadlock_retry`） |
 | SQLite | 整个进程共用一条连接、一把可重入锁：多线程各一条连接会在文件锁上互相争抢；事务用 `BEGIN IMMEDIATE`，事务里只做数据库操作 |
 
-## 4. 示例数据
+## 4. 字段级信封加密（可选）
+
+外部发行版或高敏部署可通过 `FieldCipher` / `MasterKeyPort`（`domain/ports.py`）启用存储层透明字段加解密（`infrastructure/storage/cipher.py`），默认 `NoopFieldCipher` 保持明文零开销：
+
+- **两层密钥（一户一密）**：主密钥（KEK）由外部 KMS（实现 `MasterKeyPort.wrap_key / unwrap_key`）或本地 `KRISTAL_ENCRYPTION_KEY` 提供；每个 `(account_domain, user_id)` 首次写入时随机生成 256-bit 数据密钥（DEK），用主密钥包裹后存入 `user_keys` 表（`INSERT IGNORE` 多副本并发幂等），进程内按 TTL LRU 缓存 `AESGCM` 实例（遇到跨副本轮换校验失败时自动驱逐重读一次）。
+- **边界单点转换与上下文绑定**：加解密仅发生在数据库仓储与 Redis 临时比对单的序列化/反序列化边界，领域层与应用层只见明文；密文格式为 `$kenc$v1$<base64url(nonce12 + ciphertext + tag16)>`，附加认证数据（AAD）绑定 `account_domain \0 user_id \0 scope`，阻止跨用户或跨表替换密文。
+- **索引列与正文列分离**：结构化查询列（ID、时间戳、`local_day`、`unit`、`level`、`label_id`、`revision`、`shard`）保持明文以走索引；全部含用户自然语言、标题、摘要、叙事、人物姓名/画像/解读、事件事实与社交线索的列加密落盘。
+- **向前兼容与注销擦除**：读取时无 `$kenc$v1$` 前缀的历史存量数据按原明文直通返回，无需停机刷库；用户注销（`erase_user`）末尾物理删除 `user_keys` 行并驱逐缓存，实现密码学擦除。
+
+## 5. 示例数据
 
 `tests/fixtures/mock_data/` 是测试和演示用的示例数据（虚构的账号域 `demo`）。默认不加载：内存存储配了 `KRISTAL_MOCK_DATA_DIR`
 时启动加载；数据库存储配了 `KRISTAL_SEED_MOCK_DATA=true` 且库是空的时写入一次。

@@ -38,6 +38,7 @@ def erase_user(ctx: AppContext, domain: str, user: str) -> tuple[list[str], list
             repo.delete_user(domain, user)
         if ctx.retrieval is not None:
             ctx.retrieval.vectors.delete_user(domain, user)
+    ctx.cipher.erase_user(domain, user)
     return item_ids, samples
 
 
@@ -55,13 +56,38 @@ def schedule_recheck(ctx: AppContext, domain: str, user: str, deletion_id: str) 
 
 def reused(ctx: AppContext, domain: str, user: str) -> bool:
     """判断注销后调用方是否又主动为该用户写入了新数据（原文、手动注册人物或 anchor 锚点样本）。
-    在途异步任务只会写回派生数据、自动建 me / memory 角色或 observed 样本，不会产生上述主动数据。"""
-    if ctx.items.of_user(domain, user):
-        return True
-    persons = ctx.people.repo.list(domain, user, include_hidden=True)
+    在途异步任务只会写回派生数据、自动建 me / memory 角色或 observed 样本，不会产生上述主动数据；
+    若某行因用户密钥已在首次注销时擦除而触发解密异常，说明它必为注销前在途任务写回的残留密文而非新注册写入。"""
+    try:
+        if ctx.items.of_user(domain, user):
+            return True
+    except RuntimeError:
+        pass
+    repo = ctx.people.repo
+    if hasattr(repo, "db") and hasattr(repo, "tp") and hasattr(repo, "ts"):
+        p_rows = repo.db.fetch_all(
+            f"SELECT person_id, person_type, source FROM {repo.tp} WHERE account_domain=%s AND user_id=%s",
+            (domain, user),
+        )
+        if any(r["source"] == "user" and r["person_type"] != "user" for r in p_rows):
+            # 再确认该用户的密钥依然存在（即属于注销后新注册创建的人物，而非旧密钥残留）
+            try:
+                repo.list(domain, user, include_hidden=True)
+                return True
+            except RuntimeError:
+                pass
+        s_rows = repo.db.fetch_all(
+            f"SELECT kind FROM {repo.ts} WHERE account_domain=%s AND user_id=%s AND kind='anchor' LIMIT 1",
+            (domain, user),
+        )
+        return bool(s_rows)
+    try:
+        persons = repo.list(domain, user, include_hidden=True)
+    except RuntimeError:
+        return False
     if any(p.source == "user" and p.person_type != "user" for p in persons):
         return True
-    return any(s.kind == "anchor" for s in ctx.people.repo.samples_of(domain, user, [p.person_id for p in persons]))
+    return any(s.kind == "anchor" for s in repo.samples_of(domain, user, [p.person_id for p in persons]))
 
 
 class EraseRecheck(TaskHandler):

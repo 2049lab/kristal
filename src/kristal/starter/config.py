@@ -89,6 +89,11 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_line_max_chars: int = 16000  # 一条日志的数据超过它拆成多行、不截断（docs/internals/observability.md §2.2）【初值】
     log_json: bool = False           # stderr 每行一条 JSON（容器里交给日志采集）
+    privacy_mode: Literal["off", "redact"] = "off"   # redact：日志与 Langfuse 脱敏用户正文，仅保留结构化元数据与长度
+    debug_allowlist_users: list[str] = []            # 隐私模式下保留明文日志与 Langfuse 的测试用户列表（domain:user_id 或 user_id）
+    encryption_key: SecretStr = SecretStr("")        # 可选本地 32 字节主密钥（64 位 hex 或 Base64），启用存储层一户一密信封加密
+    encryption_cache_ttl_seconds: float = Field(600.0, gt=0)
+    encryption_cache_max_users: int = Field(10000, ge=1)
     # —— langfuse（大模型调用日志，docs/internals/observability.md §3）：公钥和私钥都有才启用 ——
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")

@@ -6,10 +6,12 @@ from typing import Any, Sequence
 
 from kristal.domain.capture.repositories import CatalogRow, blob_refs
 from kristal.domain.models import BlobRecord, ItemRecord, Stage, StageStatus
+from kristal.domain.ports import NOOP_CIPHER, FieldCipher
 from kristal.domain.sharding import shard_of
 from kristal.infrastructure.clients.mysql import MySQL
 
-from .common import chunks, deadlock_retry, dumps, is_duplicate, loads, now_ms, placeholders
+from .common import (chunks, deadlock_retry, dec_json, dec_text, dumps, enc_json, enc_text, is_duplicate, loads,
+                     now_ms, placeholders)
 
 _ITEM_COLS = ("item_id, account_domain, user_id, owner_app_id, kind, subtype, external_id, thread_id, schema_version, "
               "kind_version, type_version, payload, source, context, metadata, visibility, visibility_source, "
@@ -18,25 +20,31 @@ _ITEM_COLS = ("item_id, account_domain, user_id, owner_app_id, kind, subtype, ex
 _TOMB_COL = "deleted_ms"  # 改表前代码就能上线：没有这列时不读不写、不过滤（supports_tombstones）
 
 
-def _item(r: dict[str, Any]) -> ItemRecord:
+def _item(r: dict[str, Any], cipher: FieldCipher = NOOP_CIPHER) -> ItemRecord:
+    d, u = r["account_domain"], r["user_id"]
     return ItemRecord(
-        item_id=r["item_id"], account_domain=r["account_domain"], user_id=r["user_id"], owner_app_id=r["owner_app_id"],
+        item_id=r["item_id"], account_domain=d, user_id=u, owner_app_id=r["owner_app_id"],
         kind=r["kind"], subtype=r["subtype"], external_id=r["external_id"], schema_version=r["schema_version"],
-        kind_version=r["kind_version"], payload=loads(r["payload"], {}), visibility=r["visibility"],
-        visibility_source=r["visibility_source"], created_at=r["created_at"], updated_at=r["updated_at"],
-        occurred_at=r["occurred_at"], version=int(r["version"]), type_version=r["type_version"],
-        source=loads(r["source"]), context=loads(r["context"]), metadata=loads(r["metadata"]),
+        kind_version=r["kind_version"], payload=dec_json(cipher, d, u, "items", r["payload"], {}),
+        visibility=r["visibility"], visibility_source=r["visibility_source"], created_at=r["created_at"],
+        updated_at=r["updated_at"], occurred_at=r["occurred_at"], version=int(r["version"]),
+        type_version=r["type_version"], source=dec_json(cipher, d, u, "items", r["source"]),
+        context=dec_json(cipher, d, u, "items", r["context"]),
+        metadata=dec_json(cipher, d, u, "items", r["metadata"]),
         processing={Stage.SEGMENTING: StageStatus(r["segmenting_status"])},
         thread_id=r["thread_id"], observation_id=r["observation_id"], received_version=int(r["received_version"]),
         deleted_ms=r.get(_TOMB_COL))
 
 
-def _values(rec: ItemRecord, tombstones: bool) -> tuple:
-    return (rec.item_id, rec.account_domain, rec.user_id, rec.owner_app_id, str(rec.kind), rec.subtype,
-            rec.external_id, rec.thread_id, rec.schema_version, rec.kind_version, rec.type_version, dumps(rec.payload),
-            dumps(rec.source) if rec.source is not None else None,
-            dumps(rec.context) if rec.context is not None else None,
-            dumps(rec.metadata) if rec.metadata is not None else None, str(rec.visibility), str(rec.visibility_source),
+def _values(rec: ItemRecord, tombstones: bool, cipher: FieldCipher = NOOP_CIPHER) -> tuple:
+    d, u = rec.account_domain, rec.user_id
+    return (rec.item_id, d, u, rec.owner_app_id, str(rec.kind), rec.subtype,
+            rec.external_id, rec.thread_id, rec.schema_version, rec.kind_version, rec.type_version,
+            enc_json(cipher, d, u, "items", rec.payload),
+            enc_json(cipher, d, u, "items", rec.source) if rec.source is not None else None,
+            enc_json(cipher, d, u, "items", rec.context) if rec.context is not None else None,
+            enc_json(cipher, d, u, "items", rec.metadata) if rec.metadata is not None else None,
+            str(rec.visibility), str(rec.visibility_source),
             rec.occurred_at, rec.created_at, rec.updated_at, rec.version,
             str(rec.processing.get(Stage.SEGMENTING, StageStatus.PENDING)), rec.observation_id, rec.received_version) \
         + ((rec.deleted_ms,) if tombstones else ())
@@ -45,8 +53,9 @@ def _values(rec: ItemRecord, tombstones: bool) -> tuple:
 class MySQLItemRepo:
     """读取方法默认过滤删除墓碑（ItemRepo 的约定）：在 SQL 里加 `deleted_ms IS NULL`，调用方不用各自判断。"""
 
-    def __init__(self, db: MySQL):
+    def __init__(self, db: MySQL, cipher: FieldCipher = NOOP_CIPHER):
         self.db = db
+        self.cipher = cipher
         self.t = db.table("items")
         self.tb = db.table("item_blobs")
         self._tombstones: bool | None = None
@@ -71,7 +80,7 @@ class MySQLItemRepo:
     def get(self, domain: str, user: str, item_id: str, with_deleted: bool = False) -> ItemRecord | None:
         r = self.db.fetch_one(f"SELECT {self._cols} FROM {self.t} WHERE item_id=%s AND account_domain=%s AND user_id=%s"
                               f"{self._live(with_deleted)}", (item_id, domain, user))
-        return _item(r) if r else None
+        return _item(r, self.cipher) if r else None
 
     def get_many(self, domain: str, user: str, item_ids: Sequence[str]) -> dict[str, ItemRecord]:
         out: dict[str, ItemRecord] = {}
@@ -79,7 +88,7 @@ class MySQLItemRepo:
         for part in chunks(ids):
             for r in self.db.fetch_all(f"SELECT {self._cols} FROM {self.t} WHERE account_domain=%s AND user_id=%s "
                                        f"AND item_id IN ({placeholders(len(part))}){self._live()}", (domain, user, *part)):
-                out[r["item_id"]] = _item(r)
+                out[r["item_id"]] = _item(r, self.cipher)
         return out
 
     def find(self, domain: str, user: str, app_id: str, kind: str, external_id: str,
@@ -87,14 +96,14 @@ class MySQLItemRepo:
         r = self.db.fetch_one(f"SELECT {self._cols} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND "
                               f"owner_app_id=%s AND kind=%s AND external_id=%s{self._live(with_deleted)}",
                               (domain, user, app_id, kind, external_id))
-        return _item(r) if r else None
+        return _item(r, self.cipher) if r else None
 
     def thread_sibling(self, domain: str, user: str, app_id: str, thread_id: str,
                        exclude: str | None) -> ItemRecord | None:
         r = self.db.fetch_one(f"SELECT {self._cols} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND "
                               f"owner_app_id=%s AND thread_id=%s AND item_id<>%s{self._live()} LIMIT 1",
                               (domain, user, app_id, thread_id, exclude or ""))
-        return _item(r) if r else None
+        return _item(r, self.cipher) if r else None
 
     def _sync_blobs(self, tx, rec: ItemRecord, fresh: bool = False, old_payload: dict[str, Any] | None = None) -> None:
         if rec.deleted:
@@ -120,7 +129,7 @@ class MySQLItemRepo:
 
     @deadlock_retry
     def insert(self, rec: ItemRecord) -> bool:
-        values = _values(rec, self.supports_tombstones())
+        values = _values(rec, self.supports_tombstones(), self.cipher)
         try:
             with self.db.transaction() as tx:
                 tx.execute(f"INSERT INTO {self.t} ({self._cols}, shard, touched_ms) VALUES "
@@ -137,15 +146,17 @@ class MySQLItemRepo:
     def update(self, rec: ItemRecord, expected_version: int) -> bool:
         cols = [c.strip() for c in self._cols.split(",")][1:]
         sets = ", ".join(f"{c}=%s" for c in cols)
+        new_vals = _values(rec, self.supports_tombstones(), self.cipher)[1:]
         with self.db.transaction() as tx:
             old_row = tx.fetch_one(f"SELECT payload FROM {self.t} WHERE item_id=%s AND version=%s",
                                    (rec.item_id, expected_version))
             if old_row is None:
                 return False
             n = tx.execute(f"UPDATE {self.t} SET {sets}, touched_ms=%s WHERE item_id=%s AND version=%s",
-                           (*_values(rec, self.supports_tombstones())[1:], now_ms(), rec.item_id, expected_version))
+                           (*new_vals, now_ms(), rec.item_id, expected_version))
             if n:
-                self._sync_blobs(tx, rec, old_payload=loads(old_row["payload"], {}))
+                old_payload = dec_json(self.cipher, rec.account_domain, rec.user_id, "items", old_row["payload"], {})
+                self._sync_blobs(tx, rec, old_payload=old_payload)
         return bool(n)
 
     @deadlock_retry
@@ -162,7 +173,7 @@ class MySQLItemRepo:
         params: tuple = (domain, user)
         if owner_app_id:
             sql, params = sql + " AND owner_app_id=%s", params + (owner_app_id,)
-        return [_item(r) for r in self.db.fetch_all(sql + " ORDER BY item_id", params)]
+        return [_item(r, self.cipher) for r in self.db.fetch_all(sql + " ORDER BY item_id", params)]
 
     def page_of_owner(self, domain, user, owner_app_id, after_item_id, limit, kinds=(), external_ids=()):
         # 走唯一键 uk_external 的前缀 (account_domain, user_id, owner_app_id)，按 item_id 游标翻页
@@ -173,7 +184,7 @@ class MySQLItemRepo:
             sql, params = sql + f" AND kind IN ({','.join(['%s'] * len(kinds))})", params + tuple(kinds)
         if external_ids:
             sql, params = sql + f" AND external_id IN ({','.join(['%s'] * len(external_ids))})", params + tuple(external_ids)
-        return [_item(r) for r in self.db.fetch_all(sql + " ORDER BY item_id LIMIT %s", params + (int(limit),))]
+        return [_item(r, self.cipher) for r in self.db.fetch_all(sql + " ORDER BY item_id LIMIT %s", params + (int(limit),))]
 
     def list_light(self, domain: str, user: str, *, owner_app_ids: Sequence[str] = (), kinds: Sequence[str] = (),
                    thread_ids: Sequence[str] = (), external_ids: Sequence[str] = ()) -> list[ItemRecord]:
@@ -192,7 +203,7 @@ class MySQLItemRepo:
                 params.extend(uniq)
             else:
                 post_filters.append((attr, set(uniq)))
-        rows = [_item(r) for r in self.db.fetch_all(sql, tuple(params))]
+        rows = [_item(r, self.cipher) for r in self.db.fetch_all(sql, tuple(params))]
         for attr, wanted in post_filters:
             rows = [x for x in rows if str(getattr(x, attr)) in wanted]
         return rows
@@ -248,23 +259,23 @@ class MySQLItemRepo:
         return ids
 
     def unreceived(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
-        return [_item(r) for r in self.db.fetch_all(
+        return [_item(r, self.cipher) for r in self.db.fetch_all(
             f"SELECT {self._cols} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND observation_id=%s "
             f"AND received_version < version", (domain, user, observation_id))]
 
     def of_observation(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
-        return [_item(r) for r in self.db.fetch_all(
+        return [_item(r, self.cipher) for r in self.db.fetch_all(
             f"SELECT {self._cols} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND observation_id=%s"
             f"{self._live()}", (domain, user, observation_id))]
 
     def unsettled(self, domain: str, user: str, observation_id: str) -> list[ItemRecord]:
-        return [_item(r) for r in self.db.fetch_all(
+        return [_item(r, self.cipher) for r in self.db.fetch_all(
             f"SELECT {self._cols} FROM {self.t} WHERE account_domain=%s AND user_id=%s AND observation_id=%s "
             f"AND (received_version < version OR segmenting_status=%s)",
             (domain, user, observation_id, str(StageStatus.RUNNING)))]
 
-    def unsettled_of_user(self, domain: str, user: str) -> list[ItemRecord]:
-        return [_item(r) for r in self.db.fetch_all(
+    def unsettled_of_user(self, domain: str, user: str, ) -> list[ItemRecord]:
+        return [_item(r, self.cipher) for r in self.db.fetch_all(
             f"SELECT {self._cols} FROM {self.t} WHERE account_domain=%s AND user_id=%s "
             f"AND segmenting_status NOT IN (%s, %s) "
             f"AND (received_version < version OR segmenting_status IN (%s, %s))",
@@ -287,7 +298,7 @@ class MySQLItemRepo:
         """巡检：pending / running 超时没推进的原文（信号可能丢了）。"""
         rows = self.db.fetch_all(f"SELECT {self._cols} FROM {self.t} WHERE shard=%s AND segmenting_status IN "
                                  f"('pending','running') AND touched_ms < %s LIMIT %s", (shard, before_ms, limit))
-        return [_item(r) for r in rows]
+        return [_item(r, self.cipher) for r in rows]
 
     def touch(self, item_ids: Sequence[str]) -> None:
         """巡检补发后刷新“最近一次动静”：同一条原文过一个巡检周期才会再命中，每轮的名额也轮到后面的。"""
@@ -297,8 +308,9 @@ class MySQLItemRepo:
 
 
 class MySQLBlobRepo:
-    def __init__(self, db: MySQL):
+    def __init__(self, db: MySQL, cipher: FieldCipher = NOOP_CIPHER):
         self.db = db
+        self.cipher = cipher
         self.t = db.table("blobs")
         self._external: bool | None = None
 
@@ -308,11 +320,12 @@ class MySQLBlobRepo:
             self._external = bool(self.db.fetch_all(f"SHOW COLUMNS FROM {self.t} LIKE 'external_key'"))
         return self._external
 
-    @staticmethod
-    def _blob(r: dict[str, Any]) -> BlobRecord:
-        return BlobRecord(r["blob_id"], r["account_domain"], r["user_id"], r["owner_app_id"], r["sha256"],
-                          int(r["size"]), r["mime_type"], r["status"], r["name"], r["created_at"],
-                          r.get("external_key"))
+    def _blob(self, r: dict[str, Any]) -> BlobRecord:
+        d, u = r["account_domain"], r["user_id"]
+        return BlobRecord(r["blob_id"], d, u, r["owner_app_id"], r["sha256"],
+                          int(r["size"]), r["mime_type"], r["status"],
+                          dec_text(self.cipher, d, u, "blobs", r["name"]),
+                          r["created_at"], r.get("external_key"))
 
     def get(self, blob_id: str) -> BlobRecord | None:
         r = self.db.fetch_one(f"SELECT * FROM {self.t} WHERE blob_id=%s", (blob_id,))
@@ -334,16 +347,25 @@ class MySQLBlobRepo:
         ext = self.supports_external()
         cols = "blob_id, account_domain, user_id, owner_app_id, sha256, size, mime_type, status, name, created_at" + \
             (", external_key" if ext else "")
-        vals = (b.blob_id, b.account_domain, b.user_id, b.owner_app_id, b.sha256, b.size, b.mime_type, b.status, b.name,
-                b.created_at or "") + ((b.external_key,) if ext else ())
+        enc_name = enc_text(self.cipher, b.account_domain, b.user_id, "blobs", b.name)
+        vals = (b.blob_id, b.account_domain, b.user_id, b.owner_app_id, b.sha256, b.size, b.mime_type, b.status,
+                enc_name, b.created_at or "") + ((b.external_key,) if ext else ())
         self.db.execute(f"INSERT INTO {self.t} ({cols}) VALUES ({','.join(['%s'] * len(vals))}) "
                         f"ON DUPLICATE KEY UPDATE status=VALUES(status)", vals)
 
     def delete(self, blob_id: str) -> None:
         self.db.execute(f"DELETE FROM {self.t} WHERE blob_id=%s", (blob_id,))
 
+    def _blob_for_delete(self, r: dict[str, Any]) -> BlobRecord:
+        """注销清理时即使该用户的加密密钥已被擦除，也不应因解密文件名失败而中断外部对象与行记录清理。"""
+        try:
+            return self._blob(r)
+        except RuntimeError:
+            return BlobRecord(r["blob_id"], r["account_domain"], r["user_id"], r["owner_app_id"], r["sha256"],
+                              int(r["size"]), r["mime_type"], r["status"], None, r["created_at"], r.get("external_key"))
+
     def delete_user(self, domain: str, user: str, remove_object=None) -> list[BlobRecord]:
-        rows = [self._blob(r) for r in self.db.fetch_all(
+        rows = [self._blob_for_delete(r) for r in self.db.fetch_all(
             f"SELECT * FROM {self.t} WHERE account_domain=%s AND user_id=%s", (domain, user))]
         if remove_object is not None:
             for blob in rows:

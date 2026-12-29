@@ -404,3 +404,47 @@ class NoVectorIndex:
 
     def delete_user(self, account_domain: str, user_id: str) -> None:
         return None
+
+
+# ---------------- 字段级存储加密（internals/storage.md §4） ----------------
+
+class MasterKeyPort(Protocol):
+    """主密钥包裹端口（KEK）：由外部 KMS 或本地主密钥实现，仅负责包裹与解包 32 字节每用户数据密钥（DEK）。"""
+
+    key_version: str
+
+    def wrap_key(self, raw_dek: bytes) -> str: ...
+
+    def unwrap_key(self, wrapped_dek: str) -> bytes: ...
+
+
+class FieldCipher(ABC):
+    """存储层字段级透明加解密端口：仅在持久化序列化边界调用，领域层与应用层只见明文。"""
+
+    enabled: bool = False
+
+    @abstractmethod
+    def encrypt(self, account_domain: str, user_id: str, scope: str, plaintext: str | None) -> str | None: ...
+
+    @abstractmethod
+    def decrypt(self, account_domain: str, user_id: str, scope: str, ciphertext: str | None) -> str | None: ...
+
+    def erase_user(self, account_domain: str, user_id: str) -> None:
+        """用户注销时销毁该用户的数据密钥并驱逐本实例缓存；默认无操作。"""
+        return None
+
+
+class NoopFieldCipher(FieldCipher):
+    """默认空实现：未启用字段级加密时零开销原样透传。"""
+
+    enabled: bool = False
+
+    def encrypt(self, account_domain: str, user_id: str, scope: str, plaintext: str | None) -> str | None:
+        return plaintext
+
+    def decrypt(self, account_domain: str, user_id: str, scope: str, ciphertext: str | None) -> str | None:
+        return ciphertext
+
+
+NOOP_CIPHER = NoopFieldCipher()
+

@@ -118,7 +118,7 @@ class _StandaloneSweeper:
         from kristal.application.pipeline.sweeper import SweepConfig, Sweeper
         from kristal.infrastructure.memory.pipeline import MemoryLocker
         from kristal.infrastructure.storage.mysql.sweep import MySQLSweepSource
-        source = MySQLSweepSource(db)
+        source = MySQLSweepSource(db, pipeline.ctx.cipher)
         self.recover = Sweeper(pipeline, source, MemoryLocker(),
                                SweepConfig(stuck_after_seconds=0, dirty_after_seconds=0, followup_grace_seconds=0,
                                            lease_seconds=1))
@@ -333,7 +333,33 @@ def open_database(plan: Plan, s: Settings, infra: Infra):
     return db
 
 
-def _sql_context(plan: Plan, s: Settings, infra: Infra, db, public_url: str) -> AppContext:
+def build_cipher(plan: Plan, s: Settings, db=None, *, master_key: Any = None, field_cipher: Any = None):
+    """按配置或注入参数构造字段级加解密端口；默认返回零开销的 NoopFieldCipher。"""
+    from kristal.domain.ports import NOOP_CIPHER, FieldCipher
+    if field_cipher is not None:
+        if not isinstance(field_cipher, FieldCipher):
+            raise ConfigError(f"field_cipher 必须实现 FieldCipher：{type(field_cipher).__name__}")
+        return field_cipher
+    raw_key = s.encryption_key.get_secret_value().strip()
+    if master_key is None and not raw_key:
+        return NOOP_CIPHER
+    from kristal.infrastructure.storage.cipher import (
+        EnvelopeFieldCipher,
+        LocalMasterKey,
+        MemoryUserKeyRepo,
+        MySQLUserKeyRepo,
+    )
+    try:
+        mk = master_key if master_key is not None else LocalMasterKey(raw_key)
+        repo: Any = MemoryUserKeyRepo() if plan.storage == "memory" else MySQLUserKeyRepo(db)
+        return EnvelopeFieldCipher(
+            mk, repo, cache_max=s.encryption_cache_max_users, cache_ttl_seconds=s.encryption_cache_ttl_seconds
+        )
+    except (RuntimeError, ValueError) as e:
+        raise ConfigError(f"字段加密配置错误：{e}") from e
+
+
+def _sql_context(plan: Plan, s: Settings, infra: Infra, db, public_url: str, cipher=None) -> AppContext:
     """数据库上的上下文：文件内容配了 S3 用 S3，否则本地目录；多实例时令牌、票据、nonce、说话人缓存在 Redis。"""
     from kristal.application.container import sql_context
     if infra.s3 is not None:
@@ -343,11 +369,11 @@ def _sql_context(plan: Plan, s: Settings, infra: Infra, db, public_url: str) -> 
         from kristal.infrastructure.storage.local_blobs import LocalBlobStorage
         blob_storage = LocalBlobStorage(s.files_dir, public_url)
     if plan.deployment != "cluster":
-        return sql_context(db, public_url, blob_storage=blob_storage)
+        return sql_context(db, public_url, blob_storage=blob_storage, cipher=cipher)
     from kristal.infrastructure.storage.redis_kv import RedisBindingCache, RedisNonceRepo, RedisTicketRepo, RedisTokenRepo
     r = infra.redis
     return sql_context(db, public_url, blob_storage=blob_storage, tickets=RedisTicketRepo(r), tokens=RedisTokenRepo(r),
-                       nonces=RedisNonceRepo(r), binding_cache=RedisBindingCache(r))
+                       nonces=RedisNonceRepo(r), binding_cache=RedisBindingCache(r), cipher=cipher)
 
 
 def extra_models(s: Settings, generator: Generator | None = None, embedder: Any = None, shared: bool = False,
@@ -412,7 +438,7 @@ def _recognition(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generat
         return
     from kristal.infrastructure.storage.redis_kv import RedisIdentificationRepo
     media = S3MediaStore(infra.s3) if infra.s3 is not None else MemoryMediaStore(ctx.blob_storage)
-    attach_recognition(ctx, RedisIdentificationRepo(infra.redis), media, FfmpegClipper(), generator)
+    attach_recognition(ctx, RedisIdentificationRepo(infra.redis, ctx.cipher), media, FfmpegClipper(), generator)
 
 
 def build_retrieval(plan: Plan, s: Settings, infra: Infra, generator: Generator, db=None, *,
@@ -452,9 +478,9 @@ def build_retrieval(plan: Plan, s: Settings, infra: Infra, generator: Generator,
     return Retrieval(generator, embedder, vectors, reranker, embed_timeout=embed_timeout, rerank_timeout=rerank_timeout)
 
 
-def _sql_repos(db):
+def _sql_repos(db, cipher=None):
     from kristal.application.container import sql_repos
-    return sql_repos(db)
+    return sql_repos(db, cipher=cipher)
 
 
 def _external(plan: Plan, s: Settings, ctx: AppContext, generator: Generator) -> list:
@@ -502,7 +528,7 @@ def _pipeline(plan: Plan, s: Settings, infra: Infra, ctx: AppContext, generator:
                                      social_graph=MemorySocialGraphRepo(), attentions=MemorySegmentAttentionRepo())
         dispatcher = Dispatcher(queue, MemoryDedup(), MemoryLocker(), MemoryCounter())
     else:
-        repos = _sql_repos(db)
+        repos = _sql_repos(db, ctx.cipher)
         if plan.deployment == "cluster":
             from kristal.infrastructure.storage.redis_kv import RedisCounter, RedisDedup, RedisLocker
             r = infra.redis
@@ -541,25 +567,28 @@ def _lease(plan: Plan, s: Settings, db):
     return lease
 
 
-def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any = None) -> Runtime:
+def build_runtime(s: Settings, infra: Infra, public_url: str, *, task_queue: Any = None,
+                  master_key: Any = None, field_cipher: Any = None) -> Runtime:
     plan = resolve_plan(s, infra, has_external_queue=task_queue is not None)
     db = open_database(plan, s, infra)
     lease = None
     try:
         from kristal.infrastructure.storage.catalog import bootstrap_catalog
+        cipher = build_cipher(plan, s, db, master_key=master_key, field_cipher=field_cipher)
         if plan.storage == "memory":
             ctx = memory_context(public_url)
+            ctx.cipher = cipher
             bootstrap_catalog(ctx)
             if s.mock_data_dir is not None:
                 load_seed(ctx, s.mock_data_dir)
         else:
             if plan.deployment == "standalone":
                 lease = _lease(plan, s, db)
-            ctx = _sql_context(plan, s, infra, db, public_url)
+            ctx = _sql_context(plan, s, infra, db, public_url, cipher=cipher)
             bootstrap_catalog(ctx)
             if s.seed_mock_data and s.mock_data_dir is not None and not ctx.apps.list():
                 load_seed(ctx, s.mock_data_dir)
-            v = _sql_repos(db)
+            v = _sql_repos(db, cipher=cipher)
             ctx.derived = [v.memories, v.dirty, v.cursors, v.attentions, v.labels, v.segments, v.observations,
                            v.life_events, v.social_graph]
             # 不接生产链路的进程（KRISTAL_PIPELINE=off）读记忆用的视图：和 PipelineRuntime 的读侧同名（含 user_offset）

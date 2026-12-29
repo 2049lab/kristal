@@ -127,9 +127,10 @@ def default_registries(generator, segmentation=None, debounce_seconds: float | N
 
 
 def sql_context(db, public_base_url: str, *, blob_storage=None, tickets=None, tokens=None, nonces=None,
-                binding_cache=None) -> AppContext:
+                binding_cache=None, cipher=None) -> AppContext:
     """数据库（SQLite / MySQL）上的应用上下文。令牌、票据、nonce 默认也放数据库（单机）；多实例时组合根传 Redis 的进来。
     文件存储不给时用内存 mock（单测）。"""
+    from kristal.domain.ports import NOOP_CIPHER
     from kristal.infrastructure.ids import RandomIds
     from kristal.infrastructure.memory.capture import MemoryBlobStorage
     from kristal.infrastructure.storage.mysql.capture import MySQLBlobRepo, MySQLDeletionRepo, MySQLItemRepo
@@ -141,30 +142,37 @@ def sql_context(db, public_base_url: str, *, blob_storage=None, tickets=None, to
 
     from .graph.support import attach_people
     base = public_base_url.rstrip("/")
+    active_cipher = cipher or NOOP_CIPHER
     ctx = AppContext(apps=MySQLAppRepo(db), profiles=MySQLProfileRepo(db), types=MySQLDefinitionRepo(db, "type"),
-                     origins=MySQLDefinitionRepo(db, "origin"), items=MySQLItemRepo(db), blobs=MySQLBlobRepo(db),
-                     blob_storage=blob_storage or MemoryBlobStorage(base), deletions=MySQLDeletionRepo(db),
-                     permissions=MySQLPermissionRepo(db), tickets=tickets or SqlTicketRepo(db),
-                     tokens=tokens or SqlTokenRepo(db), nonces=nonces or SqlNonceRepo(db),
-                     changes=MySQLChangeRepo(db), audits=MySQLAuditRepo(db), ids=RandomIds(), public_base_url=base)
-    attach_people(ctx, MySQLPersonRepo(db), binding_cache)
+                     origins=MySQLDefinitionRepo(db, "origin"), items=MySQLItemRepo(db, active_cipher),
+                     blobs=MySQLBlobRepo(db, active_cipher), blob_storage=blob_storage or MemoryBlobStorage(base),
+                     deletions=MySQLDeletionRepo(db), permissions=MySQLPermissionRepo(db),
+                     tickets=tickets or SqlTicketRepo(db), tokens=tokens or SqlTokenRepo(db),
+                     nonces=nonces or SqlNonceRepo(db), changes=MySQLChangeRepo(db), audits=MySQLAuditRepo(db),
+                     ids=RandomIds(), public_base_url=base, cipher=active_cipher)
+    attach_people(ctx, MySQLPersonRepo(db, active_cipher), binding_cache)
     return ctx
 
 
-def sql_repos(db):
+def sql_repos(db, cipher=None):
     """观察层、记忆层的数据库仓储，名字和 PipelineRuntime 的读侧一致。"""
     from types import SimpleNamespace
 
+    from kristal.domain.ports import NOOP_CIPHER
     from kristal.infrastructure.storage.mysql.types.life_timeline import MySQLLifeEventRepo
     from kristal.infrastructure.storage.mysql.pipeline import (
         MySQLCursorRepo, MySQLDirtyRepo, MySQLLabelRepo, MySQLMemoryRepo, MySQLObservationRepo,
         MySQLSegmentAttentionRepo, MySQLSegmentRepo,
     )
     from kristal.infrastructure.storage.mysql.types.social_graph import MySQLSocialGraphRepo
-    return SimpleNamespace(observations=MySQLObservationRepo(db), segments=MySQLSegmentRepo(db),
+    active_cipher = cipher or NOOP_CIPHER
+    return SimpleNamespace(observations=MySQLObservationRepo(db, active_cipher),
+                           segments=MySQLSegmentRepo(db, active_cipher),
                            labels=MySQLLabelRepo(db), cursors=MySQLCursorRepo(db), dirty=MySQLDirtyRepo(db),
-                           memories=MySQLMemoryRepo(db), life_events=MySQLLifeEventRepo(db),
-                           social_graph=MySQLSocialGraphRepo(db), attentions=MySQLSegmentAttentionRepo(db))
+                           memories=MySQLMemoryRepo(db, active_cipher),
+                           life_events=MySQLLifeEventRepo(db, active_cipher),
+                           social_graph=MySQLSocialGraphRepo(db, active_cipher),
+                           attentions=MySQLSegmentAttentionRepo(db))
 
 
 def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None, debounce_seconds=None,
@@ -208,15 +216,18 @@ def memory_pipeline(ctx: AppContext, clock, queue, generator, segmentation=None,
 
 def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: bool = False, clock=None,
                    queue=None, generator=None, recognition: bool = True, interpretation: bool = True, db=None,
-                   **pipeline_opts) -> Services:
+                   cipher=None, **pipeline_opts) -> Services:
     """单测、本地联调的运行时：启动时加载 mock 数据。pipeline=True 时接上生产链路（单测传 ManualClock 手动驱动）。
     recognition / interpretation：身份比对、画像解读两项可选能力（单测默认都开）。
     db：给了（建好表的 SQLite / MySQL）就把业务数据放在数据库里，否则都在进程内存。"""
-    from kristal.domain.ports import NoopMediaAnalyzer, NoopMediaDescriber
+    from kristal.domain.ports import NOOP_CIPHER, NoopMediaAnalyzer, NoopMediaDescriber
     from kristal.infrastructure.llm.jev import MockDecisionModel
     from kristal.infrastructure.llm.mock import MockGenerator
     from kristal.infrastructure.observation.file_unpacker import XbergFileUnpacker
-    ctx = memory_context(public_base_url) if db is None else sql_context(db, public_base_url)
+    active_cipher = cipher or NOOP_CIPHER
+    ctx = memory_context(public_base_url) if db is None else sql_context(db, public_base_url, cipher=active_cipher)
+    if db is None and cipher is not None:
+        ctx.cipher = active_cipher
     if mock_data_dir is not None:
         load_seed(ctx, mock_data_dir)
     generator = generator or MockGenerator()
@@ -229,7 +240,7 @@ def build_services(mock_data_dir: Path | None, public_base_url: str, pipeline: b
     if db is not None:
         from kristal.infrastructure.storage.mysql.standalone import SqlVectorIndex
         ctx.retrieval.vectors = SqlVectorIndex(db)
-        repos = sql_repos(db)
+        repos = sql_repos(db, cipher=active_cipher)
         ctx.derived = [repos.memories, repos.dirty, repos.cursors, repos.attentions, repos.labels, repos.segments,
                        repos.observations, repos.life_events, repos.social_graph]
     if recognition:

@@ -128,7 +128,7 @@ CREATE TABLE `kristal_blobs` (
 	`size` bigint(20) NOT NULL COMMENT '文件大小',
 	`mime_type` varchar(128) NOT NULL COMMENT '文件类型',
 	`status` varchar(16) NOT NULL COMMENT 'pending / ready',
-	`name` varchar(255) DEFAULT NULL COMMENT '文件名称',
+	`name` text COMMENT '文件名称',
 	`created_at` varchar(40) NOT NULL COMMENT '创建时间',
 	`external_key` varchar(1024) DEFAULT NULL COMMENT '登记的外部对象 key（:register）；有值时不删 OSS 对象',
 	PRIMARY KEY (`blob_id`),
@@ -198,9 +198,9 @@ CREATE TABLE `kristal_segments` (
 	`utc_offset` varchar(8) NOT NULL COMMENT '用户时区偏移，如 +08:00；换算这一段属于哪一天',
 	`entries` mediumtext COMMENT 'JSON：清洗后的条目（一句话、一条消息……），人物用代号',
 	`text` mediumtext COMMENT '由条目渲染的纯文本，人物用代号',
-	`data` text COMMENT 'JSON：这类数据专属的结构化结果',
-	`title` varchar(255) NOT NULL COMMENT '一句话标题（模型理解）',
-	`summary` text COMMENT '客观概括（模型理解），人物用代号',
+	`data` mediumtext COMMENT 'JSON：这类数据专属的结构化结果',
+	`title` text COMMENT '一句话标题（模型理解）',
+	`summary` mediumtext COMMENT '客观概括（模型理解），人物用代号',
 	`tags` text COMMENT 'JSON 数组：话题标签',
 	`attachments` text COMMENT 'JSON 数组：多模态附件（原声片段引用等）',
 	`sources` text COMMENT 'JSON 数组：来源原文、版本、在原文里的位置',
@@ -358,11 +358,11 @@ CREATE TABLE `kristal_persons` (
 	`user_id` varchar(128) NOT NULL COMMENT '用户（人物以用户为中心，永不跨用户）',
 	`person_type` varchar(16) NOT NULL COMMENT 'user 用户本人 / human 人 / agent 和用户对话的 agent',
 	`me_key` char(40) DEFAULT NULL COMMENT '只有用户本人非空：哈希(账号域, 用户)，唯一键保证一个用户只有一个本人',
-	`name` varchar(128) DEFAULT NULL COMMENT '名字；还不知道时为空',
+	`name` text COMMENT '名字；还不知道时为空',
 	`aliases` text COMMENT 'JSON 数组：别名、称呼',
 	`spoken_names` text COMMENT 'JSON 数组：名字常被听成的写法、英文名（如 Owen、鸥文），按读音匹配人物用；拼音由名字现算，不存',
 	`description` text COMMENT '描述',
-	`relation_to_user` varchar(64) DEFAULT NULL COMMENT '和用户的关系',
+	`relation_to_user` text COMMENT '和用户的关系',
 	`appearance` text COMMENT '外貌、穿着、体态的文字描述',
 	`appearance_source` varchar(16) DEFAULT NULL COMMENT 'appearance 的来源：user / imported / inferred；user 的模型不覆盖',
 	`voice_traits` text COMMENT '声音、口音、说话习惯的文字描述',
@@ -436,7 +436,7 @@ CREATE TABLE `kristal_person_relations` (
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
 	`from_person_id` varchar(40) NOT NULL COMMENT '关系的一方',
 	`to_person_id` varchar(40) NOT NULL COMMENT '关系的另一方',
-	`type` varchar(64) NOT NULL COMMENT '关系，按 from 看 to 的角度写',
+	`type` text COMMENT '关系，按 from 看 to 的角度写',
 	`description` text COMMENT '补充说明',
 	`source` varchar(16) NOT NULL COMMENT 'user / imported / memory / inferred',
 	`confidence` decimal(4, 3) DEFAULT NULL COMMENT 'source 为 inferred 时的置信度',
@@ -510,7 +510,7 @@ CREATE TABLE `kristal_life_events` (
 	`event_id` varchar(40) NOT NULL COMMENT '事件 ID evt_xxx',
 	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
 	`user_id` varchar(128) NOT NULL COMMENT '用户',
-	`title` varchar(191) NOT NULL COMMENT '标题：用户会怎么称呼这件事；蒸馏、整理可改',
+	`title` text COMMENT '标题：用户会怎么称呼这件事；蒸馏、整理可改',
 	`nature` varchar(16) NOT NULL COMMENT 'pursuit 推进 / happening 遭遇 / routine 习惯',
 	`category` varchar(16) NOT NULL COMMENT 'work / growth / health / family / relationship / affairs / leisure / inner / other',
 	`status` varchar(16) NOT NULL COMMENT '当前状态 brewing / active / paused / ended / dormant',
@@ -644,6 +644,16 @@ CREATE TABLE `kristal_social_graph_state` (
 	`updated_ms` bigint(20) NOT NULL COMMENT '最近修改时间，毫秒',
 	PRIMARY KEY (`account_domain`, `user_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '每个用户的社交图谱记忆状态：提取与整理进度';
+
+-- ---------------- 字段级信封加密（设计见 docs/internals/storage.md §4） ----------------
+CREATE TABLE `kristal_user_keys` (
+	`account_domain` varchar(64) NOT NULL COMMENT '账号域',
+	`user_id` varchar(128) NOT NULL COMMENT '用户',
+	`wrapped_dek` text COMMENT '经主密钥包裹后的 256-bit 用户数据密钥密文',
+	`key_version` varchar(64) NOT NULL DEFAULT 'v1' COMMENT '包裹所用主密钥标识或版本',
+	`created_ms` bigint(20) NOT NULL COMMENT '创建时间，毫秒',
+	PRIMARY KEY (`account_domain`, `user_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '用户级信封加密数据密钥（注销时物理删除）';
 
 -- ---------------- 单机部署（没配 Redis、Milvus 时用；配了的部署这几张表是空的） ----------------
 CREATE TABLE `kristal_tokens` (

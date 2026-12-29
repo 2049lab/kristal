@@ -27,7 +27,7 @@ from kristal.domain.observation.profiles import ObservationProfile
 from kristal.domain.observation.repositories import CommitBatch, ItemProgress
 from kristal.domain.observation.strategies import UnderstandContext
 from kristal.domain.ports import FileUnpacker, MediaAnalyzer, MediaDescriber, NoopFileUnpacker, NoopMediaAnalyzer, Task
-from kristal.infrastructure.telemetry.logs import step
+from kristal.infrastructure.telemetry.logs import brief, step
 
 from .media_prep import analyze_items_media, enrich_drafts_media, parallel_map, unpack_items_files
 from .tasks import TaskHandler, TaskName
@@ -304,7 +304,7 @@ class SegmentObservation(TaskHandler):
                           r.sources, seg_persons, r.label.label_id(d, u), r.label, draft.refs, r.person_hints,
                           supersedes=superseded_ids, created_at=timeutil.iso(now), points=list(und.points),
                           source_context=source_context, seq=seq)
-            step("6 理解", f"第 {n + 1}/{len(drafts)} 段理解完成：{seg.segment_id}「{und.title}」，{len(und.points)} 条要点",
+            step("6 理解", f"第 {n + 1}/{len(drafts)} 段理解完成：{seg.segment_id}「{brief(und.title)}」，{len(und.points)} 条要点",
                  understanding=und, segment=seg)
             return seg
 

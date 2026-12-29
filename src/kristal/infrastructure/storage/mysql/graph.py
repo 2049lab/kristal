@@ -13,9 +13,10 @@ from typing import Any
 from kristal.domain.graph.bindings import SpeakerBinding
 from kristal.domain.graph.persons import AttributionRecord, PersonRecord, RelationRecord, SampleRecord, me_key
 from kristal.domain.graph.repositories import InterpretationRecord, PersonRepo, ProfileSnapshot, SegmentPerson
+from kristal.domain.ports import NOOP_CIPHER, FieldCipher
 from kristal.infrastructure.clients.mysql import MySQL
 
-from .common import chunks, deadlock_retry, dumps, loads, placeholders
+from .common import chunks, deadlock_retry, dec_json, dec_text, dumps, enc_json, enc_text, loads, placeholders
 
 _P_COLS = ("person_id, account_domain, user_id, person_type, me_key, name, aliases, description, relation_to_user, "
            "appearance, appearance_source, voice_traits, voice_traits_source, profile, profile_version, profile_since, "
@@ -39,8 +40,9 @@ def _day(v: Any) -> str | None:
 
 
 class MySQLPersonRepo(PersonRepo):
-    def __init__(self, db: MySQL):
+    def __init__(self, db: MySQL, cipher: FieldCipher = NOOP_CIPHER):
         self.db = db
+        self.cipher = cipher
         self.tp, self.tpp = db.table("persons"), db.table("person_profiles")
         self.ts, self.tr = db.table("person_samples"), db.table("person_relations")
         self.ta, self.tsp = db.table("attributions"), db.table("segment_persons")
@@ -64,14 +66,22 @@ class MySQLPersonRepo(PersonRepo):
         return self._interp
 
     # ---------- 行 ↔ 实体 ----------
-    @staticmethod
-    def _person(r: dict[str, Any]) -> PersonRecord:
-        return PersonRecord(r["person_id"], r["account_domain"], r["user_id"], r["person_type"], r["source"],
-                            r["created_at"], r["updated_at"], r["name"], list(loads(r["aliases"], [])),
-                            r["description"], r["relation_to_user"], _f(r["confidence"]), r["merged_into"],
-                            bool(r["deleted"]), r["appearance"], r["appearance_source"], r["voice_traits"],
-                            r["voice_traits_source"], loads(r["profile"], {}) or {}, int(r["profile_version"]),
-                            _day(r["profile_since"]), r["last_seen_ms"], list(loads(r.get("spoken_names"), []) or []))
+    def _person(self, r: dict[str, Any]) -> PersonRecord:
+        d, u, c = r["account_domain"], r["user_id"], self.cipher
+        return PersonRecord(
+            r["person_id"], d, u, r["person_type"], r["source"],
+            r["created_at"], r["updated_at"],
+            dec_text(c, d, u, "persons", r["name"]),
+            list(dec_json(c, d, u, "persons", r["aliases"], [])),
+            dec_text(c, d, u, "persons", r["description"]),
+            dec_text(c, d, u, "persons", r["relation_to_user"]),
+            _f(r["confidence"]), r["merged_into"], bool(r["deleted"]),
+            dec_text(c, d, u, "persons", r["appearance"]), r["appearance_source"],
+            dec_text(c, d, u, "persons", r["voice_traits"]), r["voice_traits_source"],
+            dec_json(c, d, u, "persons", r["profile"], {}) or {},
+            int(r["profile_version"]), _day(r["profile_since"]), r["last_seen_ms"],
+            list(dec_json(c, d, u, "persons", r.get("spoken_names"), []) or []),
+        )
 
     @staticmethod
     def _sample(r: dict[str, Any]) -> SampleRecord:
@@ -80,11 +90,15 @@ class MySQLPersonRepo(PersonRepo):
                             loads(r["ref"]), frm, r["account_domain"], r["user_id"], r["kind"], r["media"],
                             r["duration_ms"], r["reason"], r["origin"])
 
-    @staticmethod
-    def _relation(r: dict[str, Any]) -> RelationRecord:
-        return RelationRecord(r["relation_id"], r["account_domain"], r["user_id"], r["from_person_id"],
-                              r["to_person_id"], r["type"], r["source"], r["created_at"], r["description"],
-                              _f(r["confidence"]), bool(r["deleted"]))
+    def _relation(self, r: dict[str, Any]) -> RelationRecord:
+        d, u, c = r["account_domain"], r["user_id"], self.cipher
+        return RelationRecord(
+            r["relation_id"], d, u, r["from_person_id"], r["to_person_id"],
+            dec_text(c, d, u, "person_relations", r["type"]) or "",
+            r["source"], r["created_at"],
+            dec_text(c, d, u, "person_relations", r["description"]),
+            _f(r["confidence"]), bool(r["deleted"]),
+        )
 
     @staticmethod
     def _attribution(r: dict[str, Any]) -> AttributionRecord:
@@ -112,27 +126,38 @@ class MySQLPersonRepo(PersonRepo):
         return self._person(r) if r else None
 
     def insert(self, p):
+        c, d, u = self.cipher, p.account_domain, p.user_id
         cols, n = (_P_COLS + ", spoken_names", 24) if self.spoken else (_P_COLS, 23)
-        extra = (dumps(p.spoken_names) if p.spoken_names else None,) if self.spoken else ()
+        extra = (enc_json(c, d, u, "persons", p.spoken_names) if p.spoken_names else None,) if self.spoken else ()
         return self.db.execute(
             f"INSERT IGNORE INTO {self.tp} ({cols}) VALUES ({placeholders(n)})",
-            (p.person_id, p.account_domain, p.user_id, p.person_type, p.me_key, p.name, dumps(p.aliases),
-             p.description, p.relation_to_user, p.appearance, p.appearance_source, p.voice_traits,
-             p.voice_traits_source, dumps(p.profile) if p.profile else None, p.profile_version, p.profile_since,
+            (p.person_id, d, u, p.person_type, p.me_key,
+             enc_text(c, d, u, "persons", p.name),
+             enc_json(c, d, u, "persons", p.aliases),
+             enc_text(c, d, u, "persons", p.description),
+             enc_text(c, d, u, "persons", p.relation_to_user),
+             enc_text(c, d, u, "persons", p.appearance), p.appearance_source,
+             enc_text(c, d, u, "persons", p.voice_traits), p.voice_traits_source,
+             enc_json(c, d, u, "persons", p.profile) if p.profile else None,
+             p.profile_version, p.profile_since,
              p.source, p.confidence, p.merged_into, int(p.deleted), p.last_seen_ms, p.created_at, p.updated_at,
              *extra)) > 0
 
     def save(self, p):
+        c, d, u = self.cipher, p.account_domain, p.user_id
         self.db.execute(
             f"UPDATE {self.tp} SET person_type=%s, name=%s, aliases=%s, {'spoken_names=%s, ' if self.spoken else ''}"
             f"description=%s, relation_to_user=%s, "
             f"appearance=%s, appearance_source=%s, voice_traits=%s, voice_traits_source=%s, source=%s, confidence=%s, "
             f"deleted=%s, updated_at=%s WHERE person_id=%s AND account_domain=%s AND user_id=%s",
-            (p.person_type, p.name, dumps(p.aliases),
-             *((dumps(p.spoken_names) if p.spoken_names else None,) if self.spoken else ()),
-             p.description, p.relation_to_user, p.appearance,
-             p.appearance_source, p.voice_traits, p.voice_traits_source, p.source, p.confidence, int(p.deleted),
-             p.updated_at, p.person_id, p.account_domain, p.user_id))
+            (p.person_type, enc_text(c, d, u, "persons", p.name), enc_json(c, d, u, "persons", p.aliases),
+             *((enc_json(c, d, u, "persons", p.spoken_names) if p.spoken_names else None,) if self.spoken else ()),
+             enc_text(c, d, u, "persons", p.description),
+             enc_text(c, d, u, "persons", p.relation_to_user),
+             enc_text(c, d, u, "persons", p.appearance), p.appearance_source,
+             enc_text(c, d, u, "persons", p.voice_traits), p.voice_traits_source,
+             p.source, p.confidence, int(p.deleted),
+             p.updated_at, p.person_id, d, u))
 
     def list(self, d, u, include_hidden=False):
         extra = "" if include_hidden else " AND deleted=0 AND merged_into IS NULL"
@@ -171,10 +196,11 @@ class MySQLPersonRepo(PersonRepo):
         since_sql = ("profile_since=NULL, " if clear_since else "") + (
             "profile_since=IF(profile_since IS NULL OR profile_since > %s, %s, profile_since), " if since else "")
         params = ((since, since) if since else ())
+        enc_prof = enc_json(self.cipher, d, u, "persons", profile)
         return self.db.execute(
             f"UPDATE {self.tp} SET profile=%s, {since_sql}profile_version=profile_version+1 "
             f"WHERE account_domain=%s AND user_id=%s AND person_id=%s AND profile_version=%s",
-            (dumps(profile), *params, d, u, person_id, expected_version)) > 0
+            (enc_prof, *params, d, u, person_id, expected_version)) > 0
 
     def mark_profile_since(self, d, u, person_ids, day):
         for part in chunks(list(dict.fromkeys(person_ids))):
@@ -242,21 +268,28 @@ class MySQLPersonRepo(PersonRepo):
         return self._relation(r) if r else None
 
     def put_relation(self, r):
+        c, d, u = self.cipher, r.account_domain, r.user_id
         self.db.execute(
             f"INSERT INTO {self.tr} ({_R_COLS}) VALUES ({placeholders(12)}) ON DUPLICATE KEY UPDATE "
             f"description=COALESCE(VALUES(description), description), source=VALUES(source), "
             f"confidence=VALUES(confidence), deleted=VALUES(deleted)",
-            (r.relation_id, r.pair_key, r.account_domain, r.user_id, r.from_person_id, r.to_person_id, r.type,
-             r.description, r.source, r.confidence, int(r.deleted), r.created_at))
+            (r.relation_id, r.pair_key, d, u, r.from_person_id, r.to_person_id,
+             enc_text(c, d, u, "person_relations", r.type),
+             enc_text(c, d, u, "person_relations", r.description),
+             r.source, r.confidence, int(r.deleted), r.created_at))
         row = self.db.fetch_one(f"SELECT * FROM {self.tr} WHERE pair_key=%s", (r.pair_key,))
         return self._relation(row)
 
     def save_relation(self, r):
+        c, d, u = self.cipher, r.account_domain, r.user_id
         self.db.execute(
             f"UPDATE {self.tr} SET from_person_id=%s, to_person_id=%s, pair_key=%s, type=%s, description=%s, source=%s, "
             f"confidence=%s, deleted=%s WHERE relation_id=%s AND account_domain=%s AND user_id=%s",
-            (r.from_person_id, r.to_person_id, r.pair_key, r.type, r.description, r.source, r.confidence,
-             int(r.deleted), r.relation_id, r.account_domain, r.user_id))
+            (r.from_person_id, r.to_person_id, r.pair_key,
+             enc_text(c, d, u, "person_relations", r.type),
+             enc_text(c, d, u, "person_relations", r.description),
+             r.source, r.confidence,
+             int(r.deleted), r.relation_id, d, u))
 
     def delete_relations(self, d, u, relation_ids):
         for part in chunks(list(dict.fromkeys(relation_ids))):
@@ -347,15 +380,21 @@ class MySQLPersonRepo(PersonRepo):
 
     # ---------- 画像快照 ----------
     def put_snapshot(self, s):
+        c, d, u = self.cipher, s.account_domain, s.user_id
         self.db.execute(
             f"INSERT INTO {self.tpp} (person_id, as_of, account_domain, user_id, profile, mode, note, created_at) "
             f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE profile=VALUES(profile), mode=VALUES(mode), "
             f"note=VALUES(note), created_at=VALUES(created_at)",
-            (s.person_id, s.as_of, s.account_domain, s.user_id, dumps(s.profile), s.mode, s.note, s.created_at))
+            (s.person_id, s.as_of, d, u, enc_json(c, d, u, "person_profiles", s.profile),
+             s.mode, enc_text(c, d, u, "person_profiles", s.note), s.created_at))
 
     def _snap(self, r: dict[str, Any]) -> ProfileSnapshot:
-        return ProfileSnapshot(r["person_id"], _day(r["as_of"]), r["account_domain"], r["user_id"],
-                               loads(r["profile"], {}) or {}, r["mode"], r["note"], r["created_at"])
+        d, u, c = r["account_domain"], r["user_id"], self.cipher
+        return ProfileSnapshot(
+            r["person_id"], _day(r["as_of"]), d, u,
+            dec_json(c, d, u, "person_profiles", r["profile"], {}) or {},
+            r["mode"], dec_text(c, d, u, "person_profiles", r["note"]), r["created_at"],
+        )
 
     def snapshots_at(self, d, u, person_ids, as_of):
         out: dict[str, ProfileSnapshot] = {}
@@ -402,15 +441,20 @@ class MySQLPersonRepo(PersonRepo):
     def put_interpretation(self, r):
         if not self.has_interpretations:
             return
+        enc_interp = enc_json(self.cipher, r.account_domain, r.user_id, "person_interpretations", r.interpretation)
         self.db.execute(
             f"INSERT INTO {self.ti} (person_id, as_of, account_domain, user_id, interpretation, created_at, updated_at) "
             f"VALUES (%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE interpretation=VALUES(interpretation), "
             f"updated_at=VALUES(updated_at)",
-            (r.person_id, r.as_of, r.account_domain, r.user_id, dumps(r.interpretation), r.created_at, r.updated_at))
+            (r.person_id, r.as_of, r.account_domain, r.user_id, enc_interp, r.created_at, r.updated_at))
 
     def _interpretation(self, r: dict[str, Any]) -> InterpretationRecord:
-        return InterpretationRecord(r["person_id"], _day(r["as_of"]), r["account_domain"], r["user_id"],
-                                    loads(r["interpretation"], {}) or {}, r["created_at"], r["updated_at"])
+        d, u = r["account_domain"], r["user_id"]
+        return InterpretationRecord(
+            r["person_id"], _day(r["as_of"]), d, u,
+            dec_json(self.cipher, d, u, "person_interpretations", r["interpretation"], {}) or {},
+            r["created_at"], r["updated_at"],
+        )
 
     def latest_interpretation(self, d, u, person_id, as_of=None):
         if not self.has_interpretations:
@@ -438,17 +482,24 @@ class MySQLPersonRepo(PersonRepo):
         return sorted(out, key=lambda r: (r.person_id, r.as_of))
 
     def latest_interpretation_items(self, d, u, person_id, keys):
-        """每一项各查一次：按主键（person_id, as_of）倒序找第一行这一项有正文的（每一行只放当天写出内容的项，所以通常就是最近几行）。"""
-        if not self.has_interpretations:
+        """按主键（person_id, as_of）倒序扫描，取每一项最近一次有字符串正文的快照（每行保存完整快照，兼容加密列不依赖 SQL JSON_EXTRACT）。"""
+        wanted = list(dict.fromkeys(keys))
+        if not wanted or not self.has_interpretations:
             return {}
-        out = {}
-        for k in keys:
-            r = self.db.fetch_one(
-                f"SELECT * FROM {self.ti} WHERE person_id=%s AND account_domain=%s AND user_id=%s "
-                f"AND JSON_TYPE(JSON_EXTRACT(interpretation, %s)) = 'STRING' ORDER BY as_of DESC LIMIT 1",
-                (person_id, d, u, f"$.{k}.value"))
-            if r:
-                out[k] = self._interpretation(r)
+        out: dict[str, InterpretationRecord] = {}
+        rows = self.db.fetch_all(
+            f"SELECT * FROM {self.ti} WHERE person_id=%s AND account_domain=%s AND user_id=%s ORDER BY as_of DESC",
+            (person_id, d, u),
+        )
+        for r in rows:
+            rec = self._interpretation(r)
+            for k in wanted:
+                if k not in out:
+                    item = rec.interpretation.get(k)
+                    if isinstance(item, dict) and isinstance(item.get("value"), str):
+                        out[k] = rec
+            if len(out) == len(wanted):
+                break
         return out
 
     def delete_interpretations(self, d, u, person_id):

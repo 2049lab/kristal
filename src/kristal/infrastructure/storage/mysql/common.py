@@ -8,6 +8,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterator, Sequence
 
+from kristal.domain.ports import FieldCipher
+
 IN_BATCH = 500  # IN (...) 每批最多几个值【初值】
 
 
@@ -22,6 +24,25 @@ def dumps(v: Any) -> str:
 
 def loads(s: str | None, default: Any = None) -> Any:
     return json.loads(s) if s else default
+
+
+def enc_text(cipher: FieldCipher, domain: str, user: str, scope: str, v: str | None) -> str | None:
+    return None if v is None else cipher.encrypt(domain, user, scope, v)
+
+
+def dec_text(cipher: FieldCipher, domain: str, user: str, scope: str, s: str | None) -> str | None:
+    return None if s is None else cipher.decrypt(domain, user, scope, s)
+
+
+def enc_json(cipher: FieldCipher, domain: str, user: str, scope: str, v: Any) -> str | None:
+    return None if v is None else cipher.encrypt(domain, user, scope, dumps(v))
+
+
+def dec_json(cipher: FieldCipher, domain: str, user: str, scope: str, s: str | None, default: Any = None) -> Any:
+    if not s:
+        return default
+    plain = cipher.decrypt(domain, user, scope, s)
+    return json.loads(plain) if plain else default
 
 
 def ms(dt: datetime | None) -> int | None:

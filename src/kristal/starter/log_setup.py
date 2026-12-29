@@ -55,10 +55,12 @@ def _library_format(record: dict) -> str:
 
 
 def setup_library_logging(log_dir: Path, level: str, console_level: str = "WARNING",
-                          line_max_chars: int = logs.LINE_MAX_CHARS) -> None:
+                          line_max_chars: int = logs.LINE_MAX_CHARS, privacy_mode: str = "off",
+                          allowlist_users: list[str] | tuple[str, ...] = ()) -> None:
     """库模式：Kristal 自己的日志写进 {log_dir}/kristal.log；调用方的 loguru 配置基本不动——只把 loguru 自带的
     默认 stderr 输出（DEBUG 级、把每次模型调用的全文都打到终端）换成 console_level，调用方自己加过的 sink 不碰。"""
     logs.configure(line_max_chars)
+    logs.configure_privacy(privacy_mode, allowlist_users)
     try:
         logger.remove(0)
         logger.add(sys.stderr, level=console_level)
@@ -70,8 +72,9 @@ def setup_library_logging(log_dir: Path, level: str, console_level: str = "WARNI
 
 
 def setup_telemetry(s: Settings) -> None:
-    """日志 + 链路字段配置 + langfuse：web 和 kristal-worker 启动时各调一次。"""
+    """日志 + 链路字段配置 + 隐私模式 + langfuse：web 和 kristal-worker 启动时各调一次。"""
     trace.configure(s.trace_header, s.trace_field)
+    logs.configure_privacy(s.privacy_mode, s.debug_allowlist_users)
     setup_logging(s.log_dir, s.log_level, s.log_line_max_chars, s.log_json)
     langfuse.configure(public_key=s.langfuse_public_key, secret_key=s.langfuse_secret_key.get_secret_value(),
                        host=s.langfuse_host, environment=s.langfuse_environment or "local",

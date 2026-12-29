@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from kristal.domain.models import ItemRecord
+from kristal.domain.ports import NOOP_CIPHER, FieldCipher
 from kristal.infrastructure.clients.mysql import MySQL
 
 from .capture import MySQLItemRepo
@@ -10,8 +11,10 @@ from .pipeline import MySQLDirtyRepo, MySQLSegmentRepo
 
 
 class MySQLSweepSource:
-    def __init__(self, db: MySQL):
-        self.items, self.segments, self.dirty = MySQLItemRepo(db), MySQLSegmentRepo(db), MySQLDirtyRepo(db)
+    def __init__(self, db: MySQL, cipher: FieldCipher = NOOP_CIPHER):
+        self.items = MySQLItemRepo(db, cipher)
+        self.segments = MySQLSegmentRepo(db, cipher)
+        self.dirty = MySQLDirtyRepo(db)
         self.cursors_table = db.table("consumer_cursors")
 
     def stuck_items(self, shard: int, before_ms: int, limit: int) -> list[ItemRecord]:

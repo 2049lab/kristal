@@ -29,10 +29,11 @@ def mysql_schema() -> str:
     return resources.files("kristal.infrastructure.storage.mysql").joinpath("schema.sql").read_text(encoding="utf-8")
 
 
-def _tables(prefix: str) -> list[tuple[str, str]]:
+def _tables(prefix: str, sql: str | None = None) -> list[tuple[str, str]]:
     """(带前缀的表名, 括号里的定义)，按文件里的顺序。"""
+    source = mysql_schema() if sql is None else sql
     return [(prefix + name[len(_PREFIX):] if name.startswith(_PREFIX) else name, body)
-            for name, body in _TABLE.findall(mysql_schema())]
+            for name, body in _TABLE.findall(source)]
 
 
 def mysql_statements(prefix: str = _PREFIX) -> list[str]:
@@ -44,9 +45,9 @@ def mysql_statements(prefix: str = _PREFIX) -> list[str]:
     return out
 
 
-def sqlite_statements(prefix: str = _PREFIX) -> list[str]:
+def sqlite_statements(prefix: str = _PREFIX, sql: str | None = None) -> list[str]:
     out: list[str] = []
-    for table, body in _tables(prefix):
+    for table, body in _tables(prefix, sql):
         cols, constraints, indexes, autoinc = [], [], [], None
         for raw in body.split("\n"):
             line = _COMMENT.sub("", raw.strip().rstrip(","))

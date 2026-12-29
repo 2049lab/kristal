@@ -242,7 +242,8 @@ class Kristal:
     """一个 Kristal 实例。用完调 close()，或者用 with。"""
 
     def __init__(self, config: str | Path | Mapping[str, Any] | None = None, *, app: str = "default",
-                 account_domain: str = "default", **settings: Any):
+                 account_domain: str = "default", master_key: Any = None, field_cipher: Any = None,
+                 **settings: Any):
         from .infra import build_infra
         from .log_setup import setup_library_logging
         from .runtime import build_runtime
@@ -260,11 +261,14 @@ class Kristal:
             update["log_dir"] = self.settings.data_path / "logs"
         self.settings = self.settings.model_copy(update=update)
         setup_library_logging(self.settings.log_dir, self.settings.log_level,
-                              line_max_chars=self.settings.log_line_max_chars)
+                              line_max_chars=self.settings.log_line_max_chars,
+                              privacy_mode=self.settings.privacy_mode,
+                              allowlist_users=self.settings.debug_allowlist_users)
         self._users_lock = threading.Lock()
         self._known_users: set[str] = set()
         self.infra = build_infra(self.settings)
-        self.runtime = build_runtime(self.settings, self.infra, self.settings.public_base_url.rstrip("/"))
+        self.runtime = build_runtime(self.settings, self.infra, self.settings.public_base_url.rstrip("/"),
+                                     master_key=master_key, field_cipher=field_cipher)
         self.services = self.runtime.services
         self.runtime.start(self.settings, self.infra)
         self.account_domain = account_domain

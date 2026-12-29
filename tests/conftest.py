@@ -13,8 +13,10 @@ os.environ["KRISTAL_PIPELINE"] = "off"
 os.environ["KRISTAL_AUTH_MODE"] = "relaxed"
 # 不连外部基础设施：.env 里即使填了 MySQL / Redis / S3 / Milvus / Langfuse 也不影响单测
 for _k in ("KRISTAL_LANGFUSE_PUBLIC_KEY", "KRISTAL_LANGFUSE_SECRET_KEY", "KRISTAL_MYSQL_HOST", "KRISTAL_REDIS_URL",
-           "KRISTAL_S3_BUCKET", "KRISTAL_MILVUS_URI"):
+           "KRISTAL_S3_BUCKET", "KRISTAL_MILVUS_URI", "KRISTAL_ENCRYPTION_KEY"):
     os.environ[_k] = ""
+os.environ.pop("KRISTAL_PRIVACY_MODE", None)
+os.environ.pop("KRISTAL_DEBUG_ALLOWLIST_USERS", None)
 # 主配置文件指向一个空文件：当前目录、.env 里的 kristal.toml 不影响测试；OPENAI_API_KEY 不让测试真连
 _EMPTY_CONFIG = os.path.join(tempfile.mkdtemp(prefix="kristal-test-"), "kristal.toml")
 open(_EMPTY_CONFIG, "w").close()

@@ -64,6 +64,7 @@ loguru 的全局 patcher 用上下文变量里的 ID 填 `trace_id`。库形态�
 | 预签名 URL 的签名 | URL 里的 `X-Amz-Signature`、`X-Amz-Credential`、`X-Amz-Security-Token`、`Signature`、`OSSAccessKeyId` 等参数的值写成 `***`，地址、对象 key 和过期时间保留 |
 | 文件内容、二进制 | 只记字节数和 sha256（本地文件存储的上传下载、非 JSON 的请求体和响应体） |
 | 向量 | 只记条数和维度 |
+| 用户正文与模型输入输出（开启 `KRISTAL_PRIVACY_MODE=redact` 时） | 当前链路用户不在 `KRISTAL_DEBUG_ALLOWLIST_USERS` 白名单时，所有非结构化元数据键的字符串值（请求/响应正文、分段与记忆文本、人物姓名/画像、模型输入输出）统一脱敏为 `[REDACTED len=N]`，保留对象 ID、耗时、状态码、阶段、Token 用量与结构层次供工程排障 |
 
 ## 3. 大模型调用日志（langfuse）
 

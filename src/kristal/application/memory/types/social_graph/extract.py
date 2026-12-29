@@ -27,7 +27,7 @@ from kristal.domain.memory.types.social_graph.prompts import EXTRACT
 from kristal.domain.models import ClueMode, Lane, MemoryType, Pool
 from kristal.domain.observation.model import Segment, SegmentChange
 from kristal.domain.ports import Task
-from kristal.infrastructure.telemetry.logs import step
+from kristal.infrastructure.telemetry.logs import brief, step
 
 from ....pipeline.tasks import TaskHandler, TaskName
 
@@ -269,7 +269,7 @@ class ExtractSocialGraph(TaskHandler):
                     me.matches_name(cleaned_name) or me.sounds_like(cleaned_name)):
                 actor_by_key[act["key"]] = me
                 actor_by_name[cleaned_name] = me
-                step("3 本人跳过", f"候选角色 {cleaned_name} 与用户本人姓名/读音一致，归为本人跳过新建", candidate=act)
+                step("3 本人跳过", f"候选角色 {brief(cleaned_name)} 与用户本人姓名/读音一致，归为本人跳过新建", candidate=act)
                 continue
 
             clean_id_desc = _plain_identity(act["identity"])
@@ -291,7 +291,8 @@ class ExtractSocialGraph(TaskHandler):
                     current_humans.append(person)
                     created_count += 1
             else:
-                step("3 准入跳过", f"角色候选不满足三要素准入且未对上已有角色，跳过：{act.get('name')} / {act.get('relation_to_user')}",
+                step("3 准入跳过",
+                     f"角色候选不满足三要素准入且未对上已有角色，跳过：{brief(act.get('name'))} / {brief(act.get('relation_to_user'))}",
                      candidate=act)
                 continue
 
