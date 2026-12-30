@@ -108,15 +108,28 @@ def test_pr_body_validation_outside_vs_maintainer():
     assert pr_meta.validate_pr("Bump httpx from 0.27.0 to 0.28.1", "", author="dependabot[bot]") == []
 
 
-def test_repo_guards_on_current_repository():
+def test_repo_guards_on_current_repository(tmp_path):
     assert repo_guards.check_pyproject_hygiene(ROOT) == []
     assert repo_guards.check_markdown_links(ROOT) == []
+    assert repo_guards.check_root_entries(None, "HEAD", ROOT) == []
+    tracked = repo_guards.list_tracked_paths(None, ROOT)
+    assert repo_guards.check_forbidden_paths(tracked) == []
+    assert repo_guards.check_open_source_hygiene(tracked, ROOT) == []
     assert repo_guards.is_docs_only(["README.md", "docs/concepts.md", ".coderabbit.yaml"]) is True
     assert repo_guards.is_docs_only(["README.md", "docs/examples/items/event-workout.json"]) is False
     assert repo_guards.is_docs_only(["src/kristal/domain/models.py"]) is False
     assert repo_guards.check_forbidden_paths([".env.template"]) == []
     assert repo_guards.check_forbidden_paths([".env"]) != []
     assert repo_guards.check_forbidden_paths(["kristal.toml"]) != []
+    assert repo_guards.check_forbidden_paths([".coverage"]) != []
+    assert repo_guards.check_forbidden_paths([".idea/kristal.iml"]) != []
+
+    leak = tmp_path / "sample.py"
+    leak.write_text('PATH = "/Users/realdev/project/src"\n', encoding="utf-8")
+    assert repo_guards.check_open_source_hygiene(["sample.py"], tmp_path) != []
+    clean = tmp_path / "demo.json"
+    clean.write_text('{"cwd": "/Users/demo/project"}\n', encoding="utf-8")
+    assert repo_guards.check_open_source_hygiene(["demo.json"], tmp_path) == []
 
 
 def test_coderabbit_config_custom_check_limits():

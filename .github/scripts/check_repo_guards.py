@@ -51,7 +51,7 @@ FORBIDDEN_PATH_PATTERNS = (
     re.compile(r"^\.coverage(?:\..+)?$"),
     re.compile(r"^local/"),
     re.compile(r"^logs/"),
-    re.compile(r"^\.idea/(?:workspace|misc|tasks|shelf)\.xml$"),
+    re.compile(r"^\.idea/"),
     re.compile(r"\.(?:pem|key|p12|pfx)$", re.IGNORECASE),
     re.compile(r"(?:^|/)id_(?:rsa|ed25519|ecdsa)$"),
 )
@@ -65,6 +65,24 @@ SECRET_LINE_PATTERNS = (
     ("GitHub fine-grained PAT", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}\b")),
     ("AWS access key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{24,}\b")),
+)
+
+INTERNAL_LEAK_PATTERNS = (
+    (
+        "Internal company domain",
+        re.compile(r"\b(?:xiaohongshu\.com|xhscloud\.com|xhscdn\.com|rednote\.life)\b", re.IGNORECASE),
+    ),
+    (
+        "Internal infrastructure identifier",
+        re.compile(
+            r"\b(?:redkms|redinfra|redhub|redenv|redmetrics|corvus|events-python-sdk|xray-langfuse|sayver)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Local developer macOS home path",
+        re.compile(r"/Users/(?!(?:demo|example|user|alice|bob)\b)[A-Za-z0-9_.-]+"),
+    ),
 )
 
 FORBIDDEN_CORE_DEPS = frozenset(
@@ -90,15 +108,27 @@ def list_root_entries(rev: str, repo_root: Path = REPO_ROOT) -> set[str]:
     return {entry.decode("utf-8", errors="surrogateescape") for entry in out.split(b"\0") if entry}
 
 
-def check_root_entries(base: str, head: str, repo_root: Path = REPO_ROOT) -> list[str]:
-    base_entries = list_root_entries(base, repo_root)
-    head_entries = list_root_entries(head, repo_root)
-    blocked = sorted(head_entries - base_entries - ALLOWED_ROOT_ENTRIES)
+def list_tracked_paths(rev: str | None = None, repo_root: Path = REPO_ROOT) -> list[str]:
+    if rev:
+        out = _git_bytes("ls-tree", "-r", "-z", "--name-only", rev, cwd=repo_root)
+    else:
+        out = _git_bytes("ls-files", "-z", cwd=repo_root)
+    return [p.decode("utf-8", errors="surrogateescape") for p in out.split(b"\0") if p]
+
+
+def check_root_entries(base: str | None, head: str, repo_root: Path = REPO_ROOT) -> list[str]:
+    if base:
+        head_entries = list_root_entries(head, repo_root)
+        blocked = sorted(head_entries - ALLOWED_ROOT_ENTRIES)
+    else:
+        tracked = list_tracked_paths(None, repo_root)
+        top_entries = {p.split("/", 1)[0] for p in tracked if p}
+        blocked = sorted(top_entries - ALLOWED_ROOT_ENTRIES)
     if not blocked:
         return []
     joined = ", ".join(f"`{x}`" for x in blocked)
     return [
-        f"Unapproved root-level files/directories added: {joined}. "
+        f"Unapproved root-level files/directories tracked in git: {joined}. "
         "Keep the repository root minimal (`AGENTS.md §1`); place files inside an existing package/subfolder."
     ]
 
@@ -228,6 +258,49 @@ def check_markdown_links(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+def check_open_source_hygiene(paths: list[str], repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    self_rel = Path(".github/scripts/check_repo_guards.py")
+    guard_test_rel = Path("tests/test_pr_guardrails.py")
+    for rel in paths:
+        rel_path = Path(rel)
+        if rel_path in (self_rel, guard_test_rel):
+            continue
+        full = repo_root / rel_path
+        if not full.is_file():
+            continue
+        raw = full.read_bytes()
+        if b"\x00" in raw:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        for line_no, line in enumerate(text.splitlines(), 1):
+            for label, pat in INTERNAL_LEAK_PATTERNS:
+                match = pat.search(line)
+                if match:
+                    errors.append(
+                        f"{label} `{match.group(0)}` found in `{rel}:{line_no}` (`AGENTS.md §6`)."
+                    )
+    return errors
+
+
+def check_commit_identities(base: str, head: str, repo_root: Path = REPO_ROOT) -> list[str]:
+    out = _git_bytes("log", "--format=%h %ae %ce", f"{base}..{head}", cwd=repo_root).decode("utf-8", errors="replace")
+    errors: list[str] = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        sha, author_email, committer_email = parts[0], parts[1], parts[2]
+        for role, email in (("author", author_email), ("committer", committer_email)):
+            for _, pat in INTERNAL_LEAK_PATTERNS[:1]:
+                if pat.search(email):
+                    errors.append(
+                        f"Commit `{sha}` uses internal corporate {role} email `{email}`; "
+                        "use a GitHub noreply or personal email instead (`AGENTS.md §6`)."
+                    )
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run Kristal repository guardrails.")
     parser.add_argument("--base", help="Base git commit SHA for diff-scoped checks.")
@@ -248,11 +321,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     errors: list[str] = []
+    errors.extend(check_root_entries(args.base, args.head))
+    tracked = list_tracked_paths(args.head if args.base else None)
+    errors.extend(check_forbidden_paths(tracked))
+    errors.extend(check_open_source_hygiene(tracked))
     if args.base:
-        errors.extend(check_root_entries(args.base, args.head))
         paths = changed_paths(args.base, args.head)
         errors.extend(check_forbidden_paths(paths))
         errors.extend(check_diff_secrets(args.base, args.head))
+        errors.extend(check_commit_identities(args.base, args.head))
     errors.extend(check_pyproject_hygiene())
     errors.extend(check_markdown_links())
 
